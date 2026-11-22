@@ -505,7 +505,7 @@ pub fn guarded_when<'e>(
 ) -> Option<(Guarded<'e>, Taint)> {
     let ExprKind::Binary(b) = &cond.kind else {
         if !holds {
-            return guarded_by_failed_match(cond, scope);
+            return guarded_by_failed_match(cond, scope).or_else(|| local_url_check(cond, scope));
         }
         return guarded_var(cond, scope)
             .or_else(|| cli_sapi_list(cond))
@@ -887,7 +887,9 @@ fn guard_of_call<'e>(call: &'e Expr, scope: GuardScope<'_>) -> Option<(Guarded<'
     let fc = match &call.kind {
         ExprKind::FunctionCall(fc) => fc,
         ExprKind::StaticMethodCall(smc) => return static_helper_guard(smc, scope),
-        ExprKind::MethodCall(mc) => return this_helper_guard(mc, scope),
+        ExprKind::MethodCall(mc) => {
+            return signed_url_guard(mc, scope).or_else(|| this_helper_guard(mc, scope))
+        }
         _ => return None,
     };
     let name = fc.name.kind.name_bare()?;
@@ -950,6 +952,57 @@ fn static_helper_guard<'e>(
         guarded_subject(positional_arg(&smc.args, guard.param)?)?,
         guard.safe,
         false,
+    ))
+}
+
+/// `$signer->check($url)` on Symfony's `UriSigner`: the app signed the URL itself.
+fn signed_url_guard<'e>(
+    mc: &'e php_ast::owned::MethodCallExpr,
+    scope: GuardScope<'_>,
+) -> Option<(Guarded<'e>, Taint, bool)> {
+    let ExprKind::Identifier(method) = &mc.method.kind else {
+        return None;
+    };
+    if !method.eq_ignore_ascii_case("check") {
+        return None;
+    }
+    let receiver = crate::expr::assignment::resolve_chained_receiver_type(
+        &mc.object, scope.ctx, scope.db, scope.file,
+    )?;
+    let signer = receiver.types.iter().any(|atom| match atom {
+        mir_types::Atomic::TNamedObject { fqcn, .. } => {
+            let base = "Symfony\\Component\\HttpFoundation\\UriSigner";
+            fqcn.eq_ignore_ascii_case(base)
+                || crate::db::extends_or_implements(scope.db, fqcn, base)
+        }
+        _ => false,
+    });
+    if !signer {
+        return None;
+    }
+    let safe = Taint::HEADER | Taint::SSRF | Taint::FILE | Taint::UNSERIALIZE;
+    Some((guarded_subject(positional_arg(&mc.args, 0)?)?, safe, false))
+}
+
+/// A failed Drupal `UrlHelper::isExternal($url)`: a local path can't redirect or connect off-site.
+fn local_url_check<'e>(cond: &'e Expr, scope: GuardScope<'_>) -> Option<(Guarded<'e>, Taint)> {
+    let ExprKind::StaticMethodCall(smc) = &cond.kind else {
+        return None;
+    };
+    let ExprKind::Identifier(method) = &smc.method.kind else {
+        return None;
+    };
+    let class = smc.class.kind.resolve_name_ref(scope.db, scope.file)?;
+    let is_check = method.eq_ignore_ascii_case("isexternal")
+        && class
+            .trim_start_matches('\\')
+            .eq_ignore_ascii_case("Drupal\\Component\\Utility\\UrlHelper");
+    if !is_check {
+        return None;
+    }
+    Some((
+        guarded_subject(positional_arg(&smc.args, 0)?)?,
+        Taint::HEADER | Taint::SSRF,
     ))
 }
 

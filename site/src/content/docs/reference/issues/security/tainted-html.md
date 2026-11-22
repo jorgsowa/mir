@@ -18,7 +18,7 @@ echo $_GET['name']; // raw user input written to HTML
 
 ## How to fix
 
-Escape output with `htmlspecialchars()` before writing to HTML.
+Escape output with `htmlspecialchars()` before writing to HTML. Framework helpers count too: Drupal's `Xss::filter()`, `Xss::filterAdmin()`, `Html::escape()` and `UrlHelper::filterBadProtocol()`, Symfony's `HtmlSanitizerInterface::sanitize()`, Laminas' `Escaper`, HTML Purifier and mews/purifier's `Purifier::clean()`.
 
 ```php
 <?php

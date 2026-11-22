@@ -445,7 +445,9 @@ pub(super) fn sanitized_method_kinds(
         method_lower,
         "escapehtml" | "escapehtmlattr" | "escapejs" | "escapecss" | "escapeurl"
     ) && (is_a("Laminas\\Escaper\\Escaper") || is_a("Zend\\Escaper\\Escaper")))
-        || (method_lower == "purify" && is_a("HTMLPurifier"));
+        || (method_lower == "purify" && is_a("HTMLPurifier"))
+        || (matches!(method_lower, "sanitize" | "sanitizefor")
+            && is_a("Symfony\\Component\\HtmlSanitizer\\HtmlSanitizerInterface"));
     if escapes_html {
         return Some(Taint::HTML);
     }
@@ -453,6 +455,24 @@ pub(super) fn sanitized_method_kinds(
     let renders_template = matches!(method_lower, "render" | "renderblock")
         && (is_a("Twig\\Environment") || is_a("Twig\\TemplateWrapper") || is_a("Twig\\Template"));
     renders_template.then_some(Taint::ALL)
+}
+
+/// Taint kinds a framework's static escaping helper removes from its first argument.
+pub(super) fn sanitized_static_kinds(fqcn: &str, method_lower: &str) -> Option<Taint> {
+    let class = fqcn.trim_start_matches('\\');
+    let is = |name: &str| class.eq_ignore_ascii_case(name);
+    Some(match method_lower {
+        "filter" | "filteradmin" if is("Drupal\\Component\\Utility\\Xss") => Taint::HTML,
+        "escape" | "filterbadprotocol" if is("Drupal\\Component\\Utility\\Html") => Taint::HTML,
+        "filterbadprotocol" if is("Drupal\\Component\\Utility\\UrlHelper") => Taint::HTML,
+        // Identifiers built from `[a-z0-9-_]` only.
+        "getclass" | "getid" | "cleancssidentifier" if is("Drupal\\Component\\Utility\\Html") => {
+            Taint::ALL
+        }
+        "slug" if is("Illuminate\\Support\\Str") => Taint::ALL,
+        "clean" if is("Mews\\Purifier\\Facades\\Purifier") => Taint::HTML,
+        _ => return None,
+    })
 }
 
 /// Methods whose first parameter must carry a MAC keyed with the app secret, so

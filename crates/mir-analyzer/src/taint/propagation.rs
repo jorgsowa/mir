@@ -1166,6 +1166,14 @@ pub fn expr_taint(
                 if method_lower == "parse" && is_uri_class(fqcn.as_ref()) {
                     return args_taint(&smc.args, ctx, db, file);
                 }
+                if let Some(removed) = sanitized_static_kinds(fqcn.as_ref(), &method_lower) {
+                    return smc
+                        .args
+                        .first()
+                        .and_then(|arg| arg.value())
+                        .map_or(Taint::NONE, |value| expr_taint(value, ctx, db, file))
+                        .without(removed);
+                }
                 let here = crate::db::Fqcn::from_str(db, fqcn.as_ref());
                 let forwards_this = match &smc.class.kind {
                     ExprKind::Variable(v) => &**v == "this",
