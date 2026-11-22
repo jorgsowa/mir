@@ -15,6 +15,13 @@ impl<'a> ExpressionAnalyzer<'a> {
                 acc | crate::taint::value_taint(e, ctx, self.db, &self.file)
             });
         self.taint_summary.record_yield(yielded_taint);
+        // A keyless yield gets an int key; `yield from` passes on whatever keys its iterable has.
+        let yielded_key = match &y.key {
+            _ if y.is_from => None,
+            Some(key) => Some(crate::taint::value_taint(key, ctx, self.db, &self.file)),
+            None => Some(crate::taint::Taint::NONE),
+        };
+        self.taint_summary.record_yield_key(yielded_key);
         let value_ty = y.value.as_ref().map(|value| {
             let ty = self.analyze(value, ctx);
             if y.is_from {

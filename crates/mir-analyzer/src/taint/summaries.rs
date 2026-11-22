@@ -82,6 +82,8 @@ pub struct TaintSummary {
     pub(super) returned_source: Taint,
     /// Taint of the values a generator body yields; a generator's result stands for them.
     pub(super) yields: Taint,
+    /// Key names of the values a generator body yields.
+    pub(super) yield_keys: ReturnKeys,
     /// Properties of `$this` set by a plain assignment while the body is analyzed:
     /// their `prop_writes` entry is what they hold when the body exits or calls a method.
     pub(super) overwritten_props: Vec<mir_types::Name>,
@@ -167,6 +169,11 @@ impl TaintSummary {
     /// Record a `yield` of a key or value with `taint`.
     pub fn record_yield(&mut self, taint: Taint) {
         self.yields |= taint;
+    }
+
+    /// Record the key of a `yield`, `None` when it is not known exactly.
+    pub fn record_yield_key(&mut self, key: Option<Taint>) {
+        self.yield_keys = self.yield_keys.combine(ReturnKeys::of(key));
     }
 
     pub fn record_prop_write(&mut self, key: mir_types::Name, taint: Taint) {
@@ -632,13 +639,14 @@ pub fn finish_summary(summary: &mut TaintSummary, ctx: &FlowState) -> TaintSumma
     let mut summary = std::mem::take(summary);
     summary.overwritten_props.clear();
     if ctx.is_generator {
-        summary.return_keys = ReturnKeys::Unknown;
+        summary.return_keys = std::mem::take(&mut summary.yield_keys);
         summary.return_element_keys = ReturnKeys::Unknown;
         summary.returns = std::mem::take(&mut summary.yields);
         summary.returned_computed = summary.returns.label_slots();
         summary.return_parts = Taint::NONE;
     }
     summary.yields = Taint::NONE;
+    summary.yield_keys = ReturnKeys::Unseen;
     let returned_source = std::mem::take(&mut summary.returned_source);
     if ctx.is_generator {
         summary.source_if_null.clear();
