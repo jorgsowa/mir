@@ -773,10 +773,10 @@ pub enum IssueKind {
     /// Fixtures: `tests/fixtures/by-kind/unrestricted_file_upload/`.
     UnrestrictedFileUpload,
 
-    /// An email body contains a value built from the `Host` header the client sent.
+    /// An email body or outgoing request URL contains a value built from the `Host` header the client sent.
     /// Emitted by `mir-analyzer/src/security.rs`.
     /// Fixtures: `tests/fixtures/by-kind/host_header_injection/`.
-    HostHeaderInjection,
+    HostHeaderInjection { target: String },
 
     /// User input reaches a MongoDB `$where` clause, or may be an array in a MongoDB filter.
     /// Emitted by `mir-analyzer/src/taint/sinks.rs`.
@@ -1321,7 +1321,7 @@ impl IssueKind {
             | IssueKind::MissingSensitiveParameter { .. }
             | IssueKind::QuotedShellEscape
             | IssueKind::UnrestrictedFileUpload
-            | IssueKind::HostHeaderInjection
+            | IssueKind::HostHeaderInjection { .. }
             | IssueKind::ResourceExhaustion { .. }
             | IssueKind::SpoofableClientIp
             | IssueKind::CodeAfterRedirect
@@ -1616,7 +1616,7 @@ impl IssueKind {
             IssueKind::TaintedCommandArgument => "MIR0824",
             IssueKind::QuotedShellEscape => "MIR0825",
             IssueKind::UnrestrictedFileUpload => "MIR0826",
-            IssueKind::HostHeaderInjection => "MIR0827",
+            IssueKind::HostHeaderInjection { .. } => "MIR0827",
             IssueKind::TaintedNoSql => "MIR0828",
             IssueKind::TaintedRegex => "MIR0843",
             IssueKind::TaintedCsv => "MIR0829",
@@ -1958,7 +1958,7 @@ impl IssueKind {
             IssueKind::TaintedCommandArgument => "TaintedCommandArgument",
             IssueKind::QuotedShellEscape => "QuotedShellEscape",
             IssueKind::UnrestrictedFileUpload => "UnrestrictedFileUpload",
-            IssueKind::HostHeaderInjection => "HostHeaderInjection",
+            IssueKind::HostHeaderInjection { .. } => "HostHeaderInjection",
             IssueKind::TaintedNoSql => "TaintedNoSql",
             IssueKind::TaintedRegex => "TaintedRegex",
             IssueKind::TaintedCsv => "TaintedCsv",
@@ -2740,7 +2740,7 @@ impl IssueKind {
             IssueKind::TaintedCommandArgument => "Tainted command argument can start with '-' — possible argument injection".to_string(),
             IssueKind::QuotedShellEscape => "escapeshellarg() result placed inside quotes — its own quotes close them, so the value runs unquoted".to_string(),
             IssueKind::UnrestrictedFileUpload => "Uploaded file saved under the client's file name with no extension check — possible web shell upload".to_string(),
-            IssueKind::HostHeaderInjection => "Email body built from the request's Host header — possible password-reset link poisoning".to_string(),
+            IssueKind::HostHeaderInjection { target } => format!("{target} built from the request's Host header — the client can point it at their own server"),
             IssueKind::TaintedNoSql => "Tainted NoSQL query — possible NoSQL injection".to_string(),
             IssueKind::TaintedRegex => "Tainted regular expression — possible ReDoS or regex injection".to_string(),
             IssueKind::TaintedCsv => "Tainted CSV field — possible spreadsheet formula injection".to_string(),
@@ -3630,7 +3630,7 @@ mod code_tests {
             IssueKind::TaintedCsv,
             IssueKind::TaintedNoSql,
             IssueKind::TaintedRegex,
-            IssueKind::HostHeaderInjection,
+            IssueKind::HostHeaderInjection { target: s() },
             IssueKind::UnrestrictedFileUpload,
             IssueKind::QuotedShellEscape,
             IssueKind::TaintedCommandArgument,

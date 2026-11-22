@@ -109,10 +109,24 @@ pub(crate) fn check_builtin_call(
         && arg(args, 2, "message").is_some_and(|body| is_host_derived(body, ctx))
     {
         ea.emit(
-            mir_issues::IssueKind::HostHeaderInjection,
+            mir_issues::IssueKind::HostHeaderInjection {
+                target: "Email body".to_string(),
+            },
             mir_issues::Severity::Warning,
             span,
         );
+    }
+    let outgoing_url = match fn_name_lower {
+        "file_get_contents" | "fopen" | "get_headers" | "curl_init" => arg(args, 0, "url"),
+        "curl_setopt"
+            if arg(args, 1, "option").and_then(|o| o.kind.name_bare()) == Some("CURLOPT_URL") =>
+        {
+            arg(args, 2, "value")
+        }
+        _ => None,
+    };
+    if let Some(url) = outgoing_url {
+        check_outgoing_host(ea, url, ctx, span);
     }
     if crate::taint::opens_client_connection(fn_name_lower) {
         ctx.accepts_clients = true;
@@ -1245,8 +1259,15 @@ pub(crate) fn mark_upload_checked(cond: &Expr, ctx: &mut FlowState) {
 /// A value built from the `Host` header the client sent: `$_SERVER['HTTP_HOST']`,
 /// `$request->getSchemeAndHttpHost()`, or a string or variable made from one.
 pub(crate) fn is_host_derived(expr: &Expr, ctx: &FlowState) -> bool {
+    host_derived_expr(expr, &|name| {
+        ctx.has_value_origin(name, ValueOrigin::HostHeader)
+    })
+}
+
+/// [`is_host_derived`], given which variables hold a host-derived value.
+pub(crate) fn host_derived_expr(expr: &Expr, host_var: &dyn Fn(&str) -> bool) -> bool {
     match &expr.kind {
-        ExprKind::Variable(name) => ctx.has_value_origin(name, ValueOrigin::HostHeader),
+        ExprKind::Variable(name) => host_var(name),
         ExprKind::ArrayAccess(aa) => {
             matches!(&aa.array.kind, ExprKind::Variable(v) if v.trim_start_matches('$') == "_SERVER")
                 && matches!(
@@ -1259,18 +1280,85 @@ pub(crate) fn is_host_derived(expr: &Expr, ctx: &FlowState) -> bool {
             ExprKind::Identifier(m)
                 if m.eq_ignore_ascii_case("getHttpHost") || m.eq_ignore_ascii_case("getSchemeAndHttpHost")
         ),
-        ExprKind::NullCoalesce(nc) => is_host_derived(&nc.left, ctx),
+        ExprKind::NullCoalesce(nc) => host_derived_expr(&nc.left, host_var),
         ExprKind::FunctionCall(fc) => {
             named_one_of(
                 &fc.name,
-                &["sprintf", "str_replace", "strtr", "rtrim", "trim"],
+                &[
+                    "sprintf",
+                    "str_replace",
+                    "strtr",
+                    "rtrim",
+                    "trim",
+                    "urlencode",
+                    "rawurlencode",
+                ],
             ) && fc
                 .args
                 .iter()
                 .filter_map(|a| a.value())
-                .any(|v| is_host_derived(v, ctx))
+                .any(|v| host_derived_expr(v, host_var))
         }
-        _ => any_string_part(expr, &mut |part| is_host_derived(part, ctx)),
+        _ => any_string_part(expr, &mut |part| host_derived_expr(part, host_var)),
+    }
+}
+
+/// Report an outgoing request whose URL is built from the request's `Host` header, also through
+/// a function or `$this->method()` of the program's own that returns one: the client points it,
+/// and any service URL or credential it carries, at their own server.
+pub(crate) fn check_outgoing_host(
+    ea: &mut crate::expr::ExpressionAnalyzer<'_>,
+    url: &Expr,
+    ctx: &FlowState,
+    span: php_ast::Span,
+) {
+    let returns_host = |call: &Expr| {
+        own_call_fact(
+            call,
+            ctx,
+            ea.db,
+            &ea.file,
+            &|db, from, owner, method| {
+                crate::db::taint_sources::method_returns_host_derived(db, from, owner, method)
+            },
+            &|db, from, fqn| crate::db::taint_sources::function_returns_host_derived(db, from, fqn),
+        )
+    };
+    if is_host_derived(url, ctx) || returns_host(url) {
+        ea.emit(
+            mir_issues::IssueKind::HostHeaderInjection {
+                target: "Outgoing request URL".to_string(),
+            },
+            mir_issues::Severity::Warning,
+            span,
+        );
+    }
+}
+
+/// The URL argument of an outgoing HTTP request made through a client library: Symfony's
+/// `HttpClientInterface::request($method, $url)` or Guzzle's `request()` and `get()`.
+pub(crate) fn client_request_url<'a>(
+    db: &dyn crate::db::MirDatabase,
+    fqcn: &str,
+    method_lower: &str,
+    args: &'a [Arg],
+) -> Option<&'a Expr> {
+    let is_a = |base: &str| {
+        fqcn.eq_ignore_ascii_case(base) || crate::db::extends_or_implements(db, fqcn, base)
+    };
+    match method_lower {
+        "request" | "requestasync"
+            if is_a("Symfony\\Contracts\\HttpClient\\HttpClientInterface")
+                || is_a("GuzzleHttp\\ClientInterface") =>
+        {
+            arg(args, 1, "url").or_else(|| arg(args, 1, "uri"))
+        }
+        "get" | "post" | "put" | "patch" | "delete" | "head" | "options"
+            if is_a("GuzzleHttp\\ClientInterface") =>
+        {
+            arg(args, 0, "uri")
+        }
+        _ => None,
     }
 }
 
@@ -1620,13 +1708,18 @@ pub(crate) fn mac_digest_expr(
     }
 }
 
-/// [`is_mac_digest`], also through a function or method of the program's own that returns one:
-/// `$this->computeHash($uri)`.
-fn is_mac_digest_in(
-    expr: &Expr,
+type MethodFact = dyn Fn(&dyn crate::db::MirDatabase, &str, &str, &str) -> bool;
+type FunctionFact = dyn Fn(&dyn crate::db::MirDatabase, &str, &str) -> bool;
+
+/// Whether `call` is `$this->m()`, `self::m()`, `static::m()` or a function of the program's own
+/// for which the declaration fact holds.
+fn own_call_fact(
+    call: &Expr,
     ctx: &FlowState,
     db: &dyn crate::db::MirDatabase,
     file: &str,
+    method_fact: &MethodFact,
+    function_fact: &FunctionFact,
 ) -> bool {
     let own_method = |method: &Expr| match &method.kind {
         ExprKind::Identifier(m) => {
@@ -1640,25 +1733,45 @@ fn is_mac_digest_in(
         }
         _ => None,
     };
-    let returns_digest = |call: &Expr| match &call.kind {
+    match &call.kind {
         ExprKind::MethodCall(mc) if matches!(&mc.object.kind, ExprKind::Variable(v) if v.trim_start_matches('$') == "this") => {
-            own_method(&mc.method).is_some_and(|(owner, method)| {
-                crate::db::taint_sources::method_returns_mac_digest(db, file, &owner, &method)
-            })
+            own_method(&mc.method)
+                .is_some_and(|(owner, method)| method_fact(db, file, &owner, &method))
         }
         ExprKind::StaticMethodCall(smc)
             if smc.class.kind.name_bare().is_some_and(|n| {
                 n.eq_ignore_ascii_case("self") || n.eq_ignore_ascii_case("static")
             }) =>
         {
-            own_method(&smc.method).is_some_and(|(owner, method)| {
-                crate::db::taint_sources::method_returns_mac_digest(db, file, &owner, &method)
-            })
+            own_method(&smc.method)
+                .is_some_and(|(owner, method)| method_fact(db, file, &owner, &method))
         }
-        ExprKind::FunctionCall(fc) => fc.name.kind.function_ref(db, file).is_some_and(|name| {
-            crate::db::taint_sources::function_returns_mac_digest(db, file, &name.qualified)
-        }),
+        ExprKind::FunctionCall(fc) => fc
+            .name
+            .kind
+            .function_ref(db, file)
+            .is_some_and(|name| function_fact(db, file, &name.qualified)),
         _ => false,
+    }
+}
+
+/// [`is_mac_digest`], also through a function or method of the program's own that returns one:
+/// `$this->computeHash($uri)`.
+fn is_mac_digest_in(
+    expr: &Expr,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> bool {
+    let returns_digest = |call: &Expr| {
+        own_call_fact(
+            call,
+            ctx,
+            db,
+            file,
+            &crate::db::taint_sources::method_returns_mac_digest,
+            &crate::db::taint_sources::function_returns_mac_digest,
+        )
     };
     mac_digest_expr(
         expr,

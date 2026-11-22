@@ -17,7 +17,7 @@ function sendIfSet(string $to): void {
         return;
     }
     mail($to, 'Reset', "https://$host/reset");
-//  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ HostHeaderInjection: Email body built from the request's Host header — possible password-reset link poisoning
+//  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ HostHeaderInjection: Email body built from the request's Host header — the client can point it at their own server
 }
 
 function sendIfShort(string $to): void {
@@ -26,5 +26,5 @@ function sendIfShort(string $to): void {
         return;
     }
     mail($to, 'Reset', "https://$host/reset");
-//  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ HostHeaderInjection: Email body built from the request's Host header — possible password-reset link poisoning
+//  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ HostHeaderInjection: Email body built from the request's Host header — the client can point it at their own server
 }

@@ -73,6 +73,8 @@ struct DeclFacts {
     may_reach_sink: bool,
     /// Some `return` gives a `hash_hmac()` digest, possibly encoded.
     returns_mac_digest: bool,
+    /// Some `return` gives a value built from the request's `Host` header.
+    returns_host_derived: bool,
 }
 
 impl DeclFacts {
@@ -84,6 +86,7 @@ impl DeclFacts {
             && !self.returns_prop
             && !self.may_reach_sink
             && !self.returns_mac_digest
+            && !self.returns_host_derived
     }
 }
 
@@ -781,6 +784,8 @@ impl OwnedVisitor for Scan<'_> {
             StmtKind::Return(Some(value)) => {
                 self.facts.returns_mac_digest |=
                     crate::security::mac_digest_expr(value, &|_| false, &|_| false);
+                self.facts.returns_host_derived |=
+                    crate::security::host_derived_expr(value, &|_| false);
                 let value = self.value_facts(value);
                 self.facts.returns_param |= value.reads_param;
                 self.facts.returns_prop |= value.reads_prop;
@@ -1279,6 +1284,25 @@ pub(crate) fn method_returns_mac_digest(
 ) -> bool {
     decl_fact(db, method_decl(db, from, owner, method_lower), |facts| {
         facts.returns_mac_digest
+    })
+}
+
+/// Whether some `return` of the user function `fqn` gives a value built from the `Host` header.
+pub(crate) fn function_returns_host_derived(db: &dyn MirDatabase, from: &str, fqn: &str) -> bool {
+    decl_fact(db, function_decl(db, from, fqn), |facts| {
+        facts.returns_host_derived
+    })
+}
+
+/// Whether some `return` of `owner::method_lower` gives a value built from the `Host` header.
+pub(crate) fn method_returns_host_derived(
+    db: &dyn MirDatabase,
+    from: &str,
+    owner: &str,
+    method_lower: &str,
+) -> bool {
+    decl_fact(db, method_decl(db, from, owner, method_lower), |facts| {
+        facts.returns_host_derived
     })
 }
 

@@ -1790,6 +1790,14 @@ fn resolve_method_return<'a>(
             db: ea.db,
             file: &file,
         };
+        if let Some(url) = crate::security::client_request_url(
+            ea.db,
+            fqcn.as_ref(),
+            &method_name_lower,
+            &call.args,
+        ) {
+            crate::security::check_outgoing_host(ea, url, ctx, span);
+        }
         let sink_values = crate::taint::method_sink_value(
             ea.db,
             fqcn.as_ref(),
