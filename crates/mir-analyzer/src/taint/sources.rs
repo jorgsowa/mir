@@ -362,3 +362,34 @@ pub(super) fn reads_raw_request_body(fn_name_lower: &str, args: &[php_ast::owned
             if path.as_str().eq_ignore_ascii_case("php://input")
     )
 }
+
+/// Functions returning a socket remote clients connect or send to, so they choose what it reads.
+pub fn opens_client_connection(fn_name_lower: &str) -> bool {
+    matches!(
+        fn_name_lower,
+        "stream_socket_accept" | "socket_accept" | "stream_socket_server"
+    )
+}
+
+/// A read from a socket a client connected to: `fgets($conn)` on a `stream_socket_accept()` result.
+pub(super) fn reads_client_connection(
+    fn_name_lower: &str,
+    args: &[php_ast::owned::Arg],
+    ctx: &crate::flow_state::FlowState,
+) -> bool {
+    matches!(
+        fn_name_lower,
+        "fread"
+            | "fgets"
+            | "fgetc"
+            | "fgetcsv"
+            | "stream_get_contents"
+            | "stream_get_line"
+            | "stream_socket_recvfrom"
+            | "socket_read"
+    ) && matches!(
+        args.first().and_then(|a| a.value()).map(|v| &v.kind),
+        Some(ExprKind::Variable(handle))
+            if ctx.has_value_origin(handle, crate::flow_state::ValueOrigin::ClientConnection)
+    )
+}

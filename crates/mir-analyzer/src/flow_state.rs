@@ -128,6 +128,8 @@ pub enum ValueOrigin {
     MacDigest,
     /// A `DOMDocument` set to load external DTDs or substitute entities: `$doc->validateOnParse = true`.
     ExternalEntities,
+    /// A socket a remote client connected to: `stream_socket_accept()`, `socket_accept()`.
+    ClientConnection,
 }
 
 impl ValueOrigin {

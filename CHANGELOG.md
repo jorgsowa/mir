@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Taint source: data read with `fread()`, `fgets()`, `fgetc()`, `fgetcsv()`, `stream_get_contents()`, `stream_get_line()`, `stream_socket_recvfrom()` or `socket_read()` from a socket a client connected or sent to, held in a variable assigned `stream_socket_accept()`, `socket_accept()` or `stream_socket_server()`.
 - `TaintedXml` also covers `DOMDocument::loadXML()` of user input on a document whose `validateOnParse`, `resolveExternals` or `substituteEntities` property was set to `true`, which loads external DTDs or substitutes entities (XXE).
 - `TaintedCommandArgument` also covers an `escapeshellarg()` of request data starting a word of a shell command after the program name (`'sendmail -t ' . escapeshellarg($to)`), where a value starting with `-` still passes an option. Not reported after a `--` word, for a value attached to an option, or for a value checked not to start with `-`.
 - Symfony sinks: the content of `new Response()` built from request data is TaintedHtml unless its headers give a non-HTML `Content-Type`, a `RedirectResponse` or `AbstractController::redirect()` target that starts with request data is TaintedHeader (open redirect), and the command of `Process::fromShellCommandline()` is TaintedShell.

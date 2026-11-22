@@ -1019,7 +1019,7 @@ pub fn reaches_sink(
 }
 
 /// The origin a value has, if it is `fopen()` on a literal path naming a file (not an output
-/// stream like `php://output`) or a `realpath()` result.
+/// stream like `php://output`), a `realpath()` or `escapeshellarg()` result, or a client socket.
 pub fn assigned_value_origin(value: &Expr) -> Option<ValueOrigin> {
     let mut value = unwrap_parens(value);
     while let ExprKind::ErrorSuppress(inner) = &value.kind {
@@ -1034,6 +1034,9 @@ pub fn assigned_value_origin(value: &Expr) -> Option<ValueOrigin> {
     }
     if name.eq_ignore_ascii_case("escapeshellarg") {
         return Some(ValueOrigin::ShellEscaped);
+    }
+    if opens_client_connection(&name.to_ascii_lowercase()) {
+        return Some(ValueOrigin::ClientConnection);
     }
     let path = fc
         .args

@@ -107,7 +107,9 @@ Each tag also accepts the `@psalm-` prefix.
 
 Without annotations, request data is tainted wherever it is read: `$_GET`,
 `$_POST`, `$_COOKIE`, `$_FILES`, `$_REQUEST`, client-controlled `$_SERVER`
-entries, `php://input`, and the request objects of Symfony, Laravel and PSR-7.
+entries, `php://input`, the request objects of Symfony, Laravel and PSR-7, and
+reads from a socket a client connected to (`fgets()` on a `stream_socket_accept()`
+result).
 
 Function and method bodies are summarized automatically: a call's result carries
 the taint of the arguments its body returns, and an argument that reaches a sink

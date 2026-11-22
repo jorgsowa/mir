@@ -630,6 +630,7 @@ impl<'a> Scan<'a> {
                 let lower =
                     crate::util::php_ident_lowercase(name.global.unwrap_or(&name.qualified));
                 if crate::taint::is_source_function(&lower)
+                    || crate::taint::opens_client_connection(&lower)
                     || crate::taint::is_request_helper_source(&lower, &fc.args)
                     || crate::taint::reads_request_header_env(&lower, &fc.args)
                 {

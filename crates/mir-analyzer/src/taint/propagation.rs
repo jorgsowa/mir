@@ -859,6 +859,7 @@ pub fn expr_taint(
                     })
                 };
                 if reads_raw_request_body(&lower_name, &fc.args)
+                    || reads_client_connection(&lower_name, &fc.args, ctx)
                     || reads_request_header_env(&lower_name, &fc.args)
                     || is_laravel_request_helper_call(fc, db, file)
                 {
