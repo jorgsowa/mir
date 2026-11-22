@@ -90,6 +90,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `TaintedFile` and `TaintedInclude` aren't reported for a path under a base directory whose request parts were checked to hold no `..` (`str_contains()`, `strpos() !== false`, or `..` among `explode('/', ...)` segments in `in_array()` or `array_intersect()`), such as `include "pages/$page.php"` after rejecting `..` in `$page`.
 - `HostHeaderInjection` isn't reported for a host read in a function that checks Symfony's `Request::getTrustedHosts()`, or returned by one, since Symfony then accepts only the configured hosts.
 - A parameter passed to a sink that depends on the call's other arguments, receiver or class is reported at callers passing user input: XML parsed with unsafe flags or by a document set to resolve entities, `fputcsv()`, `curl_setopt()` options, a logger message, a Twig, Smarty or Blade template, a path opened by `new SplFileObject()` and the other constructor sinks and `Process::fromShellCommandline()`. These callees were never summarized.
 - From PHP 8.6 a readonly property may declare a default value, so it is no longer reported as InvalidReadonlyPropertyDeclaration; assigning such a property outside `__clone()` is ReadonlyPropertyAlreadyInitialized.

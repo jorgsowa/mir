@@ -595,6 +595,11 @@ impl CallAnalyzer {
             if reported.contains(&kind) {
                 continue;
             }
+            if kind == SinkKind::File
+                && crate::taint::path_confined_to_base(value, ctx, ea.db, &ea.file)
+            {
+                continue;
+            }
             let issue = kind.issue();
             if reaches_sink(
                 value,

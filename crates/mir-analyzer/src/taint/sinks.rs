@@ -1521,6 +1521,152 @@ pub fn mark_dash_checked(cond: &Expr, holds: bool, ctx: &mut FlowState) {
     }
 }
 
+/// Record that a path holds no `..` where `cond` evaluating to `holds` proves it:
+/// `str_contains($p, '..')` or `strpos($p, '..') !== false` failing, or no `..` among the
+/// segments of `explode('/', $p)` in `in_array()` or `array_intersect()`.
+pub fn mark_dot_segments_checked(cond: &Expr, holds: bool, ctx: &mut FlowState) {
+    let checked: Option<(&str, bool)> = match &unwrap_parens(cond).kind {
+        ExprKind::FunctionCall(_) => dot_segment_test(cond).map(|v| (v, true)),
+        ExprKind::Binary(b) => {
+            let (call, literal) = match (&b.left.kind, &b.right.kind) {
+                (_, ExprKind::Bool(v)) => (&b.left, *v),
+                (ExprKind::Bool(v), _) => (&b.right, *v),
+                _ => return,
+            };
+            let equal = match b.op {
+                php_ast::ast::BinaryOp::Identical | php_ast::ast::BinaryOp::Equal => true,
+                php_ast::ast::BinaryOp::NotIdentical | php_ast::ast::BinaryOp::NotEqual => false,
+                _ => return,
+            };
+            // `strpos()` finds `..` when it returns anything but false, also at offset 0.
+            let found_when_true = equal == literal;
+            match &unwrap_parens(call).kind {
+                ExprKind::FunctionCall(fc)
+                    if fc.name.kind.name_bare().is_some_and(|n| {
+                        n.eq_ignore_ascii_case("strpos") || n.eq_ignore_ascii_case("stripos")
+                    }) && !literal =>
+                {
+                    dot_segment_needle(&fc.args).map(|v| (v, found_when_true))
+                }
+                _ => dot_segment_test(call).map(|v| (v, found_when_true)),
+            }
+        }
+        _ => None,
+    };
+    if let Some((var, means_dots)) = checked {
+        if holds != means_dots {
+            ctx.mark_value_origin(var, ValueOrigin::NoDotSegments);
+        }
+    }
+}
+
+/// The variable a call returning true when it holds `..` tests: `str_contains($p, '..')`,
+/// `in_array('..', explode('/', $p))`, `array_intersect(explode('/', $p), ['.', '..'])`.
+fn dot_segment_test(call: &Expr) -> Option<&str> {
+    let ExprKind::FunctionCall(fc) = &unwrap_parens(call).kind else {
+        return None;
+    };
+    let name = fc
+        .name
+        .kind
+        .name_bare()?
+        .trim_start_matches('\\')
+        .to_ascii_lowercase();
+    let is_dots = |e: Option<&Expr>| matches!(e.map(|e| &e.kind), Some(ExprKind::String(s)) if s.as_str() == "..");
+    let lists_dots = |e: Option<&Expr>| {
+        matches!(e.map(|e| &e.kind), Some(ExprKind::Array(items))
+            if items.iter().any(|item| is_dots(Some(item.value()))))
+    };
+    match name.as_str() {
+        "str_contains" => dot_segment_needle(&fc.args),
+        "in_array" if is_dots(positional_value(&fc.args, 0)) => {
+            exploded(positional_value(&fc.args, 1))
+        }
+        "array_intersect" => {
+            let (a, b) = (positional_value(&fc.args, 0), positional_value(&fc.args, 1));
+            if lists_dots(b) {
+                exploded(a)
+            } else if lists_dots(a) {
+                exploded(b)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+/// `$p` of `explode('/', $p)`.
+fn exploded(e: Option<&Expr>) -> Option<&str> {
+    let ExprKind::FunctionCall(inner) = &unwrap_parens(e?).kind else {
+        return None;
+    };
+    if !inner.name.kind.name_bare()?.eq_ignore_ascii_case("explode") {
+        return None;
+    }
+    match &positional_value(&inner.args, 1)?.kind {
+        ExprKind::Variable(v) => Some(&**v),
+        _ => None,
+    }
+}
+
+/// `$p` of `str_contains($p, '..')` or `strpos($p, '..')`.
+fn dot_segment_needle(args: &[php_ast::owned::Arg]) -> Option<&str> {
+    match (
+        positional_value(args, 0).map(|v| &v.kind),
+        positional_value(args, 1).map(|v| &v.kind),
+    ) {
+        (Some(ExprKind::Variable(v)), Some(ExprKind::String(needle)))
+            if needle.as_str() == ".." =>
+        {
+            Some(&**v)
+        }
+        _ => None,
+    }
+}
+
+/// A path that starts with literal text, a base directory, and whose tainted parts were all
+/// checked to hold no `..`: `"pages/$page.php"` after rejecting `..` in `$page`.
+pub fn path_confined_to_base(
+    path: &Expr,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> bool {
+    use crate::security::CommandPart;
+    let mut parts = Vec::new();
+    crate::security::command_parts(path, &mut parts);
+    let tainted = |value: &Expr| {
+        expr_taint(value, ctx, db, file)
+            .concrete()
+            .intersects(Taint::FILE)
+    };
+    let Some(first_tainted) = parts
+        .iter()
+        .position(|part| matches!(part, CommandPart::Value(v) if tainted(v)))
+    else {
+        return false;
+    };
+    // A base directory comes first: literal text other than a bare `/` or a stream wrapper, or
+    // an untainted value such as `__DIR__`.
+    let base = &parts[..first_tainted];
+    let based = base.iter().any(|part| match part {
+        CommandPart::Text(t) => !t.is_empty() && *t != "/",
+        CommandPart::Value(_) => true,
+    }) && !base
+        .iter()
+        .any(|part| matches!(part, CommandPart::Text(t) if t.contains("://")));
+    based
+        && parts.iter().all(|part| match part {
+            CommandPart::Text(_) => true,
+            CommandPart::Value(value) => {
+                matches!(&unwrap_parens(value).kind, ExprKind::Variable(v)
+                    if ctx.has_value_origin(v, ValueOrigin::NoDotSegments))
+                    || !tainted(value)
+            }
+        })
+}
+
 fn positional_value(args: &[php_ast::owned::Arg], index: usize) -> Option<&Expr> {
     args.get(index)
         .filter(|a| a.name.is_none() && !a.unpack())

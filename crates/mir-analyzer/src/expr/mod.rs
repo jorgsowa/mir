@@ -1077,15 +1077,17 @@ impl<'a> ExpressionAnalyzer<'a> {
                 // File-sink risk as fopen()/file_get_contents(), but this is
                 // its own AST node (not a FunctionCall), so classify_sink's
                 // dispatch never sees it.
-                if crate::taint::reaches_sink(
-                    inner,
-                    crate::taint::Taint::FILE,
-                    &IssueKind::TaintedInclude,
-                    ctx,
-                    self.db,
-                    &self.file,
-                    self.taint_summary,
-                ) {
+                if !crate::taint::path_confined_to_base(inner, ctx, self.db, &self.file)
+                    && crate::taint::reaches_sink(
+                        inner,
+                        crate::taint::Taint::FILE,
+                        &IssueKind::TaintedInclude,
+                        ctx,
+                        self.db,
+                        &self.file,
+                        self.taint_summary,
+                    )
+                {
                     self.emit_taint(
                         IssueKind::TaintedInclude,
                         expr.span,

@@ -132,6 +132,8 @@ pub enum ValueOrigin {
     ClientConnection,
     /// A `preg_quote()` result, which matches only its own text inside a pattern.
     RegexQuoted,
+    /// A path checked to hold no `..`, so it can't climb out of a directory it's appended to.
+    NoDotSegments,
 }
 
 impl ValueOrigin {

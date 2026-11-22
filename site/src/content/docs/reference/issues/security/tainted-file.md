@@ -7,7 +7,7 @@ sidebar:
   order: 811
 ---
 
-User-controlled input reaches the path argument of a filesystem function (`fopen()`, `file_get_contents()`, `file_put_contents()`, `unlink()`, `new SplFileObject()`, ...), letting an attacker read or write files outside the intended directory. Writing tainted *data* to a constant path is not reported.
+User-controlled input reaches the path argument of a filesystem function (`fopen()`, `file_get_contents()`, `file_put_contents()`, `unlink()`, `new SplFileObject()`, ...), letting an attacker read or write files outside the intended directory. Writing tainted *data* to a constant path is not reported. A path that starts with a base directory (literal text other than `/`, or an untainted value such as `__DIR__`) and whose request parts were checked to hold no `..` isn't reported: `str_contains($p, '..')` or `strpos($p, '..') !== false` rejected, or `..` among the segments of `explode('/', $p)` in `in_array()` or `array_intersect()`. The check alone doesn't count, since an absolute path such as `/etc/passwd` holds no `..`.
 
 ## Example
 
