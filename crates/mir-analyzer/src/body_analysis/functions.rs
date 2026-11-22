@@ -243,7 +243,7 @@ impl<'a> BodyAnalyzer<'a> {
             build_generator_return_type(&sa.yielded_types, inferred)
         };
         let body_diverges = ctx.diverges;
-        let taint_summary = crate::taint::finish_summary(&mut sa.taint_summary, &ctx);
+        let taint_summary = crate::taint::finish_summary(&mut sa.taint_summary, &ctx, sa.source);
         drop(sa);
 
         if self.mode == AnalysisMode::Full {
@@ -1020,7 +1020,7 @@ impl<'a> BodyAnalyzer<'a> {
         } else {
             build_generator_return_type(&sa.yielded_types, inferred)
         };
-        let taint_summary = crate::taint::finish_summary(&mut sa.taint_summary, &ctx);
+        let taint_summary = crate::taint::finish_summary(&mut sa.taint_summary, &ctx, sa.source);
         drop(sa);
 
         let scope_name = fqn.clone().unwrap_or_else(|| Arc::from(fn_name));

@@ -330,6 +330,17 @@ impl<'a> StatementsAnalyzer<'a> {
                     .record_return_element_keys(Some(crate::taint::Taint::NONE));
             } else {
                 let returned = crate::taint::expr_taint(expr, ctx, self.db, &self.file);
+                if !returned.concrete().is_empty() && self.taint_summary.source_via.is_none() {
+                    let trail = crate::taint::taint_trail(
+                        expr,
+                        returned.concrete(),
+                        ctx,
+                        self.db,
+                        &self.file,
+                        self.source,
+                    );
+                    self.taint_summary.record_source_via(&trail);
+                }
                 let parts = crate::taint::param_parts(expr, ctx, self.db, &self.file);
                 match crate::taint::source_if_param_null(expr, ctx, self.db, &self.file) {
                     Some((param, if_null)) => self

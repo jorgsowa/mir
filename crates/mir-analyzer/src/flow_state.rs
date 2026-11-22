@@ -3422,6 +3422,8 @@ pub(crate) fn self_is_uncollected(db: &dyn crate::db::MirDatabase, ctx: &FlowSta
 pub struct TrailStep {
     pub label: Arc<str>,
     pub span: php_ast::Span,
+    /// The program's own function or method whose call this step is, when it reads source data itself.
+    pub callee: Option<crate::taint::CalleeRef>,
 }
 
 /// How a closure literal moves taint, with the parameters its summary's labels refer to.

@@ -1567,7 +1567,8 @@ impl<'a> BodyAnalyzer<'a> {
             }
         }
 
-        let mut taint_summary = crate::taint::finish_summary(&mut sa.taint_summary, &ctx);
+        let mut taint_summary =
+            crate::taint::finish_summary(&mut sa.taint_summary, &ctx, sa.source);
         taint_summary.prop_labels = prop_labels;
         if crate::taint::authenticates_payload(fqcn, &method_name.to_ascii_lowercase()) {
             taint_summary.forget_param(0);

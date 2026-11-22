@@ -17,6 +17,36 @@ pub struct ParamSink {
     pub param: usize,
     pub kinds: Taint,
     pub issue: mir_issues::IssueKind,
+    /// The sink inside the callee, as source text and the function it's in (no position).
+    pub via: Option<std::sync::Arc<str>>,
+    /// The sink's span while the body is analyzed; [`finish_summary`] turns it into `via`.
+    pub(super) at: Option<php_ast::Span>,
+}
+
+/// A function or method of the program's own, as a summary names another.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum CalleeRef {
+    Function(std::sync::Arc<str>),
+    Method(std::sync::Arc<str>, std::sync::Arc<str>),
+}
+
+impl CalleeRef {
+    pub fn summary(&self, db: &dyn crate::db::MirDatabase, file: &str) -> Option<TaintSummary> {
+        match self {
+            CalleeRef::Function(fqn) => crate::db::function_taint_summary(db, file, fqn),
+            CalleeRef::Method(class, method) => {
+                crate::db::method_taint_summary(db, file, class, method)
+            }
+        }
+    }
+}
+
+/// How a body's source data reaches its return value: its own steps as source text (no
+/// positions), and the callee they start at when that call reads the source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceVia {
+    pub path: std::sync::Arc<str>,
+    pub from: Option<CalleeRef>,
 }
 
 /// Taint of the key names of the array a body returns.
@@ -58,6 +88,8 @@ pub struct TaintSummary {
     /// Key names of the arrays the returned array's elements hold.
     pub return_element_keys: ReturnKeys,
     pub param_sinks: Vec<ParamSink>,
+    /// How source data the body reads reaches its return value.
+    pub source_via: Option<SourceVia>,
     /// Taint written to the class's own properties, keyed like
     /// [`crate::db::taint_sources::prop_key`].
     pub prop_writes: Vec<(mir_types::Name, Taint)>,
@@ -267,6 +299,9 @@ impl TaintSummary {
         self.return_parts =
             (self.return_parts | other.return_parts).difference(computed(self) | computed(&other));
         self.returns |= other.returns;
+        if self.source_via.is_none() {
+            self.source_via = other.source_via;
+        }
         self.return_keys = self.return_keys.combine(other.return_keys);
         self.return_element_keys = self.return_element_keys.combine(other.return_element_keys);
         for sink in other.param_sinks {
@@ -579,6 +614,18 @@ impl TaintSummary {
         kinds: Taint,
         issue: &mir_issues::IssueKind,
     ) {
+        self.record_param_sinks_via(taint, kinds, issue, None, None);
+    }
+
+    /// [`Self::record_param_sinks`] for a sink at `at` in this body, or one `via` describes.
+    pub fn record_param_sinks_via(
+        &mut self,
+        taint: Taint,
+        kinds: Taint,
+        issue: &mir_issues::IssueKind,
+        at: Option<php_ast::Span>,
+        via: Option<std::sync::Arc<str>>,
+    ) {
         for param in 0..MAX_TRACKED_PARAMS {
             let reached = taint.param_kinds(param).restrict_to(kinds);
             if reached.is_empty() {
@@ -589,14 +636,34 @@ impl TaintSummary {
                 .iter_mut()
                 .find(|s| s.param == param && s.issue == *issue)
             {
-                Some(existing) => existing.kinds |= reached,
+                Some(existing) => {
+                    existing.kinds |= reached;
+                    if existing.via.is_none() && existing.at.is_none() {
+                        existing.at = at;
+                        existing.via = via.clone();
+                    }
+                }
                 None => self.param_sinks.push(ParamSink {
                     param,
                     kinds: reached,
                     issue: issue.clone(),
+                    via: via.clone(),
+                    at,
                 }),
             }
         }
+    }
+
+    /// Remember how the source data a `return` carries got there, unless an earlier one did.
+    pub fn record_source_via(&mut self, trail: &[crate::flow_state::TrailStep]) {
+        if self.source_via.is_some() || trail.is_empty() {
+            return;
+        }
+        let labels: Vec<&str> = trail.iter().map(|step| step.label.as_ref()).collect();
+        self.source_via = Some(SourceVia {
+            path: std::sync::Arc::from(labels.join(" → ")),
+            from: trail[0].callee.clone(),
+        });
     }
 
     /// Taint of a call's result, given the taint of the argument bound to each parameter.
@@ -631,7 +698,24 @@ pub fn resolve_labels(taint: Taint, slot_taint: impl Fn(usize) -> Taint) -> Tain
 }
 
 /// Take the body's summary; a generator's `return` value isn't the call result.
-pub fn finish_summary(summary: &mut TaintSummary, ctx: &FlowState) -> TaintSummary {
+pub fn finish_summary(summary: &mut TaintSummary, ctx: &FlowState, source: &str) -> TaintSummary {
+    let function = match (
+        &ctx.self_fqcn,
+        &ctx.current_method_name,
+        &ctx.current_function_fqn,
+    ) {
+        (_, _, Some(f)) => format!("{}()", f.trim_start_matches('\\')),
+        (Some(class), Some(method), None) => {
+            format!("{}::{method}()", class.trim_start_matches('\\'))
+        }
+        _ => "a closure".to_string(),
+    };
+    for sink in &mut summary.param_sinks {
+        if let Some(span) = sink.at.take() {
+            let text = super::trace::span_text(span, source);
+            sink.via = Some(std::sync::Arc::from(format!("{text} in {function}")));
+        }
+    }
     if !ctx.diverges {
         summary.record_overwritten_props(ctx);
         summary.record_out_params(ctx);

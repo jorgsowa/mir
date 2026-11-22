@@ -1,21 +1,28 @@
 use super::*;
+use crate::ast_ext::FunctionRefExt as _;
+use crate::ast_ext::NameResolveExt as _;
 
 pub(super) const MAX_TRAIL_STEPS: usize = 6;
 
 pub(super) fn trail_step(expr: &Expr, source: &str) -> crate::flow_state::TrailStep {
+    crate::flow_state::TrailStep {
+        label: std::sync::Arc::from(span_text(expr.span, source)),
+        span: expr.span,
+        callee: None,
+    }
+}
+
+/// The source text at `span` on one line, cut to 60 characters.
+pub(super) fn span_text(span: php_ast::Span, source: &str) -> String {
     let text = source
-        .get(expr.span.start as usize..expr.span.end as usize)
+        .get(span.start as usize..span.end as usize)
         .unwrap_or("")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    let label = match text.char_indices().nth(60) {
+    match text.char_indices().nth(60) {
         Some((cut, _)) => format!("{}…", &text[..cut]),
         None => text,
-    };
-    crate::flow_state::TrailStep {
-        label: std::sync::Arc::from(label),
-        span: expr.span,
     }
 }
 
@@ -77,7 +84,72 @@ pub fn taint_trail(
     };
     match nested.filter(|trail| !trail.is_empty()) {
         Some(trail) => trail,
-        None => vec![trail_step(expr, source)],
+        None => vec![crate::flow_state::TrailStep {
+            callee: source_reading_callee(expr, ctx, db, file),
+            ..trail_step(expr, source)
+        }],
+    }
+}
+
+/// The program's own function or method a call runs, when its summary returns source data.
+fn source_reading_callee(
+    call: &Expr,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Option<CalleeRef> {
+    let reads_source = |callee: CalleeRef| {
+        callee
+            .summary(db, file)
+            .is_some_and(|s| s.source_via.is_some())
+            .then_some(callee)
+    };
+    let method_via = |class: &str, method: &str| {
+        let lower = crate::util::php_ident_lowercase(method);
+        let class = crate::db::Fqcn::from_str(db, class);
+        let (owner, _) = crate::db::find_method_respecting_precedence(db, class, &lower)?;
+        let implementations =
+            crate::db::taint_sources::method_implementations(db, class.name(db).as_str(), &lower);
+        std::iter::once(owner.to_string())
+            .chain(implementations.iter().map(|i| i.to_string()))
+            .find_map(|owner| {
+                reads_source(CalleeRef::Method(
+                    std::sync::Arc::from(owner),
+                    std::sync::Arc::from(lower.as_str()),
+                ))
+            })
+    };
+    match &call.kind {
+        ExprKind::FunctionCall(fc) => {
+            let name = fc.name.kind.function_ref(db, file)?;
+            let (_, func) = name.find(db, file)?;
+            reads_source(CalleeRef::Function(func.fqn.clone()))
+        }
+        ExprKind::MethodCall(mc) | ExprKind::NullsafeMethodCall(mc) => {
+            let ExprKind::Identifier(method) = &mc.method.kind else {
+                return None;
+            };
+            let receiver =
+                crate::expr::assignment::resolve_chained_receiver_type(&mc.object, ctx, db, file)?;
+            receiver.types.iter().find_map(|atom| match atom {
+                mir_types::Atomic::TNamedObject { fqcn, .. } => method_via(fqcn, method),
+                _ => None,
+            })
+        }
+        ExprKind::StaticMethodCall(smc) => {
+            let (Some(resolved), ExprKind::Identifier(method)) =
+                (smc.class.kind.resolve_name_ref(db, file), &smc.method.kind)
+            else {
+                return None;
+            };
+            let class = match resolved.as_str() {
+                "self" | "static" => ctx.self_fqcn.clone().or_else(|| ctx.static_fqcn.clone())?,
+                "parent" => ctx.parent_fqcn.clone()?,
+                s => std::sync::Arc::from(s),
+            };
+            method_via(&class, method)
+        }
+        _ => None,
     }
 }
 
@@ -94,6 +166,31 @@ pub fn extend_trail(
     std::sync::Arc::from(trail)
 }
 
+/// How `callee` reads the source data it returns, through the callees it starts at, source first.
+fn source_chain(callee: &CalleeRef, db: &dyn crate::db::MirDatabase, file: &str) -> Option<String> {
+    const MAX_DEPTH: usize = 5;
+    let mut paths = Vec::new();
+    let mut seen = Vec::new();
+    let mut next = Some(callee.clone());
+    while let Some(callee) = next
+        .take()
+        .filter(|c| !seen.contains(c) && paths.len() < MAX_DEPTH)
+    {
+        let via = callee.summary(db, file)?.source_via?;
+        paths.push(via.path);
+        seen.push(callee);
+        next = via.from;
+    }
+    (!paths.is_empty()).then(|| {
+        paths
+            .iter()
+            .rev()
+            .map(|p| p.as_ref())
+            .collect::<Vec<_>>()
+            .join(" → ")
+    })
+}
+
 impl crate::expr::ExpressionAnalyzer<'_> {
     /// How `kinds` of source data reach `value`, as issue trace steps.
     pub fn taint_trace(
@@ -106,9 +203,19 @@ impl crate::expr::ExpressionAnalyzer<'_> {
         (!trail.is_empty()).then(|| {
             trail
                 .iter()
-                .map(|step| mir_issues::TaintStep {
-                    label: step.label.to_string(),
-                    location: self.span_location(step.span),
+                .flat_map(|step| {
+                    let inside = step.callee.as_ref().and_then(|callee| {
+                        Some(mir_issues::TaintStep {
+                            label: source_chain(callee, self.db, &self.file)?,
+                            location: self.span_location(step.span),
+                        })
+                    });
+                    inside
+                        .into_iter()
+                        .chain(std::iter::once(mir_issues::TaintStep {
+                            label: step.label.to_string(),
+                            location: self.span_location(step.span),
+                        }))
                 })
                 .collect()
         })
@@ -123,8 +230,29 @@ impl crate::expr::ExpressionAnalyzer<'_> {
         kinds: Taint,
         ctx: &FlowState,
     ) {
+        self.emit_taint_via(kind, span, value, kinds, ctx, None);
+    }
+
+    /// [`Self::emit_taint`] for a sink inside the callee, which `via` describes.
+    pub fn emit_taint_via(
+        &mut self,
+        kind: mir_issues::IssueKind,
+        span: php_ast::Span,
+        value: &Expr,
+        kinds: Taint,
+        ctx: &FlowState,
+        via: Option<&str>,
+    ) {
         let mut issue = self.build_issue(kind, mir_issues::Severity::Error, span);
         issue.taint_trace = self.taint_trace(value, kinds, ctx);
+        if let (Some(via), Some(trace)) = (via, issue.taint_trace.as_deref()) {
+            let mut steps = trace.to_vec();
+            steps.push(mir_issues::TaintStep {
+                label: format!("reaches {via}"),
+                location: self.span_location(span),
+            });
+            issue.taint_trace = Some(steps.into_boxed_slice());
+        }
         self.issues.add(issue);
     }
 }

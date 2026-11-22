@@ -39,6 +39,8 @@ pub(super) fn annotated_param_sinks(
                     .position(|p| p.name.as_ref() == name.as_ref())?,
                 kinds: taint_sink_kind(kind),
                 issue: taint_sink_issue(kind),
+                via: None,
+                at: None,
             })
         })
         .collect()
@@ -97,11 +99,23 @@ pub fn check_call_sinks(
         }
         for value in labels.slot_args(sink.param, params, args, arg_types, ctx, ea.db, &ea.file) {
             let taint = labels.slot_arg_taint(sink.param, value, ctx, ea.db, &ea.file);
-            ea.taint_summary
-                .record_param_sinks(taint, sink.kinds, &sink.issue);
+            ea.taint_summary.record_param_sinks_via(
+                taint,
+                sink.kinds,
+                &sink.issue,
+                None,
+                sink.via.clone(),
+            );
             if taint.concrete().intersects(sink.kinds) && !emitted.contains(&sink.issue) {
                 emitted.push(sink.issue.clone());
-                ea.emit_taint(sink.issue.clone(), span, value, sink.kinds, ctx);
+                ea.emit_taint_via(
+                    sink.issue.clone(),
+                    span,
+                    value,
+                    sink.kinds,
+                    ctx,
+                    sink.via.as_deref(),
+                );
             }
         }
     }
@@ -1132,7 +1146,7 @@ pub fn reaches_sink(
         sink
     };
     let taint = stringified_taint(expr, ctx, db, file);
-    summary.record_param_sinks(taint, sink, issue);
+    summary.record_param_sinks_via(taint, sink, issue, Some(expr.span), None);
     taint.concrete().intersects(sink)
 }
 

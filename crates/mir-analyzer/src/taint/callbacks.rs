@@ -100,6 +100,8 @@ pub fn callable_summary(
                     param,
                     kinds: sink.kind.taint(),
                     issue: sink.kind.issue(),
+                    via: None,
+                    at: None,
                 });
             }
         }

@@ -33,9 +33,51 @@ fn trace_follows_assignments_from_the_source() {
 }
 
 #[test]
-fn trace_names_the_call_that_returns_tainted_data() {
+fn trace_names_the_call_that_returns_tainted_data_and_its_source() {
     let src = "<?php\nfunction readQuery(): string { return (string) $_GET['q']; }\nfunction page(): void {\n    echo readQuery();\n}\n";
-    assert_eq!(traces(src), vec![vec![("readQuery()".to_string(), 4)]]);
+    assert_eq!(
+        traces(src),
+        vec![vec![
+            ("$_GET['q']".to_string(), 4),
+            ("readQuery()".to_string(), 4),
+        ]]
+    );
+}
+
+#[test]
+fn trace_follows_the_source_through_nested_calls() {
+    let src = "<?php\nfunction url(): string { $u = $_SERVER['REQUEST_URI']; return 'http://x' . $u; }\nfunction link(): string { return '<a href=\"' . url() . '\">'; }\nfunction page(): void {\n    echo link();\n}\n";
+    assert_eq!(
+        traces(src),
+        vec![vec![
+            ("$_SERVER['REQUEST_URI'] → $u → url()".to_string(), 5),
+            ("link()".to_string(), 5),
+        ]]
+    );
+}
+
+#[test]
+fn trace_ends_at_the_sink_inside_the_callee() {
+    let src = "<?php\nfunction show(string $text): void { echo '<p>' . $text; }\nfunction relay(string $t): void { show($t); }\nfunction page(): void {\n    relay($_GET['a']);\n}\n";
+    assert_eq!(
+        traces(src),
+        vec![vec![
+            ("$_GET['a']".to_string(), 5),
+            ("reaches '<p>' . $text in show()".to_string(), 5),
+        ]]
+    );
+}
+
+#[test]
+fn trace_names_the_method_holding_the_sink() {
+    let src = "<?php\nclass Shell { public function run(string $arg): void { system('ls ' . $arg); } }\nfunction page(Shell $s): void {\n    $s->run($_GET['d']);\n}\n";
+    assert_eq!(
+        traces(src),
+        vec![vec![
+            ("$_GET['d']".to_string(), 4),
+            ("reaches 'ls ' . $arg in Shell::run()".to_string(), 4),
+        ]]
+    );
 }
 
 #[test]
