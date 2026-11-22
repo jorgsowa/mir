@@ -879,6 +879,24 @@ pub fn expr_taint(
                     return args_taint(&fc.args, ctx, db, file).without(removed)
                         | args_taint(surviving_args(&lower_name, &fc.args), ctx, db, file);
                 }
+                // A WordPress filter returns the value its callbacks changed; the hook's other arguments are context.
+                if matches!(
+                    lower_name.as_str(),
+                    "apply_filters" | "apply_filters_ref_array" | "apply_filters_deprecated"
+                ) {
+                    return crate::taint_guard::positional_arg(&fc.args, 1).map_or_else(
+                        || args_taint(&fc.args, ctx, db, file),
+                        |value| expr_taint(value, ctx, db, file),
+                    );
+                }
+                if let Some(removed) = wordpress_sanitized_kinds(&lower_name) {
+                    return fc
+                        .args
+                        .first()
+                        .and_then(|arg| arg.value())
+                        .map_or(Taint::NONE, |value| expr_taint(value, ctx, db, file))
+                        .without(removed);
+                }
                 if lower_name == "preg_replace" {
                     if let Some(safe) = crate::taint_guard::replace_safe_kinds(&fc.args) {
                         return builtin_args_taint(&lower_name, &fc.args, ctx, db, file)

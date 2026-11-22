@@ -1062,7 +1062,7 @@ fn helper_guard(
 }
 
 /// The argument bound to parameter `index` when no earlier argument is named or spread.
-fn positional_arg(args: &[Arg], index: usize) -> Option<&Expr> {
+pub(crate) fn positional_arg(args: &[Arg], index: usize) -> Option<&Expr> {
     let arg = args.get(index)?;
     (!args[..=index]
         .iter()

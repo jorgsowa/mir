@@ -204,6 +204,11 @@ impl<'a> StatementsAnalyzer<'a> {
             );
         }
 
+        // Once headers are sent the content type can't change, so the one set before then holds.
+        if if_stmt.elseif_branches.is_empty() && is_headers_unsent_check(&if_stmt.condition) {
+            else_ctx.non_html_response |= then_ctx.non_html_response;
+        }
+
         // A variable only one branch of a plain if/else defines is defined where its condition holds again.
         let branch_guards = (if_stmt.elseif_branches.is_empty()
             && (guard_unwritten || else_guard_unwritten))
@@ -1754,4 +1759,16 @@ fn introspection_case_condition(
                 right: next,
             })),
         })
+}
+
+/// `!headers_sent()`.
+fn is_headers_unsent_check(cond: &php_ast::owned::Expr) -> bool {
+    let ExprKind::UnaryPrefix(not) = &cond.kind else {
+        return false;
+    };
+    not.op == php_ast::ast::UnaryPrefixOp::BooleanNot
+        && matches!(
+            &not.operand.kind,
+            ExprKind::FunctionCall(call) if call.name.kind.name_bare().is_some_and(|n| n.eq_ignore_ascii_case("headers_sent"))
+        )
 }

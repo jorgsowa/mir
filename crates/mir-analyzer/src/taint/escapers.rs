@@ -266,6 +266,41 @@ pub(super) fn sanitized_kinds(fn_name_lower: &str) -> Option<Taint> {
     })
 }
 
+/// Taint kinds a WordPress escaping or sanitizing function removes from its first argument.
+pub fn wordpress_sanitized_kinds(fn_name_lower: &str) -> Option<Taint> {
+    // Output limited to `[A-Za-z0-9_-]`, which can still name a function.
+    let identifier = Taint::ALL.without(Taint::CALLABLE);
+    Some(match fn_name_lower {
+        "esc_html"
+        | "esc_attr"
+        | "esc_textarea"
+        | "esc_xml"
+        | "esc_js"
+        | "wp_kses"
+        | "wp_kses_post"
+        | "wp_kses_data"
+        | "wp_filter_kses"
+        | "wp_filter_post_kses"
+        | "wp_filter_nohtml_kses"
+        | "wp_strip_all_tags"
+        | "sanitize_textarea_field" => Taint::HTML,
+        // Drops characters outside the URL set, line breaks included, and unsafe protocols.
+        "esc_url" => Taint::HTML | Taint::HEADER | Taint::COOKIE,
+        "esc_url_raw" | "sanitize_url" => Taint::HEADER | Taint::COOKIE,
+        "sanitize_text_field" | "sanitize_user" => Taint::HTML | Taint::HEADER | Taint::COOKIE,
+        "sanitize_email" => Taint::HEADER | Taint::COOKIE,
+        "esc_sql" => Taint::SQL,
+        // Keeps URL characters only, and only http(s) URLs to hosts the site allows.
+        "wp_validate_redirect" => Taint::HTML | Taint::HEADER | Taint::COOKIE | Taint::SSRF,
+        "sanitize_key"
+        | "sanitize_html_class"
+        | "sanitize_title_with_dashes"
+        | "tag_escape"
+        | "sanitize_file_name" => identifier,
+        _ => return None,
+    })
+}
+
 /// Arguments a builtin that [`sanitized_kinds`] clears still copies into its result.
 pub(super) fn surviving_args<'e>(
     fn_name_lower: &str,

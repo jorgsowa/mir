@@ -18,7 +18,7 @@ echo $_GET['name']; // raw user input written to HTML
 
 ## How to fix
 
-Escape output with `htmlspecialchars()` before writing to HTML. Framework helpers count too: Drupal's `Xss::filter()`, `Xss::filterAdmin()`, `Html::escape()` and `UrlHelper::filterBadProtocol()`, Symfony's `HtmlSanitizerInterface::sanitize()`, Laminas' `Escaper`, HTML Purifier and mews/purifier's `Purifier::clean()`.
+Escape output with `htmlspecialchars()` before writing to HTML. Framework helpers count too: Drupal's `Xss::filter()`, `Xss::filterAdmin()`, `Html::escape()` and `UrlHelper::filterBadProtocol()`, Symfony's `HtmlSanitizerInterface::sanitize()`, Laminas' `Escaper`, HTML Purifier and mews/purifier's `Purifier::clean()`. So do WordPress's `esc_html()`, `esc_attr()`, `esc_url()`, `esc_textarea()`, `esc_js()`, `wp_kses()` and `wp_kses_post()`; `esc_url_raw()` doesn't encode quotes, so it doesn't count.
 
 ```php
 <?php

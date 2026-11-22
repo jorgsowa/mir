@@ -371,6 +371,9 @@ pub(super) fn callback_result(
         if let Some(removed) = sanitized_kinds(&lower) {
             return all.without(removed);
         }
+        if let Some(removed) = wordpress_sanitized_kinds(&lower) {
+            return inputs.first().copied().unwrap_or_default().without(removed);
+        }
         if let Some(restored) = unescaped_kinds(&lower) {
             return all.restore(restored);
         }
