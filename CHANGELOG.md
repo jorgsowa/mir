@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `TimingUnsafeComparison` also covers a `hash_hmac()` digest returned by a function, `$this->method()` or `self::method()` of the program's own, such as a URL signer's `computeHash()`.
 - `WeakCryptography` also covers a hash or cipher algorithm read from the request in `hash()`, `hash_file()`, `hash_hmac()`, `hash_hmac_file()`, `hash_init()`, `hash_pbkdf2()`, `hash_hkdf()`, `openssl_encrypt()`, `openssl_decrypt()` or `openssl_digest()`, which lets the client downgrade it (such as a webhook signature algorithm named in a request header).
 - `TaintedRegex` (MIR0843, error): request data as the pattern of `preg_match()`, `preg_match_all()`, `preg_replace()`, `preg_replace_callback()`, `preg_filter()`, `preg_split()` or `preg_grep()`, or as a part of one built by concatenation, interpolation or `sprintf()` (ReDoS or regex injection), and `@taint-sink regex` parameters. Parts quoted with `preg_quote()` aren't reported.
 - Taint source: data read with `fread()`, `fgets()`, `fgetc()`, `fgetcsv()`, `stream_get_contents()`, `stream_get_line()`, `stream_socket_recvfrom()` or `socket_read()` from a socket a client connected or sent to, held in a variable assigned `stream_socket_accept()`, `socket_accept()` or `stream_socket_server()`.

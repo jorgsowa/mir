@@ -71,6 +71,8 @@ struct DeclFacts {
     returns_prop: bool,
     /// The body has a sink, or a call this scan can't resolve.
     may_reach_sink: bool,
+    /// Some `return` gives a `hash_hmac()` digest, possibly encoded.
+    returns_mac_digest: bool,
 }
 
 impl DeclFacts {
@@ -81,6 +83,7 @@ impl DeclFacts {
             && !self.returns_param
             && !self.returns_prop
             && !self.may_reach_sink
+            && !self.returns_mac_digest
     }
 }
 
@@ -776,6 +779,8 @@ impl OwnedVisitor for Scan<'_> {
                 self.record_assign(&f.value, value);
             }
             StmtKind::Return(Some(value)) => {
+                self.facts.returns_mac_digest |=
+                    crate::security::mac_digest_expr(value, &|_| false, &|_| false);
                 let value = self.value_facts(value);
                 self.facts.returns_param |= value.reads_param;
                 self.facts.returns_prop |= value.reads_prop;
@@ -1256,6 +1261,25 @@ fn decl_fact(
     fact: impl Fn(&DeclFacts) -> bool,
 ) -> bool {
     decl.is_some_and(|(sf, key)| file_source_facts(db, sf).decls.get(&key).is_some_and(fact))
+}
+
+/// Whether some `return` of the user function `fqn` gives a `hash_hmac()` digest.
+pub(crate) fn function_returns_mac_digest(db: &dyn MirDatabase, from: &str, fqn: &str) -> bool {
+    decl_fact(db, function_decl(db, from, fqn), |facts| {
+        facts.returns_mac_digest
+    })
+}
+
+/// Whether some `return` of `owner::method_lower` gives a `hash_hmac()` digest.
+pub(crate) fn method_returns_mac_digest(
+    db: &dyn MirDatabase,
+    from: &str,
+    owner: &str,
+    method_lower: &str,
+) -> bool {
+    decl_fact(db, method_decl(db, from, owner, method_lower), |facts| {
+        facts.returns_mac_digest
+    })
 }
 
 /// Whether some `return` of the user function `fqn` may carry a parameter's data.

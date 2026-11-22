@@ -3,6 +3,7 @@ use php_ast::owned::{Arg, Expr, ExprKind};
 
 use crate::ast_ext::ArgExt as _;
 use crate::ast_ext::ByteStringExt as _;
+use crate::ast_ext::FunctionRefExt as _;
 use crate::ast_ext::NameBareExt as _;
 use crate::flow_state::{FlowState, OriginSet, ValueOrigin};
 use crate::security_value::{Value, Values};
@@ -527,6 +528,9 @@ pub(crate) fn assigned_origins(
             Some(_) => origins = origins.with(ValueOrigin::VerifyResultBool),
             None => {}
         }
+    }
+    if is_mac_digest_in(value, ctx, db, file) {
+        origins = origins.with(ValueOrigin::MacDigest);
     }
     let checks: [(OriginCheck, ValueOrigin); 8] = [
         (is_mac_digest, ValueOrigin::MacDigest),
@@ -1558,7 +1562,7 @@ fn timing_unsafe_operand(
         )
     };
     for (one, other) in [(&b.left, &b.right), (&b.right, &b.left)] {
-        if is_mac_digest(one, ctx) && !is_literal(other) {
+        if is_mac_digest_in(one, ctx, ea.db, &ea.file) && !is_literal(other) {
             return Some("a hash_hmac() digest".to_string());
         }
         if is_request_value(ea, other, ctx) && !is_request_value(ea, one, ctx) {
@@ -1572,9 +1576,23 @@ fn timing_unsafe_operand(
 
 /// A `hash_hmac()` call, possibly hex- or base64-encoded, or a variable holding one.
 fn is_mac_digest(expr: &Expr, ctx: &FlowState) -> bool {
+    mac_digest_expr(
+        expr,
+        &|v| ctx.has_value_origin(v, ValueOrigin::MacDigest),
+        &|_| false,
+    )
+}
+
+/// A `hash_hmac()` digest, possibly hex- or base64-encoded, given which variables and calls of the
+/// program's own produce one.
+pub(crate) fn mac_digest_expr(
+    expr: &Expr,
+    digest_var: &dyn Fn(&str) -> bool,
+    digest_call: &dyn Fn(&Expr) -> bool,
+) -> bool {
     match &expr.kind {
-        ExprKind::Variable(v) => ctx.has_value_origin(v, ValueOrigin::MacDigest),
-        ExprKind::Parenthesized(inner) => is_mac_digest(inner, ctx),
+        ExprKind::Variable(v) => digest_var(v),
+        ExprKind::Parenthesized(inner) => mac_digest_expr(inner, digest_var, digest_call),
         ExprKind::FunctionCall(fc) => {
             named_one_of(&fc.name, &["hash_hmac"])
                 || named_one_of(
@@ -1591,10 +1609,59 @@ fn is_mac_digest(expr: &Expr, ctx: &FlowState) -> bool {
                     .args
                     .first()
                     .and_then(|a| a.value())
-                    .is_some_and(|v| is_mac_digest(v, ctx))
+                    .is_some_and(|v| mac_digest_expr(v, digest_var, digest_call))
+                || digest_call(expr)
         }
+        ExprKind::MethodCall(_) | ExprKind::StaticMethodCall(_) => digest_call(expr),
         _ => false,
     }
+}
+
+/// [`is_mac_digest`], also through a function or method of the program's own that returns one:
+/// `$this->computeHash($uri)`.
+fn is_mac_digest_in(
+    expr: &Expr,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> bool {
+    let own_method = |method: &Expr| match &method.kind {
+        ExprKind::Identifier(m) => {
+            let self_fqcn = ctx.self_fqcn.as_deref()?;
+            let (declarer, _) = crate::db::find_method_in_chain(
+                db,
+                crate::db::Fqcn::from_str(db, self_fqcn),
+                m.as_str(),
+            )?;
+            Some((declarer, crate::util::php_ident_lowercase(m.as_str())))
+        }
+        _ => None,
+    };
+    let returns_digest = |call: &Expr| match &call.kind {
+        ExprKind::MethodCall(mc) if matches!(&mc.object.kind, ExprKind::Variable(v) if v.trim_start_matches('$') == "this") => {
+            own_method(&mc.method).is_some_and(|(owner, method)| {
+                crate::db::taint_sources::method_returns_mac_digest(db, file, &owner, &method)
+            })
+        }
+        ExprKind::StaticMethodCall(smc)
+            if smc.class.kind.name_bare().is_some_and(|n| {
+                n.eq_ignore_ascii_case("self") || n.eq_ignore_ascii_case("static")
+            }) =>
+        {
+            own_method(&smc.method).is_some_and(|(owner, method)| {
+                crate::db::taint_sources::method_returns_mac_digest(db, file, &owner, &method)
+            })
+        }
+        ExprKind::FunctionCall(fc) => fc.name.kind.function_ref(db, file).is_some_and(|name| {
+            crate::db::taint_sources::function_returns_mac_digest(db, file, &name.qualified)
+        }),
+        _ => false,
+    };
+    mac_digest_expr(
+        expr,
+        &|v| ctx.has_value_origin(v, ValueOrigin::MacDigest),
+        &returns_digest,
+    )
 }
 
 /// The variable, property or literal array key naming a stored secret: `$_SESSION['csrf_token']`,
