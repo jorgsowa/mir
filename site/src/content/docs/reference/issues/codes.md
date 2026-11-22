@@ -201,6 +201,7 @@ issues keep their code.
 | MIR0842  | TimingUnsafeComparison        | [security/timing-unsafe-comparison](../security/timing-unsafe-comparison/) |
 | MIR0843  | TaintedRegex                  | [security/tainted-regex](../security/tainted-regex/) |
 | MIR0844  | TaintedEnvironment            | [security/tainted-environment](../security/tainted-environment/) |
+| MIR0845  | UnescapedLikeWildcard         | [security/unescaped-like-wildcard](../security/unescaped-like-wildcard/) |
 | MIR0900  | InvalidTemplateParam          | [generics/invalid-template-param](../generics/invalid-template-param/) |
 | MIR0901  | ShadowedTemplateParam         | [generics/shadowed-template-param](../generics/shadowed-template-param/) |
 | MIR0902  | IfThisIsMismatch              | [generics/if-this-is-mismatch](../generics/if-this-is-mismatch/) |

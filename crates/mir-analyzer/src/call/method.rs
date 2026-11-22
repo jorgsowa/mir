@@ -1790,6 +1790,14 @@ fn resolve_method_return<'a>(
             db: ea.db,
             file: &file,
         };
+        crate::security::check_like_parameter(
+            ea,
+            fqcn.as_ref(),
+            &method_name_lower,
+            &call.args,
+            ctx,
+            span,
+        );
         if let Some(url) = crate::security::client_request_url(
             ea.db,
             fqcn.as_ref(),

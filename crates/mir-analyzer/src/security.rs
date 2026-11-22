@@ -1335,6 +1335,95 @@ pub(crate) fn check_outgoing_host(
     }
 }
 
+/// Report request data bound into a `LIKE` pattern between literal `%` wildcards without
+/// escaping its own `%` and `_`: `->setParameter('q', '%' . $request->get('q') . '%')`, or
+/// Laravel's `->where('name', 'like', "%{$q}%")`.
+pub(crate) fn check_like_parameter(
+    ea: &mut crate::expr::ExpressionAnalyzer<'_>,
+    fqcn: &str,
+    method_lower: &str,
+    args: &[Arg],
+    ctx: &FlowState,
+    span: php_ast::Span,
+) {
+    let is_a = |base: &str| {
+        fqcn.eq_ignore_ascii_case(base) || crate::db::extends_or_implements(ea.db, fqcn, base)
+    };
+    let pattern = match method_lower {
+        "setparameter"
+            if is_a("Doctrine\\ORM\\QueryBuilder")
+                || is_a("Doctrine\\ORM\\AbstractQuery")
+                || is_a("Doctrine\\DBAL\\Query\\QueryBuilder") =>
+        {
+            arg(args, 1, "value")
+        }
+        "bindvalue" | "bindparam" if is_a("PDOStatement") => {
+            arg(args, 1, "value").or_else(|| arg(args, 1, "var"))
+        }
+        "where" | "orwhere" | "having" | "orhaving"
+            if is_a("Illuminate\\Database\\Query\\Builder")
+                || is_a("Illuminate\\Database\\Eloquent\\Builder") =>
+        {
+            let operator = arg(args, 1, "operator").and_then(|o| literal_str(Some(o)));
+            operator
+                .filter(|op| op.eq_ignore_ascii_case("like") || op.eq_ignore_ascii_case("ilike"))
+                .and(arg(args, 2, "value"))
+        }
+        _ => None,
+    };
+    let Some(pattern) = pattern else {
+        return;
+    };
+    let mut parts = Vec::new();
+    command_parts(pattern, &mut parts);
+    let wildcard = parts
+        .iter()
+        .any(|part| matches!(part, CommandPart::Text(t) if t.starts_with('%') || t.ends_with('%')));
+    let unescaped = parts.iter().any(|part| match part {
+        CommandPart::Value(value) => is_unescaped_request_value(ea, value, ctx),
+        CommandPart::Text(_) => false,
+    });
+    if wildcard && unescaped {
+        ea.emit(
+            mir_issues::IssueKind::UnescapedLikeWildcard,
+            mir_issues::Severity::Warning,
+            span,
+        );
+    }
+}
+
+/// Request data, possibly case-folded or trimmed, that no `addcslashes()`, `str_replace()` or
+/// `strtr()` has escaped.
+fn is_unescaped_request_value(
+    ea: &crate::expr::ExpressionAnalyzer<'_>,
+    value: &Expr,
+    ctx: &FlowState,
+) -> bool {
+    match &value.kind {
+        ExprKind::Parenthesized(inner) | ExprKind::Cast(_, inner) => {
+            is_unescaped_request_value(ea, inner, ctx)
+        }
+        ExprKind::FunctionCall(fc)
+            if named_one_of(
+                &fc.name,
+                &[
+                    "strtolower",
+                    "mb_strtolower",
+                    "strtoupper",
+                    "mb_strtoupper",
+                    "trim",
+                ],
+            ) =>
+        {
+            fc.args
+                .first()
+                .and_then(|a| a.value())
+                .is_some_and(|v| is_unescaped_request_value(ea, v, ctx))
+        }
+        _ => is_request_value(ea, value, ctx),
+    }
+}
+
 /// The URL argument of an outgoing HTTP request made through a client library: Symfony's
 /// `HttpClientInterface::request($method, $url)` or Guzzle's `request()` and `get()`.
 pub(crate) fn client_request_url<'a>(
