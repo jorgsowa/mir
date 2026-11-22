@@ -7,7 +7,7 @@ sidebar:
   order: 820
 ---
 
-Opt-in: enable it with an `<issueHandlers>` entry such as `<UnsafeUnserialize errorLevel="warning"/>`. Unlike `TaintedUnserialize`, it doesn't need proof that the data comes from the request, so it also catches second-order cases where the payload was stored in a database or cache an attacker can write to. Data already reported as `TaintedUnserialize` isn't reported again.
+Opt-in: enable it with an `<issueHandlers>` entry such as `<UnsafeUnserialize errorLevel="warning"/>`, or with `--audit deserialization`. Unlike `TaintedUnserialize`, it doesn't need proof that the data comes from the request, so it also catches second-order cases where the payload was stored in a database or cache an attacker can write to. Data already reported as `TaintedUnserialize` isn't reported again.
 
 ## Example
 

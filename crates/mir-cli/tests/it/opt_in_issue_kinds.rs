@@ -9,6 +9,13 @@ const PHP: &str = "<?php
 function load(string $stored): mixed {
     return unserialize($stored);
 }
+final class TempFile {
+    /** @var string */
+    private $path = '';
+    public function __destruct() {
+        unlink($this->path);
+    }
+}
 ";
 
 fn fixture(config: &str) -> TempDir {
@@ -19,10 +26,16 @@ fn fixture(config: &str) -> TempDir {
 }
 
 fn run(dir: &Path) -> String {
+    run_with(dir, &[])
+}
+
+fn run_with(dir: &Path, extra: &[&str]) -> String {
     let out = Command::new(env!("CARGO_BIN_EXE_mir"))
         .env_clear()
         .current_dir(dir)
-        .args(["--no-cache", "--no-progress", "-c", "mir.xml", "."])
+        .args(["--no-cache", "--no-progress", "-c", "mir.xml"])
+        .args(extra)
+        .arg(".")
         .output()
         .expect("failed to run mir binary");
     format!(
@@ -52,4 +65,23 @@ fn reported_when_given_a_level() {
         r#"<mir><issueHandlers><UnsafeUnserialize errorLevel="warning"/></issueHandlers></mir>"#,
     );
     assert!(run(dir.path()).contains("UnsafeUnserialize"));
+}
+
+#[test]
+fn deserialization_audit_reports_both_kinds() {
+    let dir = fixture("<mir></mir>");
+    let out = run_with(dir.path(), &["--audit", "deserialization"]);
+    assert!(out.contains("UnsafeUnserialize"), "{out}");
+    assert!(out.contains("UnserializeGadget"), "{out}");
+    assert!(!run(dir.path()).contains("UnserializeGadget"));
+}
+
+#[test]
+fn audit_keeps_a_kind_the_config_suppresses() {
+    let dir = fixture(
+        r#"<mir><issueHandlers><UnserializeGadget errorLevel="suppress"/></issueHandlers></mir>"#,
+    );
+    let out = run_with(dir.path(), &["--audit", "deserialization"]);
+    assert!(!out.contains("UnserializeGadget"), "{out}");
+    assert!(out.contains("UnsafeUnserialize"), "{out}");
 }

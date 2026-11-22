@@ -110,6 +110,7 @@ CLI flags always override values from the config file.
 | `--error-level <1-8>` | from config | Strictness, 1 (strictest) to 8 (most lenient). |
 | `--find-dead-code` | from config | Report unused code, like `<findUnusedCode>true</findUnusedCode>`. |
 | `--no-taint` | off | Skip taint analysis. |
+| `--audit <PROFILE>` | none | Report an audit profile's opt-in issue kinds, such as `deserialization`. See [Deserialization review](#deserialization-review). |
 | `--baseline <FILE>` | auto | Suppress known issues from a baseline XML. Auto-discovers `mir-baseline.xml`. |
 | `--set-baseline [FILE]` | `mir-baseline.xml` | Write all current issues to a baseline file and exit. |
 | `--update-baseline` | off | Remove resolved issues from the baseline. |
@@ -200,6 +201,14 @@ mir --format github-actions --no-progress src/
 ```bash
 mir --error-level 1 src/
 ```
+
+### Deserialization review
+
+```bash
+mir --audit deserialization src/
+```
+
+For library and framework authors: reports every `unserialize()` without `allowed_classes` (`UnsafeUnserialize`), including data read back from a database or cache, and every magic method an unserialized object can chain into a dangerous call (`UnserializeGadget`). Together they list the gadget surface an object-injection bug elsewhere could use. An `<issueHandlers>` entry that suppresses one of the kinds still hides it.
 
 ### Target a specific PHP version
 

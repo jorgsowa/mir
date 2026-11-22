@@ -114,9 +114,28 @@ struct Cli {
     #[arg(long)]
     no_taint: bool,
 
+    /// Report the opt-in issue kinds of an audit profile, such as `deserialization`
+    #[arg(long, value_enum)]
+    audit: Vec<AuditProfile>,
+
     /// Colorize output [default: auto-detect NO_COLOR/CLICOLOR/tty]
     #[arg(long, value_enum, default_value = "auto")]
     color: ColorChoice,
+}
+
+/// Opt-in issue kinds to report together for a focused review.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
+enum AuditProfile {
+    /// Every `unserialize()` without `allowed_classes`, and the magic methods a payload can chain.
+    Deserialization,
+}
+
+impl AuditProfile {
+    fn issue_kinds(self) -> &'static [&'static str] {
+        match self {
+            AuditProfile::Deserialization => &["UnsafeUnserialize", "UnserializeGadget"],
+        }
+    }
 }
 
 #[derive(Copy, Clone, Debug, ValueEnum)]

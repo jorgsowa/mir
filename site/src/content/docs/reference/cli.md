@@ -23,6 +23,7 @@ Paths default to the current directory when omitted.
 | `--error-level <1-8>` | — | Strictness, 1 (strictest) to 8 (most lenient). See [error levels](/mir/guides/configuration/#error-levels). |
 | `--find-dead-code` | off | Report unused code (`UnusedClass`, `UnusedMethod`, `UnusedVariable`, …) |
 | `--no-taint` | off | Skip taint analysis (no `Tainted*` issues) |
+| `--audit <PROFILE>` | none | Report the opt-in issue kinds of an audit profile; repeatable. `deserialization` reports `UnsafeUnserialize` and `UnserializeGadget`. |
 | `--baseline <FILE>` | auto | Suppress issues listed in a baseline XML. Auto-discovers `mir-baseline.xml`. |
 | `--set-baseline [FILE]` | `mir-baseline.xml` | Write all current issues to a baseline file and exit |
 | `--update-baseline` | off | Remove resolved issues from the baseline |

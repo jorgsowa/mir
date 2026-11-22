@@ -62,7 +62,7 @@ pub fn run_composer_flow(
     );
     session = session.with_psr4(Arc::new(map.clone()));
 
-    let opts = build_batch_opts(cli.find_dead_code, config);
+    let opts = build_batch_opts(cli, config);
 
     // Lazy vendor by default: only eagerly load `autoload.files` entries.
     // Set `MIR_EAGER_VENDOR=1` to parse every vendor file upfront.
@@ -229,7 +229,7 @@ pub fn run_plain_flow(
         stub_files,
         stub_dirs,
     );
-    let opts = build_batch_opts(cli.find_dead_code, config);
+    let opts = build_batch_opts(cli, config);
 
     session.ensure_all_stubs();
 
@@ -363,7 +363,9 @@ fn build_session(
     session
 }
 
-fn build_batch_opts(find_dead_code: bool, config: &Config) -> BatchOptions {
+fn build_batch_opts(cli: &Cli, config: &Config) -> BatchOptions {
+    let find_dead_code = cli.find_dead_code;
+    let audited = |kind: &str| cli.audit.iter().any(|p| p.issue_kinds().contains(&kind));
     // The CLI only reports diagnostics; per-expression symbols (hover /
     // go-to-definition data for LSP consumers) would be collected and never
     // read — a Laravel-scale run retains ~600k of them.
@@ -380,12 +382,14 @@ fn build_batch_opts(find_dead_code: bool, config: &Config) -> BatchOptions {
                 .map(|s| (*s).to_string()),
         );
     }
-    // An opt-in kind is reported once an `<issueHandlers>` entry gives it a level.
+    // An opt-in kind is reported once an `<issueHandlers>` entry gives it a level, or an
+    // `--audit` profile covers it; an explicit `suppress` entry still hides it.
     opts.suppressed_issue_kinds.extend(
         opt_in_issue_kinds()
             .iter()
             .filter(|k| {
-                !matches!(config.issue_handlers.get(**k), Some(level) if *level != ErrorLevel::Suppress)
+                !audited(k)
+                    && !matches!(config.issue_handlers.get(**k), Some(level) if *level != ErrorLevel::Suppress)
             })
             .map(|s| (*s).to_string()),
     );
