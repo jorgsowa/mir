@@ -1572,11 +1572,6 @@
       <code><![CDATA[$this->tokenIds = array_flip($tokenIds)]]></code>
     </InvalidPropertyAssignment>
   </file>
-  <file src="src/Symfony/Component/Security/Http/AccessToken/Cas/Cas2Handler.php">
-    <HostHeaderInjection>
-      <code><![CDATA[$this->client->request('GET', $this->getValidationUrl($accessToken), ['max_redirects' => 0])]]></code>
-    </HostHeaderInjection>
-  </file>
   <file src="src/Symfony/Component/Security/Http/Firewall/ContextListener.php">
     <UndefinedClass>
       <code><![CDATA[LazyLoadingInterface]]></code>

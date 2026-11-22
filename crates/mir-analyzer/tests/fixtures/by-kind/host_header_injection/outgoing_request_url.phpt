@@ -3,7 +3,8 @@ An outgoing request whose URL is built from the request's `Host` header lets the
 client point it, and the service URL or ticket it carries, at their own server: a
 CAS validation URL whose `service` comes from `getSchemeAndHttpHost()`. Also through
 a method or function of the program's own that returns such a URL. A configured
-URL isn't reported.
+URL isn't reported, nor is a host read after checking `Request::getTrustedHosts()`,
+which limits it to the configured hosts.
 ===config===
 <mir>
   <issueHandlers>
@@ -23,6 +24,8 @@ namespace Symfony\Contracts\HttpClient {
 
 namespace Symfony\Component\HttpFoundation {
     class Request {
+        /** @return list<string> */
+        public static function getTrustedHosts(): array { return []; }
         public function getSchemeAndHttpHost(): string { return ''; }
         public function getPathInfo(): string { return ''; }
     }
@@ -48,6 +51,24 @@ namespace App {
         public function status(): string {
             return (string) file_get_contents($this->request->getSchemeAndHttpHost() . '/status');
 //                          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ HostHeaderInjection: Outgoing request URL built from the request's Host header — the client can point it at their own server
+        }
+
+        public function validateTrusted(string $ticket): object {
+            return $this->client->request('GET', $this->trustedValidationUrl($ticket));
+        }
+
+        private function trustedValidationUrl(string $ticket): string {
+            if (!Request::getTrustedHosts()) {
+                throw new \LogicException('Configure trusted hosts.');
+            }
+            return $this->validationUrl . '?ticket=' . urlencode($ticket) . '&service=' . urlencode($this->request->getSchemeAndHttpHost());
+        }
+
+        public function statusTrusted(): string {
+            if (!Request::getTrustedHosts()) {
+                throw new \LogicException('Configure trusted hosts.');
+            }
+            return (string) file_get_contents($this->request->getSchemeAndHttpHost() . '/status');
         }
 
         public function configured(string $ticket): object {

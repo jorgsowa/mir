@@ -456,6 +456,9 @@ pub struct FlowState {
     /// The body accepted a client connection (`stream_socket_accept()`), so its socket reads are
     /// client data even when the socket passes through an array or `stream_select()`.
     pub accepts_clients: bool,
+    /// The body checked `Request::getTrustedHosts()`, so the `Host` header it reads is one of
+    /// the configured hosts.
+    pub trusted_hosts_checked: bool,
 
     /// Inside a branch of a condition on a TLS verification setting, which honours an opt-out.
     pub tls_opt_out: bool,
@@ -969,6 +972,7 @@ impl FlowState {
             origin_checked: false,
             upload_checked: false,
             accepts_clients: false,
+            trusted_hosts_checked: false,
             tls_opt_out: false,
             cors_credentials: false,
             cors_reflection: None,
@@ -3269,6 +3273,8 @@ impl FlowState {
         result.origin_checked = if_ctx.origin_checked || else_ctx.origin_checked;
         result.upload_checked = if_ctx.upload_checked || else_ctx.upload_checked;
         result.accepts_clients = if_ctx.accepts_clients || else_ctx.accepts_clients;
+        result.trusted_hosts_checked =
+            if_ctx.trusted_hosts_checked || else_ctx.trusted_hosts_checked;
         result.tls_opt_out = pre.tls_opt_out;
         result.cors_credentials = if_ctx.cors_credentials || else_ctx.cors_credentials;
         result.cors_reflection = if_ctx.cors_reflection.or(else_ctx.cors_reflection);

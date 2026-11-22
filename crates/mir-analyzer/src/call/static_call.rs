@@ -456,6 +456,9 @@ impl CallAnalyzer {
                 Arc::from(bound_receiver_fqcn.as_str())
             };
         let method_name_lower = crate::util::php_ident_lowercase(method_name);
+        if crate::security::checks_trusted_hosts(ea.db, &fqcn, &method_name_lower) {
+            ctx.trusted_hosts_checked = true;
+        }
         if let Some((value, kind)) =
             crate::taint::static_method_sink_value(ea.db, &fqcn, &method_name_lower, &call.args)
         {

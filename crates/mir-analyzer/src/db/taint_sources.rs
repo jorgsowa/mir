@@ -75,6 +75,8 @@ struct DeclFacts {
     returns_mac_digest: bool,
     /// Some `return` gives a value built from the request's `Host` header.
     returns_host_derived: bool,
+    /// The body checks `Request::getTrustedHosts()`, so its `Host` header is an allowed host.
+    checks_trusted_hosts: bool,
 }
 
 impl DeclFacts {
@@ -87,6 +89,7 @@ impl DeclFacts {
             && !self.may_reach_sink
             && !self.returns_mac_digest
             && !self.returns_host_derived
+            && !self.checks_trusted_hosts
     }
 }
 
@@ -797,6 +800,12 @@ impl OwnedVisitor for Scan<'_> {
     }
 
     fn visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+        if let ExprKind::StaticMethodCall(smc) = &expr.kind {
+            if matches!(&smc.method.kind, ExprKind::Identifier(m) if m.eq_ignore_ascii_case("getTrustedHosts"))
+            {
+                self.facts.checks_trusted_hosts = true;
+            }
+        }
         if let ExprKind::Yield(y) = &expr.kind {
             for yielded in [y.key.as_ref(), y.value.as_ref()].into_iter().flatten() {
                 let value = self.value_facts(yielded);
@@ -1290,7 +1299,7 @@ pub(crate) fn method_returns_mac_digest(
 /// Whether some `return` of the user function `fqn` gives a value built from the `Host` header.
 pub(crate) fn function_returns_host_derived(db: &dyn MirDatabase, from: &str, fqn: &str) -> bool {
     decl_fact(db, function_decl(db, from, fqn), |facts| {
-        facts.returns_host_derived
+        facts.returns_host_derived && !facts.checks_trusted_hosts
     })
 }
 
@@ -1302,7 +1311,7 @@ pub(crate) fn method_returns_host_derived(
     method_lower: &str,
 ) -> bool {
     decl_fact(db, method_decl(db, from, owner, method_lower), |facts| {
-        facts.returns_host_derived
+        facts.returns_host_derived && !facts.checks_trusted_hosts
     })
 }
 

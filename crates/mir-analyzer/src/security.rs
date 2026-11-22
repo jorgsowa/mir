@@ -106,6 +106,7 @@ pub(crate) fn check_builtin_call(
         }
     }
     if matches!(fn_name_lower, "mail" | "mb_send_mail")
+        && !ctx.trusted_hosts_checked
         && arg(args, 2, "message").is_some_and(|body| is_host_derived(body, ctx))
     {
         ea.emit(
@@ -1371,6 +1372,19 @@ pub(crate) fn is_host_derived(expr: &Expr, ctx: &FlowState) -> bool {
 }
 
 /// [`is_host_derived`], given which variables hold a host-derived value.
+/// `Request::getTrustedHosts()`: a body that checks it relies on the configured host allowlist,
+/// which Symfony applies to every `Host` header it reads.
+pub(crate) fn checks_trusted_hosts(
+    db: &dyn crate::db::MirDatabase,
+    fqcn: &str,
+    method_lower: &str,
+) -> bool {
+    const REQUEST: &str = "Symfony\\Component\\HttpFoundation\\Request";
+    method_lower == "gettrustedhosts"
+        && (fqcn.eq_ignore_ascii_case(REQUEST)
+            || crate::db::extends_or_implements(db, fqcn, REQUEST))
+}
+
 pub(crate) fn host_derived_expr(expr: &Expr, host_var: &dyn Fn(&str) -> bool) -> bool {
     match &expr.kind {
         ExprKind::Variable(name) => host_var(name),
@@ -1430,7 +1444,7 @@ pub(crate) fn check_outgoing_host(
             &|db, from, fqn| crate::db::taint_sources::function_returns_host_derived(db, from, fqn),
         )
     };
-    if is_host_derived(url, ctx) || returns_host(url) {
+    if !ctx.trusted_hosts_checked && (is_host_derived(url, ctx) || returns_host(url)) {
         ea.emit(
             mir_issues::IssueKind::HostHeaderInjection {
                 target: "Outgoing request URL".to_string(),
