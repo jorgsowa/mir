@@ -371,7 +371,8 @@ pub fn opens_client_connection(fn_name_lower: &str) -> bool {
     )
 }
 
-/// A read from a socket a client connected to: `fgets($conn)` on a `stream_socket_accept()` result.
+/// A read from a socket a client connected to: `fgets($conn)` on a `stream_socket_accept()`
+/// result, or any socket read in a body that accepts client connections.
 pub(super) fn reads_client_connection(
     fn_name_lower: &str,
     args: &[php_ast::owned::Arg],
@@ -387,9 +388,10 @@ pub(super) fn reads_client_connection(
             | "stream_get_line"
             | "stream_socket_recvfrom"
             | "socket_read"
-    ) && matches!(
-        args.first().and_then(|a| a.value()).map(|v| &v.kind),
-        Some(ExprKind::Variable(handle))
-            if ctx.has_value_origin(handle, crate::flow_state::ValueOrigin::ClientConnection)
-    )
+    ) && (ctx.accepts_clients
+        || matches!(
+            args.first().and_then(|a| a.value()).map(|v| &v.kind),
+            Some(ExprKind::Variable(handle))
+                if ctx.has_value_origin(handle, crate::flow_state::ValueOrigin::ClientConnection)
+        ))
 }

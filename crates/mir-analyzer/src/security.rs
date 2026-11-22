@@ -114,6 +114,9 @@ pub(crate) fn check_builtin_call(
             span,
         );
     }
+    if crate::taint::opens_client_connection(fn_name_lower) {
+        ctx.accepts_clients = true;
+    }
     if checks_uploaded_file(fn_name_lower, args, ctx) {
         ctx.upload_checked = true;
     }
