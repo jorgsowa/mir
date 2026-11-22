@@ -640,6 +640,10 @@ impl<'a> ExpressionAnalyzer<'a> {
                                 array_literal_key_taints(elements, ctx, self.db, &self.file)
                             }
                             ExprKind::Variable(source) => ctx.key_taints(source).cloned(),
+                            ExprKind::MethodCall(mc) => crate::taint::laravel_validation_rules(
+                                &mc.object, &mc.method, &mc.args, ctx, self.db, &self.file,
+                            )
+                            .map(crate::taint::validated_key_taints),
                             _ => None,
                         };
                         match keys {

@@ -395,3 +395,94 @@ pub(super) fn reads_client_connection(
                 if ctx.has_value_origin(handle, crate::flow_state::ValueOrigin::ClientConnection)
         ))
 }
+
+/// The literal rules array of a Laravel validation of the request: `$request->validate([...])`,
+/// or a controller's `$this->validate($request, [...])`.
+pub fn laravel_validation_rules<'e>(
+    object: &Expr,
+    method: &Expr,
+    args: &'e [php_ast::owned::Arg],
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Option<&'e Expr> {
+    let ExprKind::Identifier(name) = &method.kind else {
+        return None;
+    };
+    if !name.eq_ignore_ascii_case("validate") {
+        return None;
+    }
+    let rules = if matches!(&object.kind, ExprKind::Variable(v) if v.trim_start_matches('$') == "this")
+    {
+        let class = ctx.self_fqcn.as_deref()?;
+        if !crate::db::extends_or_implements(db, class, "Illuminate\\Routing\\Controller") {
+            return None;
+        }
+        args.get(1)?.value()?
+    } else {
+        let receiver =
+            crate::expr::assignment::resolve_chained_receiver_type(object, ctx, db, file)?;
+        let request = receiver.types.iter().any(|atom| match atom {
+            mir_types::Atomic::TNamedObject { fqcn, .. } => {
+                crate::db::extends_or_implements(db, fqcn, "Illuminate\\Http\\Request")
+            }
+            _ => false,
+        });
+        if !request {
+            return None;
+        }
+        args.first()?.value()?
+    };
+    matches!(rules.kind, ExprKind::Array(_)).then_some(rules)
+}
+
+/// Taint of what a Laravel `validate()` call returns: the validated keys, each stripped of
+/// the kinds its rules make it safe for.
+pub fn validated_key_taints(rules: &Expr) -> crate::flow_state::KeyTaint {
+    let mut keys = crate::flow_state::KeyTaint::default();
+    let ExprKind::Array(elements) = &rules.kind else {
+        return keys;
+    };
+    let safe = crate::taint_guard::laravel_rule_safe_kinds(rules);
+    for element in elements.iter() {
+        let Some(ExprKind::String(key)) = element.key.as_ref().map(|k| &k.kind) else {
+            keys.rest = Taint::ALL;
+            continue;
+        };
+        let key = key.as_str();
+        let top = key.split('.').next().unwrap_or_default();
+        let name = mir_types::Name::new(top);
+        let kept = safe
+            .iter()
+            .find(|(k, _)| *k == name && !key.contains('.'))
+            .map_or(Taint::ALL, |(_, safe)| Taint::ALL.without(*safe));
+        keys.set(name, keys.get(name) | kept);
+    }
+    keys
+}
+
+/// Kinds a read of request input key `key` is safe for after a Laravel validation accepted it.
+pub fn validated_input_safe_kinds(ctx: &FlowState, key: Option<&Expr>) -> Taint {
+    let Some(ExprKind::String(key)) = key.map(|k| &k.kind) else {
+        return Taint::NONE;
+    };
+    ctx.validated_input
+        .iter()
+        .find(|(k, _)| k.as_str() == key.as_str())
+        .map_or(Taint::NONE, |(_, safe)| *safe)
+}
+
+/// After a Laravel validation of the request passes, remember the keys its rules made safe.
+pub fn record_validated_input(ctx: &mut FlowState, rules: &Expr) {
+    let safe = crate::taint_guard::laravel_rule_safe_kinds(rules);
+    if safe.is_empty() {
+        return;
+    }
+    let validated = std::sync::Arc::make_mut(&mut ctx.validated_input);
+    for (key, kinds) in safe {
+        match validated.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, existing)) => *existing |= kinds,
+            None => validated.push((key, kinds)),
+        }
+    }
+}

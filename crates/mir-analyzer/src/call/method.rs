@@ -1759,6 +1759,16 @@ fn resolve_method_return<'a>(
             |db, file| crate::db::method_param_sinks(db, file, fqcn, &method_name_lower),
             span,
         );
+        if let Some(rules) = crate::taint::laravel_validation_rules(
+            &call.object,
+            &call.method,
+            &call.args,
+            ctx,
+            ea.db,
+            &ea.file,
+        ) {
+            crate::taint::record_validated_input(ctx, rules);
+        }
         if let Some((location, key)) =
             crate::taint_guard::this_method(&call.object, &call.method, ctx, ea.db)
         {

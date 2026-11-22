@@ -1452,6 +1452,59 @@ pub fn value_check_safe_kinds(name_lower: &str) -> Option<Taint> {
     })
 }
 
+/// Kinds each top-level key of a literal Laravel rules array is safe for once validation passed:
+/// `['id' => 'required|integer', 'tag' => ['alpha_dash']]`.
+pub fn laravel_rule_safe_kinds(rules: &Expr) -> Vec<(Name, Taint)> {
+    let ExprKind::Array(elements) = &rules.kind else {
+        return Vec::new();
+    };
+    let mut keys = Vec::new();
+    for element in elements.iter() {
+        let Some(ExprKind::String(key)) = element.key.as_ref().map(|k| &k.kind) else {
+            continue;
+        };
+        let key = key.as_str();
+        // `user.name` and `ids.*` validate nested values, not the key itself.
+        if key.contains('.') {
+            continue;
+        }
+        let parts: Vec<&str> = match &element.value().kind {
+            ExprKind::String(rule) => rule.as_str().split('|').collect(),
+            ExprKind::Array(items) => items
+                .iter()
+                .filter_map(|item| match &item.value().kind {
+                    ExprKind::String(rule) => Some(rule.as_str()),
+                    _ => None,
+                })
+                .collect(),
+            _ => continue,
+        };
+        let safe = parts
+            .iter()
+            .filter_map(|rule| laravel_rule_kinds(rule))
+            .fold(Taint::NONE, |acc, safe| acc | safe);
+        if !safe.is_empty() {
+            keys.push((Name::new(key), safe));
+        }
+    }
+    keys
+}
+
+fn laravel_rule_kinds(rule: &str) -> Option<Taint> {
+    let name = rule.split(':').next()?.trim().to_ascii_lowercase();
+    Some(match name.as_str() {
+        "integer" | "numeric" | "decimal" => value_check_safe_kinds("is_numeric")?,
+        "digits" | "digits_between" => value_check_safe_kinds("ctype_digit")?,
+        "alpha" | "alpha_num" | "alpha_dash" => safe_kinds(CharSet {
+            non_ascii: true,
+            ..word().union(CharSet::of("-"))
+        }),
+        "boolean" | "accepted" | "declined" | "in" | "uuid" | "ulid" | "ip" | "ipv4" | "ipv6"
+        | "mac_address" | "hex_color" => Taint::ALL,
+        _ => return None,
+    })
+}
+
 /// Kinds a value made of `chars`, possibly padded with whitespace, is safe for: only a line break
 /// in the padding can still do harm.
 fn padded_safe_kinds(chars: CharSet) -> Taint {

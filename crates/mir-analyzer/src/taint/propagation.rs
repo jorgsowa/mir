@@ -647,7 +647,7 @@ pub fn expr_taint(
                 if ctx.get_var(name).types.iter().any(|atom| matches!(atom,
                     mir_types::Atomic::TNamedObject { fqcn, .. } if is_laravel_request(db, fqcn.as_ref()))))
             {
-                Taint::ALL
+                Taint::ALL.without(validated_input_safe_kinds(ctx, aa.index.as_ref()))
             } else if let (ExprKind::Variable(name), Some(key)) = (
                 &aa.array.kind,
                 crate::expr::assignment::literal_key_name(aa.index.as_ref()),
@@ -705,7 +705,11 @@ pub fn expr_taint(
                             .is_none())
                 });
                 if is_magic_input {
-                    return Taint::ALL;
+                    let key = php_ast::owned::Expr {
+                        kind: ExprKind::String(prop_name.as_str().into()),
+                        span: pa.property.span,
+                    };
+                    return Taint::ALL.without(validated_input_safe_kinds(ctx, Some(&key)));
                 }
             }
             // A property of a tainted object (`json_decode($_GET['j'])->name`) is tainted too.
@@ -863,7 +867,8 @@ pub fn expr_taint(
                     || reads_request_header_env(&lower_name, &fc.args)
                     || is_laravel_request_helper_call(fc, db, file)
                 {
-                    return Taint::ALL;
+                    let key = fc.args.first().and_then(|arg| arg.value());
+                    return Taint::ALL.without(validated_input_safe_kinds(ctx, key));
                 }
                 if let Some(taint) = filter_call_taint(&lower_name, &fc.args, ctx, db, file) {
                     return taint;
@@ -1028,6 +1033,12 @@ pub fn expr_taint(
                     return server_bag_read_taint(key, &mc.args, ctx, db, file);
                 }
             }
+            if let Some(rules) =
+                laravel_validation_rules(&mc.object, &mc.method, &mc.args, ctx, db, file)
+            {
+                let keys = validated_key_taints(rules);
+                return keys.keys.iter().fold(keys.rest, |acc, (_, t)| acc | *t);
+            }
             // A tainted object's methods return its data (`$request->query->get('q')`).
             let receiver = expr_taint(&mc.object, ctx, db, file);
             let ExprKind::Identifier(method_name) = &mc.method.kind else {
@@ -1089,7 +1100,18 @@ pub fn expr_taint(
                     && is_framework_request_source(db, fqcn.as_ref(), &method_lower)
                     && !absorbed_by_supertype(db, fqcn.as_ref(), &recv_ty)
                 {
-                    return Taint::ALL.without(request_source_safe_kinds(&method_lower));
+                    let validated = if is_laravel_request(db, fqcn.as_ref())
+                        && matches!(
+                            method_lower.as_str(),
+                            "input" | "get" | "query" | "post" | "string" | "str" | "json"
+                        ) {
+                        validated_input_safe_kinds(ctx, mc.args.first().and_then(|a| a.value()))
+                    } else {
+                        Taint::NONE
+                    };
+                    return Taint::ALL
+                        .without(request_source_safe_kinds(&method_lower))
+                        .without(validated);
                 }
                 if let Some(removed) = sanitized_method_kinds(db, fqcn.as_ref(), &method_lower) {
                     return args_taint(&mc.args, ctx, db, file).without(removed);

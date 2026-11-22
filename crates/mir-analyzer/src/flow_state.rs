@@ -461,6 +461,8 @@ pub struct FlowState {
     /// The body checked `Request::getTrustedHosts()`, so the `Host` header it reads is one of
     /// the configured hosts.
     pub trusted_hosts_checked: bool,
+    /// Request input keys a Laravel `validate()` call accepted, with the kinds its rules make them safe for.
+    pub validated_input: Arc<Vec<(Name, Taint)>>,
 
     /// Inside a branch of a condition on a TLS verification setting, which honours an opt-out.
     pub tls_opt_out: bool,
@@ -975,6 +977,7 @@ impl FlowState {
             upload_checked: false,
             accepts_clients: false,
             trusted_hosts_checked: false,
+            validated_input: Arc::default(),
             tls_opt_out: false,
             cors_credentials: false,
             cors_reflection: None,
@@ -3277,6 +3280,20 @@ impl FlowState {
         result.accepts_clients = if_ctx.accepts_clients || else_ctx.accepts_clients;
         result.trusted_hosts_checked =
             if_ctx.trusted_hosts_checked || else_ctx.trusted_hosts_checked;
+        result.validated_input = if if_ctx.validated_input == else_ctx.validated_input {
+            Arc::clone(&if_ctx.validated_input)
+        } else {
+            Arc::new(
+                if_ctx
+                    .validated_input
+                    .iter()
+                    .filter_map(|(key, safe)| {
+                        let (_, other) = else_ctx.validated_input.iter().find(|(k, _)| k == key)?;
+                        Some((*key, safe.intersection(*other)))
+                    })
+                    .collect(),
+            )
+        };
         result.tls_opt_out = pre.tls_opt_out;
         result.cors_credentials = if_ctx.cors_credentials || else_ctx.cors_credentials;
         result.cors_reflection = if_ctx.cors_reflection.or(else_ctx.cors_reflection);
