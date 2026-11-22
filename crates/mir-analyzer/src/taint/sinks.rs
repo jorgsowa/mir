@@ -129,6 +129,7 @@ pub enum SinkKind {
     Csv,         // spreadsheet export fields → formula injection
     Log,         // log messages → forged log entries
     Regex,       // regex patterns → ReDoS / regex injection
+    Env,         // process environment → APP_ENV switch / LD_PRELOAD
 }
 
 impl SinkKind {
@@ -151,6 +152,7 @@ impl SinkKind {
             SinkKind::Csv => IssueKind::TaintedCsv,
             SinkKind::Log => IssueKind::TaintedLog,
             SinkKind::Regex => IssueKind::TaintedRegex,
+            SinkKind::Env => IssueKind::TaintedEnvironment,
         }
     }
 
@@ -169,7 +171,7 @@ impl SinkKind {
             SinkKind::Callable => Taint::CALLABLE,
             SinkKind::Xml => Taint::OTHER,
             SinkKind::Eval => Taint::EVAL,
-            SinkKind::Csv | SinkKind::Regex => Taint::OTHER,
+            SinkKind::Csv | SinkKind::Regex | SinkKind::Env => Taint::OTHER,
             // A line break is what forges an entry, as it splits a header.
             SinkKind::Log => Taint::HEADER,
         }
@@ -218,6 +220,7 @@ pub fn builtin_sinks(fn_name: &str) -> &'static [SinkParam] {
 
         "header" => sinks![at(0, "header", Header)],
         "error_log" => sinks![at(0, "message", Log)],
+        "putenv" => sinks![at(0, "assignment", Env)],
         "setcookie" | "setrawcookie" => sinks![at(0, "name", Cookie), at(1, "value", Cookie)],
         "mail" | "mb_send_mail" => sinks![
             at(3, "additional_headers", Header),
@@ -1026,6 +1029,7 @@ pub fn taint_sink_issue(kind: &str) -> mir_issues::IssueKind {
         "xml" => mir_issues::IssueKind::TaintedXml,
         "nosql" => mir_issues::IssueKind::TaintedNoSql,
         "regex" => mir_issues::IssueKind::TaintedRegex,
+        "environment" => mir_issues::IssueKind::TaintedEnvironment,
         "log" => mir_issues::IssueKind::TaintedLog,
         "header" => mir_issues::IssueKind::TaintedHeader,
         "cookie" => mir_issues::IssueKind::TaintedCookie,
@@ -1188,6 +1192,41 @@ pub fn check_mass_assignment(
             target: what.to_string(),
         };
         ea.emit_taint(issue, span, name, Taint::CALLABLE, ctx);
+    }
+}
+
+/// Report request data written to an entry of `$_ENV` or `$_SERVER` the app reads its
+/// environment from: `$_SERVER['APP_ENV'] = $request->query->get('env')`. Entries the client
+/// already controls, such as `$_SERVER['REQUEST_URI']`, and computed keys aren't reported.
+pub fn check_environment_write(
+    ea: &mut crate::expr::ExpressionAnalyzer<'_>,
+    target: &Expr,
+    value: &Expr,
+    ctx: &FlowState,
+    span: php_ast::Span,
+) {
+    let ExprKind::ArrayAccess(aa) = &target.kind else {
+        return;
+    };
+    let ExprKind::Variable(array) = &aa.array.kind else {
+        return;
+    };
+    let names_environment = match (
+        array.trim_start_matches('$'),
+        aa.index.as_ref().map(|i| &i.kind),
+    ) {
+        ("_ENV", Some(ExprKind::String(_))) => true,
+        ("_SERVER", Some(ExprKind::String(key))) => !is_request_server_key(key.as_str()),
+        _ => false,
+    };
+    let values = crate::security_value::Values {
+        ctx,
+        db: ea.db,
+        file: &ea.file,
+    };
+    if names_environment && contains_request_value(value, &values) {
+        let issue = mir_issues::IssueKind::TaintedEnvironment;
+        ea.emit_taint(issue, span, value, Taint::OTHER, ctx);
     }
 }
 

@@ -788,6 +788,11 @@ pub enum IssueKind {
     /// Fixtures: `tests/fixtures/by-kind/tainted_regex/`.
     TaintedRegex,
 
+    /// User input is written to the process environment, where it can switch the app's mode or inject `LD_PRELOAD`.
+    /// Emitted by `mir-analyzer/src/taint/sinks.rs`.
+    /// Fixtures: `tests/fixtures/by-kind/tainted_environment/`.
+    TaintedEnvironment,
+
     /// User input is written as a CSV field that a spreadsheet may run as a formula.
     /// Emitted by `mir-analyzer/src/taint/sinks.rs`.
     /// Fixtures: `tests/fixtures/by-kind/tainted_csv/`.
@@ -1246,6 +1251,7 @@ impl IssueKind {
             | IssueKind::TaintedCsv
             | IssueKind::TaintedNoSql
             | IssueKind::TaintedRegex
+            | IssueKind::TaintedEnvironment
             | IssueKind::TaintedCommandArgument
             | IssueKind::TaintedMassAssignment { .. }
             | IssueKind::CircularInheritance { .. }
@@ -1619,6 +1625,7 @@ impl IssueKind {
             IssueKind::HostHeaderInjection { .. } => "MIR0827",
             IssueKind::TaintedNoSql => "MIR0828",
             IssueKind::TaintedRegex => "MIR0843",
+            IssueKind::TaintedEnvironment => "MIR0844",
             IssueKind::TaintedCsv => "MIR0829",
             IssueKind::TaintedLog => "MIR0830",
             IssueKind::ResourceExhaustion { .. } => "MIR0831",
@@ -1754,7 +1761,7 @@ impl IssueKind {
             | "MIR0811" | "MIR0812" | "MIR0813" | "MIR0814" | "MIR0819" | "MIR0900" | "MIR1205"
             | "MIR1207" | "MIR1300" | "MIR1400" | "MIR1401" | "MIR1500" | "MIR1503" | "MIR1602"
             | "MIR1603" | "MIR1604" | "MIR1605" | "MIR1606" | "MIR0823" | "MIR0824" | "MIR0828"
-            | "MIR0829" | "MIR0830" | "MIR0843" => Some(Severity::Error),
+            | "MIR0829" | "MIR0830" | "MIR0843" | "MIR0844" => Some(Severity::Error),
 
             // Warnings
             "MIR0006" | "MIR0008" | "MIR0100" | "MIR0101" | "MIR0102" | "MIR0103" | "MIR0109"
@@ -1961,6 +1968,7 @@ impl IssueKind {
             IssueKind::HostHeaderInjection { .. } => "HostHeaderInjection",
             IssueKind::TaintedNoSql => "TaintedNoSql",
             IssueKind::TaintedRegex => "TaintedRegex",
+            IssueKind::TaintedEnvironment => "TaintedEnvironment",
             IssueKind::TaintedCsv => "TaintedCsv",
             IssueKind::TaintedLog => "TaintedLog",
             IssueKind::ResourceExhaustion { .. } => "ResourceExhaustion",
@@ -2743,6 +2751,7 @@ impl IssueKind {
             IssueKind::HostHeaderInjection { target } => format!("{target} built from the request's Host header — the client can point it at their own server"),
             IssueKind::TaintedNoSql => "Tainted NoSQL query — possible NoSQL injection".to_string(),
             IssueKind::TaintedRegex => "Tainted regular expression — possible ReDoS or regex injection".to_string(),
+            IssueKind::TaintedEnvironment => "Tainted environment variable — the client can switch the app's environment or inject LD_PRELOAD".to_string(),
             IssueKind::TaintedCsv => "Tainted CSV field — possible spreadsheet formula injection".to_string(),
             IssueKind::TaintedLog => "Tainted log message — possible log injection".to_string(),
             IssueKind::ResourceExhaustion { function } => format!("{function}() takes its size, count or duration straight from the request — possible denial of service"),
@@ -3630,6 +3639,7 @@ mod code_tests {
             IssueKind::TaintedCsv,
             IssueKind::TaintedNoSql,
             IssueKind::TaintedRegex,
+            IssueKind::TaintedEnvironment,
             IssueKind::HostHeaderInjection { target: s() },
             IssueKind::UnrestrictedFileUpload,
             IssueKind::QuotedShellEscape,
@@ -3836,6 +3846,6 @@ mod code_tests {
     fn one_of_each_has_every_variant() {
         // If this assertion fires after you added a new variant, also add it
         // to `one_of_each()` so the uniqueness and shape tests cover it.
-        assert_eq!(one_of_each().len(), 225);
+        assert_eq!(one_of_each().len(), 226);
     }
 }

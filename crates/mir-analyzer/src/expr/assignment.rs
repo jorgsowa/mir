@@ -445,6 +445,7 @@ impl<'a> ExpressionAnalyzer<'a> {
     ) -> Type {
         if self.db.taint_analysis() {
             crate::taint::check_mass_assignment(self, &a.target, ctx, expr_span);
+            crate::taint::check_environment_write(self, &a.target, &a.value, ctx, expr_span);
         }
         let rhs_taint = crate::taint::expr_taint(&a.value, ctx, self.db, &self.file);
         let rhs_plain = !a.by_ref
