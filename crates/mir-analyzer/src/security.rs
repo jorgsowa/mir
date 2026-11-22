@@ -1227,6 +1227,128 @@ fn is_shell_escaped(expr: &Expr, ctx: &FlowState) -> bool {
 }
 
 // ---------------------------------------------------------------------------
+// SQL quoting
+// ---------------------------------------------------------------------------
+
+/// Escapers that only escape quote characters, so their result is safe only between quotes.
+const SQL_QUOTE_ESCAPERS: &[&str] = &[
+    "addslashes",
+    "mysqli_real_escape_string",
+    "mysqli_escape_string",
+    "mysql_real_escape_string",
+    "mysql_escape_string",
+    "pg_escape_string",
+    "sqlite_escape_string",
+    "db2_escape_string",
+    "esc_sql",
+];
+
+/// An `addslashes()`-like call, or `$mysqli->real_escape_string()`.
+pub(crate) fn is_sql_quote_escape_call(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::FunctionCall(fc) => named_one_of(&fc.name, SQL_QUOTE_ESCAPERS),
+        ExprKind::MethodCall(mc) => matches!(&mc.method.kind,
+            ExprKind::Identifier(m) if m.eq_ignore_ascii_case("real_escape_string")
+                || m.eq_ignore_ascii_case("escape_string")),
+        _ => false,
+    }
+}
+
+/// Report quote-escaped request data that follows SQL text not opening a quote:
+/// `"SELECT * FROM t WHERE id = " . addslashes($_GET['id'])`.
+pub(crate) fn check_unquoted_sql_escape(
+    ea: &mut crate::expr::ExpressionAnalyzer<'_>,
+    expr: &Expr,
+    ctx: &FlowState,
+) {
+    let mut parts = Vec::new();
+    let candidates = match &expr.kind {
+        // Each operand of a concatenation chain is checked once, at the node it's the right side of.
+        ExprKind::Binary(b) if b.op == php_ast::ast::BinaryOp::Concat => {
+            command_parts(&b.left, &mut parts);
+            parts.push(CommandPart::Value(&b.right));
+            parts.len() - 1..parts.len()
+        }
+        ExprKind::InterpolatedString(_) | ExprKind::Heredoc(_) => {
+            command_parts(expr, &mut parts);
+            0..parts.len()
+        }
+        _ => return,
+    };
+    let text: String = parts
+        .iter()
+        .filter_map(|p| match p {
+            CommandPart::Text(t) => Some(*t),
+            CommandPart::Value(_) => None,
+        })
+        .collect();
+    if !looks_like_sql(&text) {
+        return;
+    }
+    for i in candidates {
+        let (Some(CommandPart::Text(before)), CommandPart::Value(value)) =
+            (i.checked_sub(1).and_then(|j| parts.get(j)), &parts[i])
+        else {
+            continue;
+        };
+        let escaped = match &value.kind {
+            ExprKind::Variable(name) => ctx.has_value_origin(name, ValueOrigin::SqlQuoteEscaped),
+            _ => is_sql_quote_escape_call(value),
+        };
+        if escaped
+            && opens_unquoted_sql_value(before)
+            && !crate::taint::expr_taint(value, ctx, ea.db, &ea.file)
+                .concrete()
+                .is_empty()
+        {
+            ea.emit(
+                mir_issues::IssueKind::UnquotedSqlEscape,
+                mir_issues::Severity::Warning,
+                value.span,
+            );
+        }
+    }
+}
+
+/// Whether the literal text of a string holds an SQL statement or clause keyword.
+fn looks_like_sql(text: &str) -> bool {
+    const KEYWORDS: &[&str] = &[
+        "select", "insert", "update", "delete", "replace", "where", "values", "limit", "having",
+        "join",
+    ];
+    let words = |t: &str| {
+        t.split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    words(&text.to_ascii_lowercase())
+        .iter()
+        .any(|w| KEYWORDS.contains(&w.as_str()))
+        || words(text)
+            .iter()
+            .any(|w| matches!(w.as_str(), "AND" | "OR" | "BY"))
+}
+
+/// Whether SQL text ending here expects a value next without opening a quote: `id = `, `IN (`,
+/// `LIMIT `.
+fn opens_unquoted_sql_value(before: &str) -> bool {
+    let trimmed = before.trim_end();
+    if trimmed.ends_with(['=', '<', '>', '(', ',']) {
+        return true;
+    }
+    let last_word = trimmed
+        .rsplit(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+        .next()
+        .unwrap_or("");
+    trimmed.len() < before.len()
+        && [
+            "where", "and", "or", "not", "limit", "offset", "by", "having", "select", "in",
+        ]
+        .iter()
+        .any(|k| last_word.eq_ignore_ascii_case(k))
+}
+
+// ---------------------------------------------------------------------------
 // File uploads
 // ---------------------------------------------------------------------------
 

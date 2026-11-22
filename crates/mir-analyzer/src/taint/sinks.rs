@@ -1144,6 +1144,9 @@ pub fn assigned_value_origin(value: &Expr) -> Option<ValueOrigin> {
     while let ExprKind::ErrorSuppress(inner) = &value.kind {
         value = unwrap_parens(inner);
     }
+    if crate::security::is_sql_quote_escape_call(value) {
+        return Some(ValueOrigin::SqlQuoteEscaped);
+    }
     let ExprKind::FunctionCall(fc) = &value.kind else {
         return None;
     };

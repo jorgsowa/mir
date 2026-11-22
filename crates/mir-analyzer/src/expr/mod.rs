@@ -696,6 +696,7 @@ impl<'a> ExpressionAnalyzer<'a> {
                         _ => {}
                     }
                 }
+                crate::security::check_unquoted_sql_escape(self, expr, ctx);
                 if all_literal {
                     crate::security::check_secret_literal(self, &literal, expr.span);
                     Type::single(Atomic::TLiteralString(literal.into()))
@@ -773,7 +774,12 @@ impl<'a> ExpressionAnalyzer<'a> {
             }
 
             // --- Binary operations ------------------------------------------
-            ExprKind::Binary(b) => self.analyze_binary_expr(b, expr.span, ctx),
+            ExprKind::Binary(b) => {
+                if b.op == php_ast::ast::BinaryOp::Concat {
+                    crate::security::check_unquoted_sql_escape(self, expr, ctx);
+                }
+                self.analyze_binary_expr(b, expr.span, ctx)
+            }
 
             // --- Unary ------------------------------------------------------
             ExprKind::UnaryPrefix(u) => self.analyze_unary_prefix(u, ctx),

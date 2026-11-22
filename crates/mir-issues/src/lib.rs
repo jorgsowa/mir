@@ -798,6 +798,11 @@ pub enum IssueKind {
     /// Fixtures: `tests/fixtures/by-kind/unescaped_like_wildcard/`.
     UnescapedLikeWildcard,
 
+    /// A quote-escaping function's result is placed in SQL text outside quotes, where it escapes nothing.
+    /// Emitted by `mir-analyzer/src/security.rs`.
+    /// Fixtures: `tests/fixtures/by-kind/unquoted_sql_escape/`.
+    UnquotedSqlEscape,
+
     /// User input is written as a CSV field that a spreadsheet may run as a formula.
     /// Emitted by `mir-analyzer/src/taint/sinks.rs`.
     /// Fixtures: `tests/fixtures/by-kind/tainted_csv/`.
@@ -1346,6 +1351,7 @@ impl IssueKind {
             | IssueKind::InsecureTls { .. }
             | IssueKind::TimingUnsafeComparison { .. }
             | IssueKind::UnescapedLikeWildcard
+            | IssueKind::UnquotedSqlEscape
             | IssueKind::NoDiscardReturnIgnored { .. } => Severity::Warning,
 
             // PossiblyUndefined: shown at default error level (same as Warning)
@@ -1633,6 +1639,7 @@ impl IssueKind {
             IssueKind::TaintedRegex => "MIR0843",
             IssueKind::TaintedEnvironment => "MIR0844",
             IssueKind::UnescapedLikeWildcard => "MIR0845",
+            IssueKind::UnquotedSqlEscape => "MIR0846",
             IssueKind::TaintedCsv => "MIR0829",
             IssueKind::TaintedLog => "MIR0830",
             IssueKind::ResourceExhaustion { .. } => "MIR0831",
@@ -1780,7 +1787,7 @@ impl IssueKind {
             | "MIR1514" | "MIR0238" | "MIR0815" | "MIR0816" | "MIR0817" | "MIR0818" | "MIR0820"
             | "MIR0821" | "MIR0822" | "MIR0825" | "MIR0826" | "MIR0827" | "MIR0831" | "MIR0832"
             | "MIR0833" | "MIR0834" | "MIR0835" | "MIR0836" | "MIR0837" | "MIR0838" | "MIR0839"
-            | "MIR0840" | "MIR0841" | "MIR0842" | "MIR0845" => Some(Severity::Warning),
+            | "MIR0840" | "MIR0841" | "MIR0842" | "MIR0845" | "MIR0846" => Some(Severity::Warning),
 
             // Info
             "MIR0015" | "MIR0104" | "MIR0105" | "MIR0106" | "MIR0107" | "MIR0108" | "MIR0207"
@@ -1977,6 +1984,7 @@ impl IssueKind {
             IssueKind::TaintedRegex => "TaintedRegex",
             IssueKind::TaintedEnvironment => "TaintedEnvironment",
             IssueKind::UnescapedLikeWildcard => "UnescapedLikeWildcard",
+            IssueKind::UnquotedSqlEscape => "UnquotedSqlEscape",
             IssueKind::TaintedCsv => "TaintedCsv",
             IssueKind::TaintedLog => "TaintedLog",
             IssueKind::ResourceExhaustion { .. } => "ResourceExhaustion",
@@ -2761,6 +2769,7 @@ impl IssueKind {
             IssueKind::TaintedRegex => "Tainted regular expression — possible ReDoS or regex injection".to_string(),
             IssueKind::TaintedEnvironment => "Tainted environment variable — the client can switch the app's environment or inject LD_PRELOAD".to_string(),
             IssueKind::UnescapedLikeWildcard => "Request data in a LIKE pattern without escaping % and _ — the client can match every row or force a slow scan".to_string(),
+            IssueKind::UnquotedSqlEscape => "Quote-escaped request data placed in SQL outside quotes — escaping quotes doesn't stop injection there".to_string(),
             IssueKind::TaintedCsv => "Tainted CSV field — possible spreadsheet formula injection".to_string(),
             IssueKind::TaintedLog => "Tainted log message — possible log injection".to_string(),
             IssueKind::ResourceExhaustion { function } => format!("{function}() takes its size, count or duration straight from the request — possible denial of service"),
@@ -3650,6 +3659,7 @@ mod code_tests {
             IssueKind::TaintedRegex,
             IssueKind::TaintedEnvironment,
             IssueKind::UnescapedLikeWildcard,
+            IssueKind::UnquotedSqlEscape,
             IssueKind::HostHeaderInjection { target: s() },
             IssueKind::UnrestrictedFileUpload,
             IssueKind::QuotedShellEscape,
@@ -3856,6 +3866,6 @@ mod code_tests {
     fn one_of_each_has_every_variant() {
         // If this assertion fires after you added a new variant, also add it
         // to `one_of_each()` so the uniqueness and shape tests cover it.
-        assert_eq!(one_of_each().len(), 227);
+        assert_eq!(one_of_each().len(), 228);
     }
 }
