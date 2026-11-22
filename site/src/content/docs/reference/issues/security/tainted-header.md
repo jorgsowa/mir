@@ -7,7 +7,7 @@ sidebar:
   order: 805
 ---
 
-User-controlled input reaches `header()`, risking response splitting or an open redirect.
+User-controlled input reaches `header()`, risking response splitting or an open redirect. A Symfony `RedirectResponse` or `AbstractController::redirect()` target that starts with request data is reported too.
 
 ## Example
 

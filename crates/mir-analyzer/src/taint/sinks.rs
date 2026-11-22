@@ -495,6 +495,11 @@ pub fn method_sink_value<'e>(
             xml_with_unsafe_flags(args, 0, "source", 2, "flags", values).map(|v| (v, SinkKind::Xml))
         }
         "createtemplate" if is_a("Twig\\Environment") => first().map(|v| (v, SinkKind::Eval)),
+        "redirect" if is_a("Symfony\\Bundle\\FrameworkBundle\\Controller\\AbstractController") => {
+            first()
+                .filter(|url| starts_with_request_value(url, values))
+                .map(|v| (v, SinkKind::Header))
+        }
         "fetch" | "display" | "createtemplate" if is_a("Smarty") || is_a("Smarty\\Smarty") => {
             first()
                 .filter(|v| names_string_resource(v))
@@ -505,25 +510,31 @@ pub fn method_sink_value<'e>(
     value.into_iter().collect()
 }
 
-/// Template source a static call compiles and runs: `Blade::render($template)`.
+/// The first argument of a static call that runs it: template source `Blade::render($template)`
+/// compiles, or a command `Process::fromShellCommandline($command)` hands to a shell.
 pub fn static_method_sink_value<'e>(
     db: &dyn crate::db::MirDatabase,
     fqcn: &str,
     method_lower: &str,
     args: &'e [php_ast::owned::Arg],
 ) -> Option<(&'e Expr, SinkKind)> {
-    let compiler = "Illuminate\\View\\Compilers\\BladeCompiler";
-    let blade = fqcn.eq_ignore_ascii_case("Illuminate\\Support\\Facades\\Blade")
-        || fqcn.eq_ignore_ascii_case(compiler)
-        || crate::db::extends_or_implements(db, fqcn, compiler);
-    (method_lower == "render" && blade)
-        .then(|| {
-            args.first()
-                .filter(|a| a.name.is_none())
-                .and_then(|a| a.value())
-        })
-        .flatten()
-        .map(|v| (v, SinkKind::Eval))
+    let is_a = |base: &str| {
+        fqcn.eq_ignore_ascii_case(base) || crate::db::extends_or_implements(db, fqcn, base)
+    };
+    let kind = match method_lower {
+        "render"
+            if fqcn.eq_ignore_ascii_case("Illuminate\\Support\\Facades\\Blade")
+                || is_a("Illuminate\\View\\Compilers\\BladeCompiler") =>
+        {
+            SinkKind::Eval
+        }
+        "fromshellcommandline" if is_a("Symfony\\Component\\Process\\Process") => SinkKind::Shell,
+        _ => return None,
+    };
+    args.first()
+        .filter(|a| a.name.is_none())
+        .and_then(|a| a.value())
+        .map(|v| (v, kind))
 }
 
 /// A Smarty resource that compiles the rest of the string as a template: `'string:' . $tpl`.
@@ -726,8 +737,125 @@ pub fn classify_constructor_sink(
         | "globiterator"
         | "curlfile" => Some(SinkKind::File),
         "soapclient" => Some(SinkKind::Ssrf),
+        // Drupal's secured redirects reject targets off the site.
+        "symfony\\component\\httpfoundation\\redirectresponse"
+            if first_arg(args).is_some_and(|url| starts_with_request_value(url, values))
+                && !crate::db::extends_or_implements(
+                    db,
+                    fqcn,
+                    "Drupal\\Component\\HttpFoundation\\SecuredRedirectResponse",
+                ) =>
+        {
+            Some(SinkKind::Header)
+        }
+        "symfony\\component\\httpfoundation\\response"
+            if first_arg(args).is_some_and(|content| contains_request_value(content, values))
+                && !declares_non_html_type(args, values) =>
+        {
+            Some(SinkKind::Html)
+        }
         _ => None,
     }
+}
+
+fn first_arg(args: &[php_ast::owned::Arg]) -> Option<&Expr> {
+    args.first().filter(|a| !a.unpack()).and_then(|a| a.value())
+}
+
+fn is_request_value(expr: &Expr, values: &crate::security_value::Values) -> bool {
+    crate::security::is_request_input(expr, values.ctx)
+        || crate::security::reads_framework_request(expr, values.ctx, values.db, values.file)
+}
+
+/// A URL whose start, and so its scheme and host, is request data: `$request->get('next')`,
+/// `$_GET['to'] . '?a=1'`. Generated URLs and paths with a literal start aren't.
+fn starts_with_request_value(expr: &Expr, values: &crate::security_value::Values) -> bool {
+    let mut first = unwrap_parens(expr);
+    loop {
+        first = match &first.kind {
+            ExprKind::Binary(b) if b.op == php_ast::ast::BinaryOp::Concat => unwrap_parens(&b.left),
+            ExprKind::InterpolatedString(parts) => match parts.first() {
+                Some(StringPart::Expr(e)) => unwrap_parens(e),
+                _ => return false,
+            },
+            _ => break,
+        };
+    }
+    // The base path is the script's own location, which the client can't move off the site.
+    let names_script_path = matches!(&first.kind, ExprKind::MethodCall(mc)
+        if matches!(&mc.method.kind, ExprKind::Identifier(m)
+            if ["getBasePath", "getBaseUrl", "getScriptName"].iter().any(|n| m.as_str().eq_ignore_ascii_case(n))));
+    !names_script_path && is_request_value(first, values)
+}
+
+/// Text built from request data: the value itself, or a part of a concatenation, an
+/// interpolated string or `sprintf()` arguments.
+fn contains_request_value(expr: &Expr, values: &crate::security_value::Values) -> bool {
+    let expr = unwrap_parens(expr);
+    match &expr.kind {
+        ExprKind::Binary(b) if b.op == php_ast::ast::BinaryOp::Concat => {
+            contains_request_value(&b.left, values) || contains_request_value(&b.right, values)
+        }
+        ExprKind::InterpolatedString(parts) => parts.iter().any(|part| match part {
+            StringPart::Expr(e) => contains_request_value(e, values),
+            _ => false,
+        }),
+        ExprKind::FunctionCall(fc)
+            if fc
+                .name
+                .kind
+                .name_bare()
+                .is_some_and(|n| n.trim_start_matches('\\').eq_ignore_ascii_case("sprintf")) =>
+        {
+            fc.args
+                .iter()
+                .filter_map(|a| a.value())
+                .any(|v| contains_request_value(v, values))
+        }
+        _ => is_request_value(expr, values),
+    }
+}
+
+/// A `new Response($content, $status, $headers)` whose literal headers give a `Content-Type`
+/// HTML can't run in: `['Content-Type' => 'application/json']`.
+fn declares_non_html_type(
+    args: &[php_ast::owned::Arg],
+    values: &crate::security_value::Values,
+) -> bool {
+    let headers = args
+        .iter()
+        .enumerate()
+        .find(|(i, a)| match &a.name {
+            Some(name) => crate::parser::name_to_string_owned(name) == "headers",
+            None => *i == 2,
+        })
+        .and_then(|(_, a)| a.value());
+    let Some(headers) = headers.and_then(|h| values.of(h)) else {
+        return false;
+    };
+    headers.entries().iter().any(|(key, value)| {
+        key.as_ref()
+            .and_then(|k| k.as_str())
+            .is_some_and(|k| k.eq_ignore_ascii_case("content-type"))
+            && value
+                .as_ref()
+                .and_then(|v| v.as_str())
+                .is_some_and(is_non_html_media)
+    })
+}
+
+/// A media type (with any parameters) a browser won't render as HTML.
+fn is_non_html_media(media: &str) -> bool {
+    let media = media
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    matches!(
+        media.as_str(),
+        "application/json" | "text/plain" | "text/csv" | "application/octet-stream"
+    ) || (media.starts_with("application/") && media.ends_with("+json"))
 }
 
 /// Map a `@taint-sink <kind> $param` docblock tag's free-text kind to the
@@ -862,13 +990,7 @@ pub fn header_sets_non_html(args: &[php_ast::owned::Arg]) -> Option<bool> {
         None if complete => media,
         None => return Some(false),
     };
-    let media = media.trim();
-    Some(
-        matches!(
-            media,
-            "application/json" | "text/plain" | "text/csv" | "application/octet-stream"
-        ) || (media.starts_with("application/") && media.ends_with("+json")),
-    )
+    Some(is_non_html_media(media))
 }
 
 // ---------------------------------------------------------------------------

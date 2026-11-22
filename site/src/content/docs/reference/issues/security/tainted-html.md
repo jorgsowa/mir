@@ -7,7 +7,7 @@ sidebar:
   order: 1
 ---
 
-User-controlled input reaches an HTML output sink without sanitization, creating a cross-site scripting (XSS) risk.
+User-controlled input reaches an HTML output sink without sanitization, creating a cross-site scripting (XSS) risk. The content of a Symfony `new Response()` built from request data counts as output, unless its headers set a `Content-Type` such as `application/json` or `text/plain`.
 
 ## Example
 

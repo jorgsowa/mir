@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Symfony sinks: the content of `new Response()` built from request data is TaintedHtml unless its headers give a non-HTML `Content-Type`, a `RedirectResponse` or `AbstractController::redirect()` target that starts with request data is TaintedHeader (open redirect), and the command of `Process::fromShellCommandline()` is TaintedShell.
 - Report an object passed to `array_walk()`, `array_walk_recursive()` or `http_build_query()` as DeprecatedCall (deprecated in PHP 8.6, reported for every target).
 - From PHP 8.6, report a literal flag outside the accepted constants for `array_filter()` `$mode`, `array_change_key_case()` `$case`, `pathinfo()` `$flags` (also a combination such as `PATHINFO_DIRNAME | PATHINFO_BASENAME`) and `scandir()` `$sorting_order` as InvalidArgument; PHP throws a ValueError.
 - PHP 8.6 stubs: `Time\Duration`, `Time\TimeException`, `gmp_powm_sec()`, `gmp_prevprime()` and `ReflectionAttribute::inNamespace()`, `getNamespaceName()` and `getShortName()`. From 8.6 `filter_var_array()` returns `array|false`, `socket_cmsg_space()` returns `int`, and `zip_entry_close()`, `header_register_callback()`, `register_tick_function()` and `readline_completion_function()` return `true`.
