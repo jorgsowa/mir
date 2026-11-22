@@ -1747,6 +1747,7 @@ fn resolve_method_return<'a>(
             }
         }
 
+        crate::security::check_gadget_pivot(ea, &call.object, ctx, span);
         crate::taint::check_call_sinks(
             ea,
             ctx,

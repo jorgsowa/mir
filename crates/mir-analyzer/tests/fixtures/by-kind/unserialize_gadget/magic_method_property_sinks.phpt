@@ -13,7 +13,7 @@ final class TempFile {
     private string $path = '';
     public function __destruct() {
         unlink($this->path);
-//      ^^^^^^^^^^^^^^^^^^^ UnserializeGadget: TempFile::__destruct() passes a property to a dangerous call; an unserialized object controls that property
+//      ^^^^^^^^^^^^^^^^^^^ UnserializeGadget: TempFile::__destruct() makes a call an unserialized object controls: a dangerous call on its property, a method of any class, or any function
     }
 }
 
@@ -23,11 +23,11 @@ final class Job {
     private $onWake;
     public function __wakeup(): void {
         call_user_func($this->onWake);
-//      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ UnserializeGadget: Job::__wakeup() passes a property to a dangerous call; an unserialized object controls that property
+//      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ UnserializeGadget: Job::__wakeup() makes a call an unserialized object controls: a dangerous call on its property, a method of any class, or any function
     }
     public function __toString(): string {
         return (string) shell_exec('run ' . $this->command);
-//                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ UnserializeGadget: Job::__toString() passes a property to a dangerous call; an unserialized object controls that property
+//                      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ UnserializeGadget: Job::__toString() makes a call an unserialized object controls: a dangerous call on its property, a method of any class, or any function
     }
 }
 
@@ -37,6 +37,6 @@ final class Report {
     public function __unserialize(array $data): void {
         $this->table = $data['table'];
         mysqli_query(mysqli_connect(), "DELETE FROM {$this->table}");
-//      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ UnserializeGadget: Report::__unserialize() passes a property to a dangerous call; an unserialized object controls that property
+//      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ UnserializeGadget: Report::__unserialize() makes a call an unserialized object controls: a dangerous call on its property, a method of any class, or any function
     }
 }

@@ -2776,7 +2776,7 @@ impl IssueKind {
             IssueKind::InsecureTls { reason } => format!("TLS verification disabled: {reason} and anyone on the network can intercept the connection"),
             IssueKind::TimingUnsafeComparison { what } => format!("{what}, which returns sooner the fewer leading characters match; use hash_equals()"),
             IssueKind::MissingSensitiveParameter { param } => format!("Parameter ${param} looks like a secret but lacks #[\\SensitiveParameter], so its value can appear in stack traces and logs"),
-            IssueKind::UnserializeGadget { class, method } => format!("{class}::{method}() passes a property to a dangerous call; an unserialized object controls that property"),
+            IssueKind::UnserializeGadget { class, method } => format!("{class}::{method}() makes a call an unserialized object controls: a dangerous call on its property, a method of any class, or any function"),
             IssueKind::UnsafeUnserialize => "unserialize() of non-literal data without allowed_classes can instantiate any class".to_string(),
             IssueKind::TaintedXml => "Tainted XML parsed with entity expansion, DTD loading or huge documents enabled — possible XXE or XML denial of service".to_string(),
             IssueKind::InsecureRandomness { context } => format!("Insecure randomness: {context} comes from a non-cryptographic generator; use random_bytes() or random_int()"),

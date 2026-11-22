@@ -1012,9 +1012,7 @@ pub(crate) fn check_gadget_sinks(
     let (Some(method), Some(class)) = (&ctx.current_method_name, &ctx.self_fqcn) else {
         return;
     };
-    let runs_on_unserialized = ["__destruct", "__wakeup", "__unserialize", "__tostring"]
-        .iter()
-        .any(|m| method.eq_ignore_ascii_case(m));
+    let runs_on_unserialized = runs_on_unserialized(method);
     let reaches_gadget_sink = sink_values.iter().any(|(value, kind)| {
         matches!(
             kind,
@@ -1035,6 +1033,114 @@ pub(crate) fn check_gadget_sinks(
             mir_issues::Severity::Warning,
             span,
         );
+    }
+}
+
+/// Magic methods PHP runs on an unserialized object without the program calling them.
+fn runs_on_unserialized(method: &str) -> bool {
+    ["__destruct", "__wakeup", "__unserialize", "__tostring"]
+        .iter()
+        .any(|m| method.eq_ignore_ascii_case(m))
+}
+
+fn emit_gadget(
+    ea: &mut crate::expr::ExpressionAnalyzer<'_>,
+    class: &str,
+    method: &str,
+    span: php_ast::Span,
+) {
+    ea.emit(
+        mir_issues::IssueKind::UnserializeGadget {
+            class: class.to_string(),
+            method: method.to_string(),
+        },
+        mir_issues::Severity::Warning,
+        span,
+    );
+}
+
+/// Report a magic method that runs on unserialized objects calling a method on a property
+/// without a native type, `$this->storage->delete()` in `__destruct()`: an unserialized
+/// payload puts any object there, so the call pivots the gadget chain to any class's method.
+pub(crate) fn check_gadget_pivot(
+    ea: &mut crate::expr::ExpressionAnalyzer<'_>,
+    receiver: &Expr,
+    ctx: &FlowState,
+    span: php_ast::Span,
+) {
+    let (Some(method), Some(class)) = (&ctx.current_method_name, &ctx.self_fqcn) else {
+        return;
+    };
+    if !runs_on_unserialized(method) {
+        return;
+    }
+    let (ExprKind::PropertyAccess(pa) | ExprKind::NullsafePropertyAccess(pa)) = &receiver.kind
+    else {
+        return;
+    };
+    let (ExprKind::Variable(object), ExprKind::Identifier(prop)) =
+        (&pa.object.kind, &pa.property.kind)
+    else {
+        return;
+    };
+    if object.trim_start_matches('$') != "this" {
+        return;
+    }
+    let Some((_, def)) =
+        crate::db::find_property_in_chain(ea.db, crate::db::Fqcn::from_str(ea.db, class), prop)
+    else {
+        return;
+    };
+    let accepts_any_object = !def.has_native_type
+        || def.ty.as_deref().is_none_or(|ty| {
+            ty.types
+                .iter()
+                .any(|a| matches!(a, mir_types::Atomic::TMixed | mir_types::Atomic::TObject))
+        });
+    if !def.is_static && !def.from_docblock && accepts_any_object {
+        emit_gadget(ea, class, method, span);
+    }
+}
+
+/// Report `__call()` calling a function its method name picks, `('\\' . $name)(...$args)`: a
+/// gadget chain that calls a missing method on the object reaches any function.
+pub(crate) fn check_gadget_dynamic_call(
+    ea: &mut crate::expr::ExpressionAnalyzer<'_>,
+    callee: &Expr,
+    ctx: &FlowState,
+    span: php_ast::Span,
+) {
+    let (Some(method), Some(class)) = (&ctx.current_method_name, &ctx.self_fqcn) else {
+        return;
+    };
+    if !method.eq_ignore_ascii_case("__call") && !method.eq_ignore_ascii_case("__callstatic") {
+        return;
+    }
+    let mut uses_param = false;
+    for param in ctx.param_names.iter() {
+        mentions_variable(callee, param.as_str(), &mut uses_param);
+    }
+    if uses_param {
+        emit_gadget(ea, class, method, span);
+    }
+}
+
+fn mentions_variable(expr: &Expr, name: &str, found: &mut bool) {
+    match &expr.kind {
+        ExprKind::Variable(v) => {
+            *found |= v.trim_start_matches('$') == name.trim_start_matches('$')
+        }
+        ExprKind::Parenthesized(inner) => mentions_variable(inner, name, found),
+        ExprKind::Binary(b) => {
+            mentions_variable(&b.left, name, found);
+            mentions_variable(&b.right, name, found);
+        }
+        _ => {
+            *found |= any_string_part(
+                expr,
+                &mut |part| matches!(&part.kind, ExprKind::Variable(v) if v.trim_start_matches('$') == name.trim_start_matches('$')),
+            )
+        }
     }
 }
 

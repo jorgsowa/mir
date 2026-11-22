@@ -7,7 +7,7 @@ sidebar:
   order: 821
 ---
 
-Opt-in: enable it with an `<issueHandlers>` entry such as `<UnserializeGadget errorLevel="warning"/>`. `__destruct()`, `__wakeup()`, `__unserialize()` and `__toString()` run on objects `unserialize()` creates, with properties the payload chooses. A property reaching a file, shell, callback, `unserialize()`, network or SQL call there is a gadget that turns object injection into file deletion or code execution.
+Opt-in: enable it with an `<issueHandlers>` entry such as `<UnserializeGadget errorLevel="warning"/>`. `__destruct()`, `__wakeup()`, `__unserialize()` and `__toString()` run on objects `unserialize()` creates, with properties the payload chooses. A property reaching a file, shell, callback, `unserialize()`, network or SQL call there is a gadget that turns object injection into file deletion or code execution. So is a method call there on a property without a native type (`$this->cache->deleteAll()` with only a `@var` docblock): the payload puts any object in it, which pivots the chain to that class's method. A natively typed property limits the call to its type. `__call()` and `__callStatic()` calling a function their arguments name, `('\\' . $name)(...$args)`, reach any function.
 
 ## Example
 
