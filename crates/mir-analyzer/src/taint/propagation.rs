@@ -889,6 +889,9 @@ pub fn expr_taint(
                         |value| expr_taint(value, ctx, db, file),
                     );
                 }
+                if passes_query_arg_url(&lower_name, &fc.args, ctx) {
+                    return args_taint(&fc.args, ctx, db, file);
+                }
                 if let Some(removed) = wordpress_sanitized_kinds(&lower_name) {
                     return fc
                         .args
@@ -1669,6 +1672,32 @@ fn has_taint_guard(condition: &Expr, scope: crate::taint_guard::GuardScope<'_>) 
         ExprKind::Binary(b) => has_taint_guard(&b.left, scope) || has_taint_guard(&b.right, scope),
         _ => false,
     }
+}
+
+/// A WordPress `add_query_arg()` or `remove_query_arg()` given the URL to change, so it doesn't
+/// fall back to the request URI.
+fn passes_query_arg_url(
+    fn_name_lower: &str,
+    args: &[php_ast::owned::Arg],
+    ctx: &FlowState,
+) -> bool {
+    let array_form = || match crate::taint_guard::positional_arg(args, 0).map(|a| &a.kind) {
+        Some(ExprKind::Array(_)) => true,
+        Some(ExprKind::Variable(name)) => {
+            let ty = ctx.get_var(name);
+            !ty.types.is_empty() && ty.types.iter().all(|a| a.is_array())
+        }
+        _ => false,
+    };
+    let url_index = match fn_name_lower {
+        "add_query_arg" if array_form() => 1,
+        "add_query_arg" => 2,
+        "remove_query_arg" => 1,
+        _ => return false,
+    };
+    args.len() == url_index + 1
+        && crate::taint_guard::positional_arg(args, url_index)
+            .is_some_and(|url| !matches!(url.kind, ExprKind::Bool(false)))
 }
 
 #[cfg(test)]
