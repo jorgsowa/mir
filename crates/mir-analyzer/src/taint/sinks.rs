@@ -647,7 +647,8 @@ pub fn method_sink_value<'e>(
 }
 
 /// The first argument of a static call that runs it: template source `Blade::render($template)`
-/// compiles, or a command `Process::fromShellCommandline($command)` hands to a shell.
+/// compiles, a command `Process::fromShellCommandline($command)` hands to a shell, or HTML
+/// `Markup::create($html)` marks safe to print.
 pub fn static_method_sink_value<'e>(
     db: &dyn crate::db::MirDatabase,
     fqcn: &str,
@@ -680,6 +681,8 @@ pub fn static_method_sink_kind(
         "fromshellcommandline" if is_a("Symfony\\Component\\Process\\Process") => {
             Some(SinkKind::Shell)
         }
+        // Drupal renders markup objects without escaping.
+        "create" if is_a("Drupal\\Component\\Render\\MarkupInterface") => Some(SinkKind::Html),
         _ => None,
     }
 }
@@ -900,6 +903,12 @@ pub fn classify_constructor_sink(
         | "curlfile" => Some(SinkKind::File),
         "soapclient" => Some(SinkKind::Ssrf),
         "symfony\\component\\mime\\address" => Some(SinkKind::Header),
+        // Templates print these wrappers without escaping; libraries wrap their own filtered HTML.
+        "twig\\markup" | "illuminate\\support\\htmlstring"
+            if first_arg(args).is_some_and(|html| contains_request_value(html, values)) =>
+        {
+            Some(SinkKind::Html)
+        }
         // Drupal's secured redirects reject targets off the site.
         "symfony\\component\\httpfoundation\\redirectresponse"
             if first_arg(args).is_some_and(|url| starts_with_request_value(url, values))
@@ -942,6 +951,8 @@ pub fn may_be_constructor_sink(db: &dyn crate::db::MirDatabase, fqcn: &str) -> b
                 | "curlfile"
                 | "soapclient"
                 | "symfony\\component\\mime\\address"
+                | "twig\\markup"
+                | "illuminate\\support\\htmlstring"
                 | "symfony\\component\\httpfoundation\\redirectresponse"
                 | "symfony\\component\\httpfoundation\\response"
         )
@@ -984,7 +995,7 @@ fn names_script_path(expr: &Expr) -> bool {
 
 /// Text built from request data: the value itself, or a part of a concatenation, an
 /// interpolated string or `sprintf()` arguments.
-fn contains_request_value(expr: &Expr, values: &crate::security_value::Values) -> bool {
+pub(crate) fn contains_request_value(expr: &Expr, values: &crate::security_value::Values) -> bool {
     let expr = unwrap_parens(expr);
     match &expr.kind {
         ExprKind::Binary(b) if b.op == php_ast::ast::BinaryOp::Concat => {

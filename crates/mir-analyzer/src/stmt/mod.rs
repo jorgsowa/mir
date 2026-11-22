@@ -1,5 +1,6 @@
 /// Statement analyzer — walks statement nodes threading context through
 /// control flow (if/else, loops, try/catch, return).
+mod blade;
 mod control_flow;
 mod declarations;
 mod default_value;
@@ -869,11 +870,11 @@ impl<'a> StatementsAnalyzer<'a> {
             }
 
             // ---- Inert --------------------------------------------------------
-            StmtKind::InlineHtml(_)
-            | StmtKind::Nop
-            | StmtKind::Goto(_)
-            | StmtKind::Label(_)
-            | StmtKind::HaltCompiler(_) => {}
+            StmtKind::InlineHtml(html) => {
+                self.check_blade_raw_echoes(html, stmt.span.start, ctx);
+            }
+
+            StmtKind::Nop | StmtKind::Goto(_) | StmtKind::Label(_) | StmtKind::HaltCompiler(_) => {}
 
             StmtKind::Error => {}
             _ => {}

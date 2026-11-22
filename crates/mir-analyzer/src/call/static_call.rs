@@ -465,16 +465,27 @@ impl CallAnalyzer {
             if kind == crate::taint::SinkKind::Shell {
                 crate::taint::check_escaped_command_arguments(ea, value, ctx, span);
             }
+            let file = ea.file.clone();
+            let values = crate::security_value::Values {
+                ctx: &*ctx,
+                db: ea.db,
+                file: &file,
+            };
+            // Libraries mark their own filtered HTML safe; only request data put there directly counts.
+            let direct = kind != crate::taint::SinkKind::Html
+                || crate::taint::contains_request_value(value, &values);
             let issue = kind.issue();
-            if crate::taint::reaches_sink(
-                value,
-                kind.taint(),
-                &issue,
-                ctx,
-                ea.db,
-                &ea.file,
-                ea.taint_summary,
-            ) {
+            if direct
+                && crate::taint::reaches_sink(
+                    value,
+                    kind.taint(),
+                    &issue,
+                    ctx,
+                    ea.db,
+                    &ea.file,
+                    ea.taint_summary,
+                )
+            {
                 ea.emit_taint(issue, span, value, kind.taint(), ctx);
             }
         }
