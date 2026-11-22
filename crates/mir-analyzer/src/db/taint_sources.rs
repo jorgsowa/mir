@@ -862,7 +862,9 @@ impl Scan<'_> {
             | ExprKind::ShellExec(_) => true,
             ExprKind::FunctionCall(fc) => match fc.name.kind.function_ref(self.db, self.path) {
                 Some(name) => {
-                    crate::taint::classify_sink(name.global.unwrap_or(&name.qualified)).is_some()
+                    let name = name.global.unwrap_or(&name.qualified);
+                    crate::taint::classify_sink(name).is_some()
+                        || crate::taint::has_option_sinks(&crate::util::php_ident_lowercase(name))
                 }
                 _ => true,
             },
@@ -870,15 +872,31 @@ impl Scan<'_> {
                 match (self.class_of(&mc.object), &mc.method.kind) {
                     (Some(class), ExprKind::Identifier(name)) => {
                         crate::taint::classify_method_sink(self.db, class.as_str(), name).is_some()
+                            || crate::taint::may_be_method_sink(
+                                self.db,
+                                class.as_str(),
+                                &crate::util::php_ident_lowercase(name),
+                            )
                     }
                     _ => true,
                 }
             }
-            ExprKind::StaticMethodCall(smc) => !matches!(
-                (self.class_name(&smc.class), &smc.method.kind),
-                (Some(_), ExprKind::Identifier(_))
-            ),
-            ExprKind::New(n) => self.class_name(&n.class).is_none(),
+            ExprKind::StaticMethodCall(smc) => {
+                match (self.class_name(&smc.class), &smc.method.kind) {
+                    (Some(class), ExprKind::Identifier(name)) => {
+                        crate::taint::static_method_sink_kind(
+                            self.db,
+                            class.as_str(),
+                            &crate::util::php_ident_lowercase(name),
+                        )
+                        .is_some()
+                    }
+                    _ => true,
+                }
+            }
+            ExprKind::New(n) => self
+                .class_name(&n.class)
+                .is_none_or(|class| crate::taint::may_be_constructor_sink(self.db, class.as_str())),
             _ => false,
         }
     }

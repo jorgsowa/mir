@@ -249,6 +249,12 @@
     <TaintedCallable>
       <code><![CDATA[$generator_classname::postProcess($tmpDir, $destination_theme, $theme_label)]]></code>
     </TaintedCallable>
+    <TaintedShell>
+      <code><![CDATA[self::getStarterKitVersion(
+        $starterkit,
+        $io
+      )]]></code>
+    </TaintedShell>
   </file>
   <file src="core/lib/Drupal/Core/Command/InstallCommand.php">
     <NullableReturnStatement>

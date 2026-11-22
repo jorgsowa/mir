@@ -350,6 +350,36 @@ pub fn classify_sink(fn_name: &str) -> Option<SinkKind> {
     builtin_sinks(fn_name).first().map(|p| p.kind)
 }
 
+/// Functions whose arguments [`option_sink_values`] may report: sinks for some arguments only.
+pub fn has_option_sinks(fn_lower: &str) -> bool {
+    matches!(
+        fn_lower,
+        "curl_setopt"
+            | "curl_setopt_array"
+            | "simplexml_load_string"
+            | "fputcsv"
+            | "file_put_contents"
+    )
+}
+
+/// Methods whose arguments [`method_sink_value`] may report, whatever the arguments.
+pub fn may_be_method_sink(db: &dyn crate::db::MirDatabase, fqcn: &str, method_lower: &str) -> bool {
+    let is_a = |base: &str| {
+        fqcn.eq_ignore_ascii_case(base) || crate::db::extends_or_implements(db, fqcn, base)
+    };
+    match method_lower {
+        "fputcsv" => is_a("SplFileObject"),
+        "emergency" | "alert" | "critical" | "error" | "warning" | "notice" | "info" | "debug"
+        | "log" => is_a("Psr\\Log\\LoggerInterface"),
+        "loadxml" => is_a("DOMDocument"),
+        "xml" => is_a("XMLReader"),
+        "createtemplate" => is_a("Twig\\Environment") || is_a("Smarty") || is_a("Smarty\\Smarty"),
+        "fetch" | "display" => is_a("Smarty") || is_a("Smarty\\Smarty"),
+        "redirect" => is_a("Symfony\\Bundle\\FrameworkBundle\\Controller\\AbstractController"),
+        _ => false,
+    }
+}
+
 /// Values reaching sinks that depend on another argument: `curl_setopt($ch,
 /// CURLOPT_URL, $url)`, `curl_setopt_array($ch, [CURLOPT_URL => $url])`.
 pub fn option_sink_values<'e>(
@@ -525,23 +555,34 @@ pub fn static_method_sink_value<'e>(
     method_lower: &str,
     args: &'e [php_ast::owned::Arg],
 ) -> Option<(&'e Expr, SinkKind)> {
-    let is_a = |base: &str| {
-        fqcn.eq_ignore_ascii_case(base) || crate::db::extends_or_implements(db, fqcn, base)
-    };
-    let kind = match method_lower {
-        "render"
-            if fqcn.eq_ignore_ascii_case("Illuminate\\Support\\Facades\\Blade")
-                || is_a("Illuminate\\View\\Compilers\\BladeCompiler") =>
-        {
-            SinkKind::Eval
-        }
-        "fromshellcommandline" if is_a("Symfony\\Component\\Process\\Process") => SinkKind::Shell,
-        _ => return None,
-    };
+    let kind = static_method_sink_kind(db, fqcn, method_lower)?;
     args.first()
         .filter(|a| a.name.is_none())
         .and_then(|a| a.value())
         .map(|v| (v, kind))
+}
+
+/// The sink a static call's first argument reaches, whatever the argument.
+pub fn static_method_sink_kind(
+    db: &dyn crate::db::MirDatabase,
+    fqcn: &str,
+    method_lower: &str,
+) -> Option<SinkKind> {
+    let is_a = |base: &str| {
+        fqcn.eq_ignore_ascii_case(base) || crate::db::extends_or_implements(db, fqcn, base)
+    };
+    match method_lower {
+        "render"
+            if fqcn.eq_ignore_ascii_case("Illuminate\\Support\\Facades\\Blade")
+                || is_a("Illuminate\\View\\Compilers\\BladeCompiler") =>
+        {
+            Some(SinkKind::Eval)
+        }
+        "fromshellcommandline" if is_a("Symfony\\Component\\Process\\Process") => {
+            Some(SinkKind::Shell)
+        }
+        _ => None,
+    }
 }
 
 /// A Smarty resource that compiles the rest of the string as a template: `'string:' . $tpl`.
@@ -748,9 +789,7 @@ pub fn classify_constructor_sink(
     args: &[php_ast::owned::Arg],
     values: &crate::security_value::Values,
 ) -> Option<SinkKind> {
-    let (declarer, _) =
-        crate::db::find_method_in_chain(db, crate::db::Fqcn::from_str(db, fqcn), "__construct")?;
-    match crate::util::php_ident_lowercase(declarer.as_ref()).as_str() {
+    match constructor_declarer(db, fqcn)?.as_str() {
         "simplexmlelement" => {
             xml_with_unsafe_flags(args, 0, "data", 1, "options", values).map(|_| SinkKind::Xml)
         }
@@ -780,6 +819,32 @@ pub fn classify_constructor_sink(
         }
         _ => None,
     }
+}
+
+/// The lowercased class declaring the constructor `new $fqcn` runs.
+fn constructor_declarer(db: &dyn crate::db::MirDatabase, fqcn: &str) -> Option<String> {
+    let (declarer, _) =
+        crate::db::find_method_in_chain(db, crate::db::Fqcn::from_str(db, fqcn), "__construct")?;
+    Some(crate::util::php_ident_lowercase(declarer.as_ref()))
+}
+
+/// Classes whose constructor [`classify_constructor_sink`] may report, whatever the arguments.
+pub fn may_be_constructor_sink(db: &dyn crate::db::MirDatabase, fqcn: &str) -> bool {
+    constructor_declarer(db, fqcn).is_some_and(|declarer| {
+        matches!(
+            declarer.as_str(),
+            "simplexmlelement"
+                | "splfileobject"
+                | "directoryiterator"
+                | "filesystemiterator"
+                | "recursivedirectoryiterator"
+                | "globiterator"
+                | "curlfile"
+                | "soapclient"
+                | "symfony\\component\\httpfoundation\\redirectresponse"
+                | "symfony\\component\\httpfoundation\\response"
+        )
+    })
 }
 
 fn first_arg(args: &[php_ast::owned::Arg]) -> Option<&Expr> {
