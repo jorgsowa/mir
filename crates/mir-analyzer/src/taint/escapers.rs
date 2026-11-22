@@ -231,6 +231,7 @@ pub(super) fn sanitized_kinds(fn_name_lower: &str) -> Option<Taint> {
         "addslashes"
         | "mysqli_real_escape_string"
         | "mysqli_escape_string"
+        | "mysqli_quote_string"
         | "mysql_real_escape_string"
         | "mysql_escape_string"
         | "pg_escape_string"
@@ -469,7 +470,7 @@ pub(super) fn sanitized_method_kinds(
     }
     let escapes_sql = match method_lower {
         "quote" => is_a("PDO"),
-        "real_escape_string" | "escape_string" => is_a("mysqli"),
+        "real_escape_string" | "escape_string" | "quote_string" => is_a("mysqli"),
         "escapestring" => is_a("SQLite3"),
         _ => false,
     };
