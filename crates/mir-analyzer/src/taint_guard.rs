@@ -887,6 +887,7 @@ fn guard_of_call<'e>(call: &'e Expr, scope: GuardScope<'_>) -> Option<(Guarded<'
     let fc = match &call.kind {
         ExprKind::FunctionCall(fc) => fc,
         ExprKind::StaticMethodCall(smc) => return static_helper_guard(smc, scope),
+        ExprKind::MethodCall(mc) => return this_helper_guard(mc, scope),
         _ => return None,
     };
     let name = fc.name.kind.name_bare()?;
@@ -952,6 +953,46 @@ fn static_helper_guard<'e>(
     ))
 }
 
+/// A call to `$this->helper($x)` whose body returns a guard on that parameter.
+fn this_helper_guard<'e>(
+    mc: &'e php_ast::owned::MethodCallExpr,
+    scope: GuardScope<'_>,
+) -> Option<(Guarded<'e>, Taint, bool)> {
+    let (location, key) = this_method(&mc.object, &mc.method, scope.ctx, scope.db)?;
+    let guard = helper_guard(&location, key, scope).filter(|g| !g.on_return)?;
+    Some((
+        guarded_subject(positional_arg(&mc.args, guard.param)?)?,
+        guard.safe,
+        false,
+    ))
+}
+
+/// Where `$this->method` is declared, and its helper key.
+pub fn this_method(
+    object: &Expr,
+    method: &Expr,
+    ctx: &FlowState,
+    db: &dyn MirDatabase,
+) -> Option<(mir_types::Location, (Name, Option<Name>))> {
+    let (ExprKind::Variable(var), ExprKind::Identifier(method)) = (&object.kind, &method.kind)
+    else {
+        return None;
+    };
+    if var.trim_start_matches('$') != "this" {
+        return None;
+    }
+    let method = crate::util::php_ident_lowercase(method);
+    let (owner, m) = crate::db::find_method_respecting_precedence(
+        db,
+        crate::db::Fqcn::from_str(db, ctx.self_fqcn.as_deref()?),
+        &method,
+    )?;
+    Some((
+        m.location.clone()?,
+        (Name::new(&owner), Some(Name::new(&method))),
+    ))
+}
+
 /// The guard a user helper's body applies to one of its parameters.
 fn helper_guard(
     location: &mir_types::Location,
@@ -991,30 +1032,230 @@ pub(crate) fn helper_body_guard(
     stmts: &[php_ast::owned::Stmt],
     scope: GuardScope<'_>,
 ) -> Option<HelperGuard> {
-    use php_ast::owned::StmtKind;
-    let [stmt] = stmts else {
-        return None;
+    let (checks, on_return) = match stmts.last()?.kind {
+        php_ast::owned::StmtKind::Return(Some(_)) => (truthy_result_checks(stmts, scope)?, false),
+        _ => (asserted_checks(stmts, scope), true),
     };
-    let ((guarded, safe), on_return) = match &stmt.kind {
-        StmtKind::Return(Some(cond)) => (guarded_unless_negated(cond, true, scope)?, false),
-        StmtKind::If(i) if i.elseif_branches.is_empty() && i.else_branch.is_none() => {
-            if !always_leaves(&i.then_branch) {
-                return None;
-            }
-            (guarded_unless_negated(&i.condition, false, scope)?, true)
-        }
-        _ => return None,
-    };
-    let Guarded::Var(var) = guarded else {
-        return None;
-    };
+    let (var, _) = *checks.first()?;
+    let safe = checks
+        .iter()
+        .filter(|(v, _)| *v == var)
+        .fold(Taint::NONE, |acc, (_, safe)| acc | *safe);
     let param = params
         .iter()
         .position(|p| p.name.as_str() == Some(var.trim_start_matches('$')))?;
-    (!params[param].by_ref && !params[param].variadic).then_some(HelperGuard {
+    let p = &params[param];
+    (!p.by_ref && !p.variadic && !writes_variable(stmts, var)).then_some(HelperGuard {
         param,
         safe,
         on_return,
+    })
+}
+
+/// Checks a body passed once it returns a truthy value: each early `return` is a falsy literal
+/// (or a `throw`) under a failed check, and the final `return` may be a check itself.
+fn truthy_result_checks<'e>(
+    stmts: &'e [php_ast::owned::Stmt],
+    scope: GuardScope<'_>,
+) -> Option<Vec<(&'e str, Taint)>> {
+    use php_ast::owned::StmtKind;
+    let (last, init) = stmts.split_last()?;
+    let StmtKind::Return(Some(result)) = &last.kind else {
+        return None;
+    };
+    if is_falsy_literal(result) {
+        return None;
+    }
+    let mut checks = Vec::new();
+    for stmt in init {
+        match early_exit_condition(stmt, true) {
+            Some(cond) => checks.extend(var_guard(cond, false, scope)),
+            None if contains_return(stmt) => return None,
+            None => {}
+        }
+    }
+    checks.extend(var_guard(result, true, scope));
+    Some(checks)
+}
+
+/// Checks a body passed once it returns normally: each `if (<failed check>) throw` reached
+/// before any `return`.
+fn asserted_checks<'e>(
+    stmts: &'e [php_ast::owned::Stmt],
+    scope: GuardScope<'_>,
+) -> Vec<(&'e str, Taint)> {
+    let mut checks = Vec::new();
+    for stmt in stmts {
+        match early_exit_condition(stmt, false) {
+            Some(cond) => checks.extend(var_guard(cond, false, scope)),
+            None if contains_return(stmt) => break,
+            None => {}
+        }
+    }
+    checks
+}
+
+fn var_guard<'e>(cond: &'e Expr, holds: bool, scope: GuardScope<'_>) -> Option<(&'e str, Taint)> {
+    match guarded_unless_negated(cond, holds, scope)? {
+        (Guarded::Var(var), safe) => Some((var, safe)),
+        _ => None,
+    }
+}
+
+/// The condition of an `if` without `else` whose branch throws or exits, or, when
+/// `falsy_return` is set, returns a falsy literal.
+fn early_exit_condition(stmt: &php_ast::owned::Stmt, falsy_return: bool) -> Option<&Expr> {
+    use php_ast::owned::StmtKind;
+    let StmtKind::If(i) = &stmt.kind else {
+        return None;
+    };
+    if !i.elseif_branches.is_empty() || i.else_branch.is_some() {
+        return None;
+    }
+    let leaves =
+        always_leaves(&i.then_branch) || (falsy_return && returns_falsy_literal(&i.then_branch));
+    leaves.then_some(&i.condition)
+}
+
+fn returns_falsy_literal(stmt: &php_ast::owned::Stmt) -> bool {
+    use php_ast::owned::StmtKind;
+    match &stmt.kind {
+        StmtKind::Block(b) => matches!(&b.stmts[..], [only] if returns_falsy_literal(only)),
+        StmtKind::Return(Some(value)) => is_falsy_literal(value),
+        _ => false,
+    }
+}
+
+fn is_falsy_literal(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Parenthesized(inner) => is_falsy_literal(inner),
+        ExprKind::Bool(b) => !b,
+        ExprKind::Null => true,
+        ExprKind::Int(n) => *n == 0,
+        _ => false,
+    }
+}
+
+fn contains_return(stmt: &php_ast::owned::Stmt) -> bool {
+    struct Returns;
+    impl php_ast::owned::visitor::OwnedVisitor for Returns {
+        type Break = ();
+        fn visit_stmt(&mut self, stmt: &php_ast::owned::Stmt) -> std::ops::ControlFlow<()> {
+            if matches!(stmt.kind, php_ast::owned::StmtKind::Return(_)) {
+                return std::ops::ControlFlow::Break(());
+            }
+            crate::recursion::walk_stmt(self, stmt)
+        }
+        // A closure's `return` leaves only the closure.
+        fn visit_expr(&mut self, expr: &Expr) -> std::ops::ControlFlow<()> {
+            match expr.kind {
+                ExprKind::Closure(_) | ExprKind::ArrowFunction(_) => {
+                    std::ops::ControlFlow::Continue(())
+                }
+                _ => crate::recursion::walk_expr(self, expr),
+            }
+        }
+    }
+    php_ast::owned::visitor::OwnedVisitor::visit_stmt(&mut Returns, stmt).is_break()
+}
+
+/// Whether the body assigns, increments, iterates into or takes a reference to variable `var`.
+fn writes_variable(stmts: &[php_ast::owned::Stmt], var: &str) -> bool {
+    struct Writes<'v>(&'v str);
+    impl Writes<'_> {
+        fn names(&self, target: &Expr) -> bool {
+            let mut reads = crate::taint::VariableReads(Vec::new());
+            let _ = php_ast::owned::visitor::OwnedVisitor::visit_expr(&mut reads, target);
+            reads.0.iter().any(|n| n.as_str() == self.0)
+        }
+    }
+    impl php_ast::owned::visitor::OwnedVisitor for Writes<'_> {
+        type Break = ();
+        fn visit_stmt(&mut self, stmt: &php_ast::owned::Stmt) -> std::ops::ControlFlow<()> {
+            if let php_ast::owned::StmtKind::Foreach(f) = &stmt.kind {
+                if f.key.as_ref().is_some_and(|k| self.names(k)) || self.names(&f.value) {
+                    return std::ops::ControlFlow::Break(());
+                }
+            }
+            crate::recursion::walk_stmt(self, stmt)
+        }
+        fn visit_expr(&mut self, expr: &Expr) -> std::ops::ControlFlow<()> {
+            use php_ast::ast::{UnaryPostfixOp, UnaryPrefixOp};
+            let written = match &expr.kind {
+                ExprKind::Assign(a) => self.names(&a.target) || (a.by_ref && self.names(&a.value)),
+                ExprKind::UnaryPrefix(u) => {
+                    matches!(
+                        u.op,
+                        UnaryPrefixOp::PreIncrement | UnaryPrefixOp::PreDecrement
+                    ) && self.names(&u.operand)
+                }
+                ExprKind::UnaryPostfix(u) => {
+                    matches!(
+                        u.op,
+                        UnaryPostfixOp::PostIncrement | UnaryPostfixOp::PostDecrement
+                    ) && self.names(&u.operand)
+                }
+                _ => false,
+            };
+            if written {
+                return std::ops::ControlFlow::Break(());
+            }
+            crate::recursion::walk_expr(self, expr)
+        }
+    }
+    let var = var.trim_start_matches('$');
+    let mut writes = Writes(var);
+    stmts
+        .iter()
+        .any(|stmt| php_ast::owned::visitor::OwnedVisitor::visit_stmt(&mut writes, stmt).is_break())
+}
+
+/// What `$flag || <check>` holding, or `!$flag && !<check>` failing, proves: the check passed
+/// unless a flag the program sets itself, with no request data in it, switched it off.
+pub fn guarded_unless_flag<'e>(
+    cond: &'e Expr,
+    holds: bool,
+    scope: GuardScope<'_>,
+) -> Option<(Guarded<'e>, Taint)> {
+    let ExprKind::Binary(b) = &cond.kind else {
+        return match &cond.kind {
+            ExprKind::Parenthesized(inner) => guarded_unless_flag(inner, holds, scope),
+            ExprKind::UnaryPrefix(u) if u.op == php_ast::ast::UnaryPrefixOp::BooleanNot => {
+                guarded_unless_flag(&u.operand, !holds, scope)
+            }
+            _ => None,
+        };
+    };
+    let one_side_holds = match b.op {
+        BinaryOp::BooleanOr | BinaryOp::LogicalOr => holds,
+        BinaryOp::BooleanAnd | BinaryOp::LogicalAnd => !holds,
+        _ => return None,
+    };
+    if !one_side_holds {
+        return None;
+    }
+    [(&b.left, &b.right), (&b.right, &b.left)]
+        .into_iter()
+        .find_map(|(flag, check)| {
+            if !is_program_flag(flag, scope) {
+                return None;
+            }
+            guarded_unless_negated(check, holds, scope)
+                .or_else(|| guarded_unless_flag(check, holds, scope))
+        })
+}
+
+/// A condition carrying no taint and reading no tainted variable or superglobal.
+fn is_program_flag(flag: &Expr, scope: GuardScope<'_>) -> bool {
+    if !crate::taint::value_taint(flag, scope.ctx, scope.db, scope.file).is_empty() {
+        return false;
+    }
+    let mut reads = crate::taint::VariableReads(Vec::new());
+    let _ = php_ast::owned::visitor::OwnedVisitor::visit_expr(&mut reads, flag);
+    !reads.0.iter().any(|var| {
+        crate::taint::is_superglobal(var.as_str())
+            || var.as_str() == "GLOBALS"
+            || !scope.ctx.var_taint(var.as_str()).is_empty()
     })
 }
 

@@ -1759,6 +1759,18 @@ fn resolve_method_return<'a>(
             |db, file| crate::db::method_param_sinks(db, file, fqcn, &method_name_lower),
             span,
         );
+        if let Some((location, key)) =
+            crate::taint_guard::this_method(&call.object, &call.method, ctx, ea.db)
+        {
+            crate::taint_guard::apply_asserting_helper(
+                ctx,
+                || Some(location),
+                key,
+                &call.args,
+                ea.db,
+                &ea.file,
+            );
+        }
 
         // OOP database sink check (M19 parity with call/function.rs's
         // procedural classify_sink): $pdo->query($sql) etc.

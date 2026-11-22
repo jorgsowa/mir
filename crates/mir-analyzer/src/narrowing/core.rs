@@ -885,9 +885,11 @@ fn taint_guarded_variable<'e>(
     check: &'e php_ast::owned::Expr,
     scope: crate::taint_guard::GuardScope<'_>,
 ) -> Option<&'e str> {
-    use crate::taint_guard::{guarded_when, Guarded};
+    use crate::taint_guard::{guarded_unless_flag, guarded_when, Guarded};
     match guarded_when(check, true, scope)
-        .or_else(|| guarded_when(check, false, scope))?
+        .or_else(|| guarded_when(check, false, scope))
+        .or_else(|| guarded_unless_flag(check, true, scope))
+        .or_else(|| guarded_unless_flag(check, false, scope))?
         .0
     {
         Guarded::Var(var) | Guarded::Element { var, .. } => Some(var),

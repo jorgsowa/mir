@@ -239,7 +239,7 @@ pub(crate) fn file_guard_helpers(db: &dyn MirDatabase, file: SourceFile) -> Guar
                 let fqcn = resolve(name);
                 for member in decl.body.members.iter() {
                     if let ClassMemberKind::Method(m) = &member.kind {
-                        if let (true, Some(body)) = (m.modifiers.is_static, m.body.as_ref()) {
+                        if let Some(body) = m.body.as_ref() {
                             let method = crate::util::php_ident_lowercase(
                                 m.name.as_str().unwrap_or_default(),
                             );

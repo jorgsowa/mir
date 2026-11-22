@@ -150,7 +150,7 @@ pub fn captured_taint(outer: Taint, param_count: usize, captures: &mut Vec<Taint
 }
 
 /// Variables an expression reads, in source order.
-pub(super) struct VariableReads(pub(super) Vec<mir_types::Name>);
+pub(crate) struct VariableReads(pub(crate) Vec<mir_types::Name>);
 
 impl php_ast::owned::visitor::OwnedVisitor for VariableReads {
     type Break = ();

@@ -188,7 +188,9 @@ pub fn narrow_from_condition(
             db,
             file,
         };
-        if let Some((guarded, safe)) = crate::taint_guard::guarded_when(expr, is_true, scope) {
+        if let Some((guarded, safe)) = crate::taint_guard::guarded_when(expr, is_true, scope)
+            .or_else(|| crate::taint_guard::guarded_unless_flag(expr, is_true, scope))
+        {
             ctx.apply_taint_guard(guarded, safe, db, file);
         }
         let scope = crate::taint_guard::GuardScope {
