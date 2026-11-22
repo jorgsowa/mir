@@ -783,6 +783,11 @@ pub enum IssueKind {
     /// Fixtures: `tests/fixtures/by-kind/tainted_no_sql/`.
     TaintedNoSql,
 
+    /// User input is compiled as a regular expression: catastrophic backtracking or a changed match.
+    /// Emitted by `mir-analyzer/src/taint/sinks.rs`.
+    /// Fixtures: `tests/fixtures/by-kind/tainted_regex/`.
+    TaintedRegex,
+
     /// User input is written as a CSV field that a spreadsheet may run as a formula.
     /// Emitted by `mir-analyzer/src/taint/sinks.rs`.
     /// Fixtures: `tests/fixtures/by-kind/tainted_csv/`.
@@ -1240,6 +1245,7 @@ impl IssueKind {
             | IssueKind::TaintedLog
             | IssueKind::TaintedCsv
             | IssueKind::TaintedNoSql
+            | IssueKind::TaintedRegex
             | IssueKind::TaintedCommandArgument
             | IssueKind::TaintedMassAssignment { .. }
             | IssueKind::CircularInheritance { .. }
@@ -1612,6 +1618,7 @@ impl IssueKind {
             IssueKind::UnrestrictedFileUpload => "MIR0826",
             IssueKind::HostHeaderInjection => "MIR0827",
             IssueKind::TaintedNoSql => "MIR0828",
+            IssueKind::TaintedRegex => "MIR0843",
             IssueKind::TaintedCsv => "MIR0829",
             IssueKind::TaintedLog => "MIR0830",
             IssueKind::ResourceExhaustion { .. } => "MIR0831",
@@ -1747,7 +1754,7 @@ impl IssueKind {
             | "MIR0811" | "MIR0812" | "MIR0813" | "MIR0814" | "MIR0819" | "MIR0900" | "MIR1205"
             | "MIR1207" | "MIR1300" | "MIR1400" | "MIR1401" | "MIR1500" | "MIR1503" | "MIR1602"
             | "MIR1603" | "MIR1604" | "MIR1605" | "MIR1606" | "MIR0823" | "MIR0824" | "MIR0828"
-            | "MIR0829" | "MIR0830" => Some(Severity::Error),
+            | "MIR0829" | "MIR0830" | "MIR0843" => Some(Severity::Error),
 
             // Warnings
             "MIR0006" | "MIR0008" | "MIR0100" | "MIR0101" | "MIR0102" | "MIR0103" | "MIR0109"
@@ -1953,6 +1960,7 @@ impl IssueKind {
             IssueKind::UnrestrictedFileUpload => "UnrestrictedFileUpload",
             IssueKind::HostHeaderInjection => "HostHeaderInjection",
             IssueKind::TaintedNoSql => "TaintedNoSql",
+            IssueKind::TaintedRegex => "TaintedRegex",
             IssueKind::TaintedCsv => "TaintedCsv",
             IssueKind::TaintedLog => "TaintedLog",
             IssueKind::ResourceExhaustion { .. } => "ResourceExhaustion",
@@ -2734,6 +2742,7 @@ impl IssueKind {
             IssueKind::UnrestrictedFileUpload => "Uploaded file saved under the client's file name with no extension check — possible web shell upload".to_string(),
             IssueKind::HostHeaderInjection => "Email body built from the request's Host header — possible password-reset link poisoning".to_string(),
             IssueKind::TaintedNoSql => "Tainted NoSQL query — possible NoSQL injection".to_string(),
+            IssueKind::TaintedRegex => "Tainted regular expression — possible ReDoS or regex injection".to_string(),
             IssueKind::TaintedCsv => "Tainted CSV field — possible spreadsheet formula injection".to_string(),
             IssueKind::TaintedLog => "Tainted log message — possible log injection".to_string(),
             IssueKind::ResourceExhaustion { function } => format!("{function}() takes its size, count or duration straight from the request — possible denial of service"),
@@ -3620,6 +3629,7 @@ mod code_tests {
             IssueKind::TaintedLog,
             IssueKind::TaintedCsv,
             IssueKind::TaintedNoSql,
+            IssueKind::TaintedRegex,
             IssueKind::HostHeaderInjection,
             IssueKind::UnrestrictedFileUpload,
             IssueKind::QuotedShellEscape,
@@ -3826,6 +3836,6 @@ mod code_tests {
     fn one_of_each_has_every_variant() {
         // If this assertion fires after you added a new variant, also add it
         // to `one_of_each()` so the uniqueness and shape tests cover it.
-        assert_eq!(one_of_each().len(), 224);
+        assert_eq!(one_of_each().len(), 225);
     }
 }

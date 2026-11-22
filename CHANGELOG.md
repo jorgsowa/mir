@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `TaintedRegex` (MIR0843, error): request data as the pattern of `preg_match()`, `preg_match_all()`, `preg_replace()`, `preg_replace_callback()`, `preg_filter()`, `preg_split()` or `preg_grep()`, or as a part of one built by concatenation, interpolation or `sprintf()` (ReDoS or regex injection), and `@taint-sink regex` parameters. Parts quoted with `preg_quote()` aren't reported.
 - Taint source: data read with `fread()`, `fgets()`, `fgetc()`, `fgetcsv()`, `stream_get_contents()`, `stream_get_line()`, `stream_socket_recvfrom()` or `socket_read()` from a socket a client connected or sent to, held in a variable assigned `stream_socket_accept()`, `socket_accept()` or `stream_socket_server()`.
 - `TaintedXml` also covers `DOMDocument::loadXML()` of user input on a document whose `validateOnParse`, `resolveExternals` or `substituteEntities` property was set to `true`, which loads external DTDs or substitutes entities (XXE).
 - `TaintedCommandArgument` also covers an `escapeshellarg()` of request data starting a word of a shell command after the program name (`'sendmail -t ' . escapeshellarg($to)`), where a value starting with `-` still passes an option. Not reported after a `--` word, for a value attached to an option, or for a value checked not to start with `-`.

@@ -130,6 +130,8 @@ pub enum ValueOrigin {
     ExternalEntities,
     /// A socket a remote client connected to: `stream_socket_accept()`, `socket_accept()`.
     ClientConnection,
+    /// A `preg_quote()` result, which matches only its own text inside a pattern.
+    RegexQuoted,
 }
 
 impl ValueOrigin {

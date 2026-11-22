@@ -10,6 +10,7 @@ without a format returns a count.
     <MixedAssignment errorLevel="suppress"/>
     <MixedOperand errorLevel="suppress"/>
     <PossiblyNullArgument errorLevel="suppress"/>
+    <TaintedRegex errorLevel="suppress"/>
     <PossiblyInvalidArrayAccess errorLevel="suppress"/>
     <TaintedInput errorLevel="suppress"/>
   </issueHandlers>

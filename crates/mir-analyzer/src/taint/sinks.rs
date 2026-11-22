@@ -128,6 +128,7 @@ pub enum SinkKind {
     Eval,        // code that will run: PHP files written, templates compiled → code injection
     Csv,         // spreadsheet export fields → formula injection
     Log,         // log messages → forged log entries
+    Regex,       // regex patterns → ReDoS / regex injection
 }
 
 impl SinkKind {
@@ -149,6 +150,7 @@ impl SinkKind {
             SinkKind::Eval => IssueKind::TaintedEval,
             SinkKind::Csv => IssueKind::TaintedCsv,
             SinkKind::Log => IssueKind::TaintedLog,
+            SinkKind::Regex => IssueKind::TaintedRegex,
         }
     }
 
@@ -167,7 +169,7 @@ impl SinkKind {
             SinkKind::Callable => Taint::CALLABLE,
             SinkKind::Xml => Taint::OTHER,
             SinkKind::Eval => Taint::EVAL,
-            SinkKind::Csv => Taint::OTHER,
+            SinkKind::Csv | SinkKind::Regex => Taint::OTHER,
             // A line break is what forges an entry, as it splits a header.
             SinkKind::Log => Taint::HEADER,
         }
@@ -411,6 +413,25 @@ pub fn option_sink_values<'e>(
             .map(|v| (v, SinkKind::Xml))
             .into_iter()
             .collect(),
+        "preg_match"
+        | "preg_match_all"
+        | "preg_replace"
+        | "preg_replace_callback"
+        | "preg_filter"
+        | "preg_split"
+        | "preg_grep" => args
+            .first()
+            .filter(|a| a.name.is_none() && !a.unpack())
+            .and_then(|a| a.value())
+            .map(|pattern| {
+                let mut parts = Vec::new();
+                request_pattern_parts(pattern, values, &mut parts);
+                parts
+                    .into_iter()
+                    .map(|part| (part, SinkKind::Regex))
+                    .collect()
+            })
+            .unwrap_or_default(),
         "fputcsv" => args
             .get(1)
             .filter(|a| a.name.is_none() && !a.unpack())
@@ -433,6 +454,45 @@ pub fn option_sink_values<'e>(
 }
 
 /// A path whose literal end names a PHP script: `$dir . '/config.php'`, `"cache/$key.phtml"`.
+/// The parts of a regex pattern that are request data, which can add regex syntax: the whole
+/// pattern, or a part of a concatenation, interpolated string or `sprintf()`. A `preg_quote()`d
+/// part matches only its own text.
+fn request_pattern_parts<'e>(
+    pattern: &'e Expr,
+    values: &crate::security_value::Values,
+    out: &mut Vec<&'e Expr>,
+) {
+    use crate::security::CommandPart;
+    let mut parts = Vec::new();
+    crate::security::command_parts(pattern, &mut parts);
+    for part in parts {
+        let CommandPart::Value(value) = part else {
+            continue;
+        };
+        let value = unwrap_parens(value);
+        if let ExprKind::FunctionCall(fc) = &value.kind {
+            let name = fc.name.kind.name_bare().unwrap_or_default();
+            let name = name.trim_start_matches('\\');
+            if name.eq_ignore_ascii_case("preg_quote") {
+                continue;
+            }
+            if name.eq_ignore_ascii_case("sprintf") {
+                for arg in fc.args.iter().filter_map(|a| a.value()) {
+                    request_pattern_parts(arg, values, out);
+                }
+                continue;
+            }
+        }
+        if matches!(&value.kind, ExprKind::Variable(v) if values.ctx.has_value_origin(v, ValueOrigin::RegexQuoted))
+        {
+            continue;
+        }
+        if is_request_value(value, values) && !names_script_path(value) {
+            out.push(value);
+        }
+    }
+}
+
 fn has_php_extension(path: &Expr) -> bool {
     let mut last = unwrap_parens(path);
     while let ExprKind::Binary(b) = &last.kind {
@@ -870,11 +930,15 @@ fn starts_with_request_value(expr: &Expr, values: &crate::security_value::Values
             _ => break,
         };
     }
-    // The base path is the script's own location, which the client can't move off the site.
-    let names_script_path = matches!(&first.kind, ExprKind::MethodCall(mc)
+    !names_script_path(first) && is_request_value(first, values)
+}
+
+/// `$request->getBasePath()` and the other reads of the script's own location, which the client
+/// can't move off the site.
+fn names_script_path(expr: &Expr) -> bool {
+    matches!(&expr.kind, ExprKind::MethodCall(mc)
         if matches!(&mc.method.kind, ExprKind::Identifier(m)
-            if ["getBasePath", "getBaseUrl", "getScriptName"].iter().any(|n| m.as_str().eq_ignore_ascii_case(n))));
-    !names_script_path && is_request_value(first, values)
+            if ["getBasePath", "getBaseUrl", "getScriptName"].iter().any(|n| m.as_str().eq_ignore_ascii_case(n))))
 }
 
 /// Text built from request data: the value itself, or a part of a concatenation, an
@@ -961,6 +1025,7 @@ pub fn taint_sink_issue(kind: &str) -> mir_issues::IssueKind {
         "callable" => mir_issues::IssueKind::TaintedCallable,
         "xml" => mir_issues::IssueKind::TaintedXml,
         "nosql" => mir_issues::IssueKind::TaintedNoSql,
+        "regex" => mir_issues::IssueKind::TaintedRegex,
         "log" => mir_issues::IssueKind::TaintedLog,
         "header" => mir_issues::IssueKind::TaintedHeader,
         "cookie" => mir_issues::IssueKind::TaintedCookie,
@@ -1019,7 +1084,8 @@ pub fn reaches_sink(
 }
 
 /// The origin a value has, if it is `fopen()` on a literal path naming a file (not an output
-/// stream like `php://output`), a `realpath()` or `escapeshellarg()` result, or a client socket.
+/// stream like `php://output`), a `realpath()`, `escapeshellarg()` or `preg_quote()` result, or a
+/// client socket.
 pub fn assigned_value_origin(value: &Expr) -> Option<ValueOrigin> {
     let mut value = unwrap_parens(value);
     while let ExprKind::ErrorSuppress(inner) = &value.kind {
@@ -1034,6 +1100,9 @@ pub fn assigned_value_origin(value: &Expr) -> Option<ValueOrigin> {
     }
     if name.eq_ignore_ascii_case("escapeshellarg") {
         return Some(ValueOrigin::ShellEscaped);
+    }
+    if name.eq_ignore_ascii_case("preg_quote") {
+        return Some(ValueOrigin::RegexQuoted);
     }
     if opens_client_connection(&name.to_ascii_lowercase()) {
         return Some(ValueOrigin::ClientConnection);
