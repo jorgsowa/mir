@@ -367,6 +367,33 @@ pub fn has_option_sinks(fn_lower: &str) -> bool {
     )
 }
 
+/// How many leading arguments of a mail message method end up in a header, where a line break
+/// starts a new header or SMTP command: Symfony Mime's `Email::to()` and `subject()`, Laravel's
+/// `Message::to($address, $name)`.
+fn mail_header_method(
+    db: &dyn crate::db::MirDatabase,
+    fqcn: &str,
+    method_lower: &str,
+) -> Option<usize> {
+    let is_a = |base: &str| {
+        fqcn.eq_ignore_ascii_case(base) || crate::db::extends_or_implements(db, fqcn, base)
+    };
+    let symfony = || is_a("Symfony\\Component\\Mime\\Email");
+    let laravel = || is_a("Illuminate\\Mail\\Message");
+    match method_lower {
+        "to" | "cc" | "bcc" | "replyto" | "from" | "sender" if laravel() => Some(2),
+        "subject" if laravel() => Some(1),
+        "to" | "cc" | "bcc" | "replyto" | "from" | "addto" | "addcc" | "addbcc" | "addreplyto"
+        | "addfrom" | "sender" | "returnpath"
+            if symfony() =>
+        {
+            Some(usize::MAX)
+        }
+        "subject" if symfony() => Some(1),
+        _ => None,
+    }
+}
+
 /// Methods whose arguments [`method_sink_value`] may report, whatever the arguments.
 pub fn may_be_method_sink(db: &dyn crate::db::MirDatabase, fqcn: &str, method_lower: &str) -> bool {
     let is_a = |base: &str| {
@@ -381,7 +408,7 @@ pub fn may_be_method_sink(db: &dyn crate::db::MirDatabase, fqcn: &str, method_lo
         "createtemplate" => is_a("Twig\\Environment") || is_a("Smarty") || is_a("Smarty\\Smarty"),
         "fetch" | "display" => is_a("Smarty") || is_a("Smarty\\Smarty"),
         "redirect" => is_a("Symfony\\Bundle\\FrameworkBundle\\Controller\\AbstractController"),
-        _ => false,
+        _ => mail_header_method(db, fqcn, method_lower).is_some(),
     }
 }
 
@@ -567,6 +594,15 @@ pub fn method_sink_value<'e>(
     };
     if method_lower == "fputcsv" && is_a("SplFileObject") {
         return first().map(csv_formula_fields).unwrap_or_default();
+    }
+    if let Some(header) = mail_header_method(db, fqcn, method_lower) {
+        return args
+            .iter()
+            .filter(|a| a.name.is_none())
+            .filter_map(|a| a.value())
+            .take(header)
+            .map(|v| (v, SinkKind::Header))
+            .collect();
     }
     if is_a("Psr\\Log\\LoggerInterface") {
         let message = match method_lower {
@@ -863,6 +899,7 @@ pub fn classify_constructor_sink(
         | "globiterator"
         | "curlfile" => Some(SinkKind::File),
         "soapclient" => Some(SinkKind::Ssrf),
+        "symfony\\component\\mime\\address" => Some(SinkKind::Header),
         // Drupal's secured redirects reject targets off the site.
         "symfony\\component\\httpfoundation\\redirectresponse"
             if first_arg(args).is_some_and(|url| starts_with_request_value(url, values))
@@ -904,6 +941,7 @@ pub fn may_be_constructor_sink(db: &dyn crate::db::MirDatabase, fqcn: &str) -> b
                 | "globiterator"
                 | "curlfile"
                 | "soapclient"
+                | "symfony\\component\\mime\\address"
                 | "symfony\\component\\httpfoundation\\redirectresponse"
                 | "symfony\\component\\httpfoundation\\response"
         )

@@ -7,7 +7,7 @@ sidebar:
   order: 805
 ---
 
-User-controlled input reaches `header()`, risking response splitting or an open redirect. A Symfony `RedirectResponse` or `AbstractController::redirect()` target that starts with request data is reported too.
+User-controlled input reaches `header()`, risking response splitting or an open redirect. A Symfony `RedirectResponse` or `AbstractController::redirect()` target that starts with request data is reported too, and so are mail headers, where a line break starts a new header or SMTP command: the `mail()` headers, Symfony Mime's `Email::to()`, `cc()`, `bcc()`, `from()`, `replyTo()`, `sender()`, `returnPath()` and `subject()` and `new Address()`, and Laravel's `Message::to()`, `cc()`, `bcc()`, `from()`, `replyTo()`, `sender()` and `subject()`.
 
 ## Example
 
