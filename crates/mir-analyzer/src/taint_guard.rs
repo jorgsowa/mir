@@ -893,7 +893,9 @@ fn guard_of_call<'e>(call: &'e Expr, scope: GuardScope<'_>) -> Option<(Guarded<'
     let lower = crate::util::php_ident_lowercase(name);
     if lower == "hash_equals" {
         let payload = mac_checked_payload(&fc.args, scope)?;
-        return Some((guarded_subject(payload)?, Taint::UNSERIALIZE, false));
+        // The holder of the key produced the payload, as it would its own path or URL.
+        let safe = Taint::UNSERIALIZE | Taint::FILE | Taint::SSRF;
+        return Some((guarded_subject(payload)?, safe, false));
     }
     let (safe, subject) = match lower.as_str() {
         "preg_match" => (
@@ -1071,25 +1073,55 @@ pub fn apply_asserting_helper(
 }
 
 /// The data of a `hash_hmac` side of `hash_equals`: matching proves whoever holds the key made it.
+/// A signing function or method of the program's own, `$this->sign($payload)`, counts as keyed;
+/// a builtin such as `md5()` doesn't, since anyone can compute it.
 fn mac_checked_payload<'e>(args: &'e [Arg], scope: GuardScope<'_>) -> Option<&'e Expr> {
     let [known, user] = args else {
         return None;
     };
+    let untainted = |arg: &Arg| {
+        arg.name.is_none()
+            && arg.value().is_some_and(|v| {
+                crate::taint::expr_taint(v, scope.ctx, scope.db, scope.file).is_empty()
+            })
+    };
     [known, user].into_iter().find_map(|arg| {
-        let ExprKind::FunctionCall(fc) = &arg.value()?.kind else {
-            return None;
-        };
-        let [_, data, key, ..] = &fc.args[..] else {
-            return None;
-        };
-        let untainted_key = key.name.is_none()
-            && crate::taint::expr_taint(key.value()?, scope.ctx, scope.db, scope.file).is_empty();
-        (fc.name.kind.name_bare()?.eq_ignore_ascii_case("hash_hmac")
-            && data.name.is_none()
-            && untainted_key)
-            .then(|| data.value())
-            .flatten()
+        match &arg.value()?.kind {
+            ExprKind::FunctionCall(fc)
+                if fc.name.kind.name_bare()?.eq_ignore_ascii_case("hash_hmac") =>
+            {
+                let [_, data, key, ..] = &fc.args[..] else {
+                    return None;
+                };
+                (data.name.is_none() && untainted(key))
+                    .then(|| data.value())
+                    .flatten()
+            }
+            ExprKind::FunctionCall(fc) => {
+                let name = fc.name.kind.function_ref(scope.db, scope.file)?;
+                let lower =
+                    crate::util::php_ident_lowercase(name.global.unwrap_or(&name.qualified));
+                if crate::stubs::is_builtin_function(lower.trim_start_matches('\\')) {
+                    return None;
+                }
+                signed_payload(&fc.args, &untainted)
+            }
+            ExprKind::MethodCall(mc) | ExprKind::NullsafeMethodCall(mc) => {
+                signed_payload(&mc.args, &untainted)
+            }
+            ExprKind::StaticMethodCall(smc) => signed_payload(&smc.args, &untainted),
+            _ => None,
+        }
+        .filter(|payload| guarded_subject(payload).is_some())
     })
+}
+
+/// The first argument of a signing call, when the rest (a key or salt) aren't tainted.
+fn signed_payload<'e>(args: &'e [Arg], untainted: &dyn Fn(&Arg) -> bool) -> Option<&'e Expr> {
+    let (first, rest) = args.split_first()?;
+    (first.name.is_none() && !first.unpack() && rest.iter().all(untainted))
+        .then(|| first.value())
+        .flatten()
 }
 
 /// `str_starts_with($u, 'https://host/')` fixes the scheme and host, as a literal prefix does;

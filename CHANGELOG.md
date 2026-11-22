@@ -90,6 +90,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A value that matched its signature in `hash_equals()` is also trusted when the signature comes from a signing function or method of the program's own (`$this->sign($payload)`, WordPress's `get_instance_hash_key()`), not only `hash_hmac()`, and it is then trusted as a file path or outgoing URL as well as an `unserialize()` payload. An unkeyed builtin such as `md5()` doesn't count.
 - `TaintedFile` and `TaintedInclude` aren't reported for a path under a base directory whose request parts were checked to hold no `..` (`str_contains()`, `strpos() !== false`, or `..` among `explode('/', ...)` segments in `in_array()` or `array_intersect()`), such as `include "pages/$page.php"` after rejecting `..` in `$page`.
 - `HostHeaderInjection` isn't reported for a host read in a function that checks Symfony's `Request::getTrustedHosts()`, or returned by one, since Symfony then accepts only the configured hosts.
 - A parameter passed to a sink that depends on the call's other arguments, receiver or class is reported at callers passing user input: XML parsed with unsafe flags or by a document set to resolve entities, `fputcsv()`, `curl_setopt()` options, a logger message, a Twig, Smarty or Blade template, a path opened by `new SplFileObject()` and the other constructor sinks and `Process::fromShellCommandline()`. These callees were never summarized.
