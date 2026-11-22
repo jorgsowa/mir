@@ -460,6 +460,7 @@ pub fn method_sink_value<'e>(
     db: &dyn crate::db::MirDatabase,
     fqcn: &str,
     method_lower: &str,
+    receiver: &Expr,
     args: &'e [php_ast::owned::Arg],
     values: &crate::security_value::Values,
 ) -> Vec<(&'e Expr, SinkKind)> {
@@ -488,8 +489,14 @@ pub fn method_sink_value<'e>(
     }
     let value = match method_lower {
         "loadxml" if is_a("DOMDocument") => {
-            xml_with_unsafe_flags(args, 0, "source", 1, "options", values)
-                .map(|v| (v, SinkKind::Xml))
+            let entities = matches!(&unwrap_parens(receiver).kind, ExprKind::Variable(v)
+                if values.ctx.has_value_origin(v, ValueOrigin::ExternalEntities));
+            if entities {
+                first().map(|v| (v, SinkKind::Xml))
+            } else {
+                xml_with_unsafe_flags(args, 0, "source", 1, "options", values)
+                    .map(|v| (v, SinkKind::Xml))
+            }
         }
         "xml" if is_a("XMLReader") => {
             xml_with_unsafe_flags(args, 0, "source", 2, "flags", values).map(|v| (v, SinkKind::Xml))
@@ -607,6 +614,23 @@ pub fn unserialize_disallows_classes(args: &[php_ast::owned::Arg], ctx: &FlowSta
         ),
         _ => false,
     }
+}
+
+/// What assigning `value` to a `DOMDocument` property does to external entities: `Some(true)`
+/// for `$doc->validateOnParse = true` and the other properties that make `loadXML()` load
+/// external DTDs or substitute entities, as `LIBXML_DTDLOAD` and `LIBXML_NOENT` do.
+pub fn external_entities_setting(prop: &str, value: &Expr) -> Option<bool> {
+    if !matches!(
+        prop,
+        "validateOnParse" | "resolveExternals" | "substituteEntities"
+    ) {
+        return None;
+    }
+    Some(match &unwrap_parens(value).kind {
+        ExprKind::Bool(b) => *b,
+        ExprKind::Int(i) => *i != 0,
+        _ => false,
+    })
 }
 
 /// Whether a printing call stays out of the response: `fprintf(STDERR, ...)` writes to the error

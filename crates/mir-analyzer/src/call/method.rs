@@ -1794,6 +1794,7 @@ fn resolve_method_return<'a>(
             ea.db,
             fqcn.as_ref(),
             &method_name_lower,
+            &call.object,
             &call.args,
             &values,
         );

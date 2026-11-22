@@ -7,7 +7,7 @@ sidebar:
   order: 819
 ---
 
-User-controlled input reaches `simplexml_load_string()`, `new SimpleXMLElement()`, `DOMDocument::loadXML()` or `XMLReader::XML()` with `LIBXML_NOENT`, `LIBXML_DTDLOAD` or `LIBXML_PARSEHUGE`. libxml 2.9+ is safe by default; these flags turn on external entity loading (XXE: local file reads, SSRF) or remove the limits that stop billion-laughs denial of service. Flags held in a variable are checked too.
+User-controlled input reaches `simplexml_load_string()`, `new SimpleXMLElement()`, `DOMDocument::loadXML()` or `XMLReader::XML()` with `LIBXML_NOENT`, `LIBXML_DTDLOAD` or `LIBXML_PARSEHUGE`. libxml 2.9+ is safe by default; these flags turn on external entity loading (XXE: local file reads, SSRF) or remove the limits that stop billion-laughs denial of service. Flags held in a variable are checked too, and so is `DOMDocument::loadXML()` on a document whose `validateOnParse`, `resolveExternals` or `substituteEntities` property was set to `true`, which loads external DTDs or substitutes entities the same way.
 
 ## Example
 
@@ -18,4 +18,4 @@ simplexml_load_string($_POST['xml'], 'SimpleXMLElement', LIBXML_NOENT); // Taint
 
 ## How to fix
 
-Drop `LIBXML_NOENT`, `LIBXML_DTDLOAD` and `LIBXML_PARSEHUGE` when parsing untrusted XML.
+Drop `LIBXML_NOENT`, `LIBXML_DTDLOAD` and `LIBXML_PARSEHUGE`, and leave `validateOnParse`, `resolveExternals` and `substituteEntities` off, when parsing untrusted XML.

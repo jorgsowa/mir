@@ -126,6 +126,8 @@ pub enum ValueOrigin {
     CookieInput,
     /// A `hash_hmac()` digest, possibly hex- or base64-encoded.
     MacDigest,
+    /// A `DOMDocument` set to load external DTDs or substitute entities: `$doc->validateOnParse = true`.
+    ExternalEntities,
 }
 
 impl ValueOrigin {

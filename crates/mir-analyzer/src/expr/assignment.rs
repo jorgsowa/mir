@@ -737,6 +737,12 @@ impl<'a> ExpressionAnalyzer<'a> {
                                     crate::taint::assigned_closure(value, ctx, self.db, &self.file)
                                         .filter(|_| !a.by_ref);
                                 ctx.bind_prop_closure(obj_var, &prop_name, closure);
+                                let entities = crate::flow_state::ValueOrigin::ExternalEntities;
+                                match crate::taint::external_entities_setting(&prop_name, value) {
+                                    Some(true) => ctx.mark_value_origin(obj_var, entities),
+                                    Some(false) => ctx.forget_value_origin(obj_var, entities),
+                                    None => {}
+                                }
                             }
                         } else {
                             // `$o->a->b = $tainted` taints `$o->a` as a whole.
