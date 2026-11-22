@@ -64,6 +64,19 @@ pub(crate) fn check_builtin_call(
             span,
         );
     }
+    if let Some(algorithm) = algorithm_arg(fn_name_lower, args) {
+        if is_request_value(ea, algorithm, ctx) {
+            ea.emit(
+                mir_issues::IssueKind::WeakCryptography {
+                    reason:
+                        "the algorithm comes from the request, so the client can pick a weak one"
+                            .to_string(),
+                },
+                mir_issues::Severity::Warning,
+                span,
+            );
+        }
+    }
     if fn_name_lower == "unserialize" && unserializes_any_class(ea, args, ctx) {
         ea.emit(
             mir_issues::IssueKind::UnsafeUnserialize,
@@ -384,6 +397,17 @@ fn is_raw_digest(expr: &Expr) -> bool {
 // ---------------------------------------------------------------------------
 // Ciphers
 // ---------------------------------------------------------------------------
+
+/// The argument naming the hash or cipher algorithm a call uses: `hash_hmac($algo, ...)`.
+fn algorithm_arg<'a>(fn_name_lower: &str, args: &'a [Arg]) -> Option<&'a Expr> {
+    match fn_name_lower {
+        "hash" | "hash_file" | "hash_hmac" | "hash_hmac_file" | "hash_init" | "hash_pbkdf2"
+        | "hash_hkdf" => arg(args, 0, "algo"),
+        "openssl_encrypt" | "openssl_decrypt" => arg(args, 1, "cipher_algo"),
+        "openssl_digest" => arg(args, 1, "digest_algo"),
+        _ => None,
+    }
+}
 
 fn weak_cipher_use(fn_name_lower: &str, args: &[Arg], v: &Values) -> Option<String> {
     if !matches!(fn_name_lower, "openssl_encrypt" | "openssl_decrypt") {
