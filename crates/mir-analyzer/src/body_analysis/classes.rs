@@ -1391,6 +1391,13 @@ impl<'a> BodyAnalyzer<'a> {
 
         seed_param_locations(&mut ctx, &method.params, source, source_map);
         crate::taint::seed_param_labels(&mut ctx, &params, self.summarize_taint);
+        // A summary stays about the arguments: callers of an action pass their own values.
+        if self.db.taint_analysis() && !self.summarize_taint {
+            for name in crate::taint::route_params(method, fqcn, self.db, file) {
+                ctx.taint_var(name, crate::taint::ROUTE_PARAM_TAINT);
+                ctx.mark_value_origin(name, crate::flow_state::ValueOrigin::RequestInput);
+            }
+        }
         let prop_labels = if method.modifiers.is_static {
             Vec::new()
         } else {

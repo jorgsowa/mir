@@ -7,7 +7,7 @@ sidebar:
   order: 1
 ---
 
-User-controlled input reaches an HTML output sink without sanitization, creating a cross-site scripting (XSS) risk. The content of a Symfony `new Response()` built from request data counts as output, unless its headers set a `Content-Type` such as `application/json` or `text/plain`.
+User-controlled input reaches an HTML output sink without sanitization, creating a cross-site scripting (XSS) risk. The content of a Symfony `new Response()` built from request data counts as output, unless its headers set a `Content-Type` such as `application/json` or `text/plain`. Controller action parameters the router fills from the URL are user input too: string or untyped parameters of a `#[Route]` method, of a Symfony, Laravel or Drupal base controller, or of a `*Controller` method that also takes the request.
 
 ## Example
 
