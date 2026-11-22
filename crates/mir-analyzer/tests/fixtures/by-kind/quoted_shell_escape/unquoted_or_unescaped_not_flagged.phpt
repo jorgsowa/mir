@@ -6,6 +6,7 @@ An `escapeshellarg()` result used on its own, a quoted value that isn't an
   <issueHandlers>
     <MixedArgument errorLevel="suppress"/>
     <MixedArrayAccess errorLevel="suppress"/>
+    <TaintedCommandArgument errorLevel="suppress"/>
     <UnusedVariable errorLevel="suppress"/>
   </issueHandlers>
 </mir>

@@ -31,5 +31,6 @@ namespace App {
 
     function listQuoted(): void {
         Process::fromShellCommandline('ls ' . escapeshellarg((string) $_GET['dir']));
+//      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedCommandArgument: Tainted command argument can start with '-' — possible argument injection
     }
 }

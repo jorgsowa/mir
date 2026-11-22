@@ -1169,6 +1169,67 @@ pub fn check_command_arguments(
     }
 }
 
+/// Report a tainted value quoted with `escapeshellarg()` as a word of a shell command
+/// (`'sendmail -t ' . escapeshellarg($to)`): quoting keeps it one word, but one starting with
+/// `-` still passes an option. Not reported after a `--` word.
+pub fn check_escaped_command_arguments(
+    ea: &mut crate::expr::ExpressionAnalyzer<'_>,
+    command: &Expr,
+    ctx: &FlowState,
+    span: php_ast::Span,
+) {
+    use crate::security::CommandPart;
+    let mut parts = Vec::new();
+    crate::security::command_parts(command, &mut parts);
+    let mut before = String::new();
+    for part in parts {
+        let value = match part {
+            CommandPart::Text(text) => {
+                before.push_str(text);
+                continue;
+            }
+            CommandPart::Value(value) => value,
+        };
+        let starts_word = before.ends_with(char::is_whitespace);
+        let is_program = before.trim().is_empty();
+        let after_separator = before.split_whitespace().any(|word| word == "--");
+        before.push('x');
+        let ExprKind::FunctionCall(fc) = &unwrap_parens(value).kind else {
+            continue;
+        };
+        if !starts_word || is_program || after_separator {
+            continue;
+        }
+        if !fc.name.kind.name_bare().is_some_and(|n| {
+            n.trim_start_matches('\\')
+                .eq_ignore_ascii_case("escapeshellarg")
+        }) {
+            continue;
+        }
+        let Some(escaped) = fc
+            .args
+            .first()
+            .filter(|a| !a.unpack())
+            .and_then(|a| a.value())
+        else {
+            continue;
+        };
+        let dash_checked = matches!(&unwrap_parens(escaped).kind, ExprKind::Variable(v)
+            if ctx.has_value_origin(v, ValueOrigin::NoLeadingDash));
+        if has_literal_prefix(escaped) || dash_checked {
+            continue;
+        }
+        if expr_taint(escaped, ctx, ea.db, &ea.file)
+            .concrete()
+            .intersects(Taint::SHELL)
+        {
+            let issue = mir_issues::IssueKind::TaintedCommandArgument;
+            ea.emit_taint(issue, span, escaped, Taint::SHELL, ctx);
+            return;
+        }
+    }
+}
+
 /// Record that a variable can't start with `-` where `cond` evaluating to `holds` proves it:
 /// `!str_starts_with($x, '-')`, `$x[0] !== '-'`, `str_starts_with($x, 'https://')`.
 pub fn mark_dash_checked(cond: &Expr, holds: bool, ctx: &mut FlowState) {

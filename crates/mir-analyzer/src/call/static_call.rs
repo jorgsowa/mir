@@ -459,6 +459,9 @@ impl CallAnalyzer {
         if let Some((value, kind)) =
             crate::taint::static_method_sink_value(ea.db, &fqcn, &method_name_lower, &call.args)
         {
+            if kind == crate::taint::SinkKind::Shell {
+                crate::taint::check_escaped_command_arguments(ea, value, ctx, span);
+            }
             let issue = kind.issue();
             if crate::taint::reaches_sink(
                 value,

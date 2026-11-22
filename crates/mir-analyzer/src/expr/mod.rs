@@ -728,6 +728,7 @@ impl<'a> ExpressionAnalyzer<'a> {
                     }
                 }
                 crate::security::check_quoted_shell_escape(self, expr, ctx, expr.span);
+                crate::taint::check_escaped_command_arguments(self, expr, ctx, expr.span);
                 if crate::taint::reaches_sink(
                     expr,
                     crate::taint::Taint::SHELL,

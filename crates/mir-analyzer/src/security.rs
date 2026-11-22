@@ -77,6 +77,7 @@ pub(crate) fn check_builtin_call(
     ) {
         if let Some(command) = arg(args, 0, "command") {
             check_quoted_shell_escape(ea, command, ctx, span);
+            crate::taint::check_escaped_command_arguments(ea, command, ctx, span);
         }
     }
     if let Some(amount) = resource_amount_arg(fn_name_lower, args) {
@@ -1037,12 +1038,12 @@ pub(crate) fn check_quoted_shell_escape(
     }
 }
 
-enum CommandPart<'e> {
+pub(crate) enum CommandPart<'e> {
     Text(&'e str),
     Value(&'e Expr),
 }
 
-fn command_parts<'e>(expr: &'e Expr, out: &mut Vec<CommandPart<'e>>) {
+pub(crate) fn command_parts<'e>(expr: &'e Expr, out: &mut Vec<CommandPart<'e>>) {
     match &expr.kind {
         ExprKind::Parenthesized(inner) => command_parts(inner, out),
         ExprKind::Binary(b) if b.op == php_ast::ast::BinaryOp::Concat => {
