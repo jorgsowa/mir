@@ -246,9 +246,6 @@
     </InvalidReturnType>
   </file>
   <file src="core/lib/Drupal/Core/Command/GenerateTheme.php">
-    <TaintedCallable>
-      <code><![CDATA[$generator_classname::postProcess($tmpDir, $destination_theme, $theme_label)]]></code>
-    </TaintedCallable>
     <TaintedShell>
       <code><![CDATA[self::getStarterKitVersion(
         $starterkit,
@@ -4002,14 +3999,6 @@
       <code><![CDATA[RESPONSIVE_PRIORITY_LOW]]></code>
     </UndefinedConstant>
   </file>
-  <file src="core/modules/views/src/Controller/ViewAjaxController.php">
-    <TaintedCallable>
-      <code><![CDATA[$view->access($display_id)]]></code>
-      <code><![CDATA[$view->setDisplay($display_id)]]></code>
-      <code><![CDATA[$view->displayHandlers->get($display_id)]]></code>
-      <code><![CDATA[$view->preview($display_id, $args)]]></code>
-    </TaintedCallable>
-  </file>
   <file src="core/modules/views/src/Entity/Render/ConfigurableLanguageRenderer.php">
     <NullableReturnStatement>
       <code><![CDATA[return $this->langcode;]]></code>
@@ -4037,22 +4026,6 @@
       <code><![CDATA[$argument->globalTokenReplace($base_path, $tokens)]]></code>
     </TaintedCallable>
   </file>
-  <file src="core/modules/views/src/Plugin/Block/ViewsBlock.php">
-    <TaintedCallable>
-      <code><![CDATA[$this->addContextualLinks($output)]]></code>
-      <code><![CDATA[View::preRenderViewElement($output)]]></code>
-    </TaintedCallable>
-  </file>
-  <file src="core/modules/views/src/Plugin/Block/ViewsBlockBase.php">
-    <TaintedCallable>
-      <code><![CDATA[$this->contextualLinks->addLinks($output, $block_type, $this->displayID)]]></code>
-    </TaintedCallable>
-  </file>
-  <file src="core/modules/views/src/Plugin/Block/ViewsExposedFilterBlock.php">
-    <TaintedCallable>
-      <code><![CDATA[$this->addContextualLinks($output, 'exposed_filter')]]></code>
-    </TaintedCallable>
-  </file>
   <file src="core/modules/views/src/Plugin/EntityReferenceSelection/ViewsSelection.php">
     <NullableReturnStatement>
       <code><![CDATA[return $results;]]></code>
@@ -4077,11 +4050,6 @@
     <UndefinedProperty>
       <code><![CDATA[relationships]]></code>
     </UndefinedProperty>
-  </file>
-  <file src="core/modules/views/src/Plugin/views/area/DisplayLink.php">
-    <TaintedCallable>
-      <code><![CDATA[$this->isPathBasedDisplay($display_id)]]></code>
-    </TaintedCallable>
   </file>
   <file src="core/modules/views/src/Plugin/views/argument/ArgumentPluginBase.php">
     <InvalidMethodCall>
@@ -4146,11 +4114,6 @@
     ];]]></code>
     </InvalidReturnType>
   </file>
-  <file src="core/modules/views/src/Plugin/views/display/Attachment.php">
-    <TaintedCallable>
-      <code><![CDATA[$this->view->displayHandlers->get($display_id)]]></code>
-    </TaintedCallable>
-  </file>
   <file src="core/modules/views/src/Plugin/views/display/DisplayPluginBase.php">
     <InvalidReturnType>
       <code><![CDATA[return;]]></code>
@@ -4158,13 +4121,6 @@
     <NullableReturnStatement>
       <code><![CDATA[return $this->view->render();]]></code>
     </NullableReturnStatement>
-    <TaintedCallable>
-      <code><![CDATA[$this->view->displayHandlers->get($display_id)]]></code>
-      <code><![CDATA[$this->view->displayHandlers->get($display_id)]]></code>
-      <code><![CDATA[$this->view->displayHandlers->get($display_id)]]></code>
-      <code><![CDATA[$this->view->displayHandlers->get($display_id)]]></code>
-      <code><![CDATA[$this->view->displayHandlers->get($display_id)]]></code>
-    </TaintedCallable>
   </file>
   <file src="core/modules/views/src/Plugin/views/display/EntityReference.php">
     <TooManyArguments>
@@ -4178,9 +4134,6 @@
     <NullableReturnStatement>
       <code><![CDATA[return $output;]]></code>
     </NullableReturnStatement>
-    <TaintedCallable>
-      <code><![CDATA[$this->view->displayHandlers->get($display_id)]]></code>
-    </TaintedCallable>
     <TooManyArguments>
       <code><![CDATA[$this->view->result]]></code>
     </TooManyArguments>
@@ -4340,14 +4293,6 @@
       <code><![CDATA[return $this->baseEntityType;]]></code>
       <code><![CDATA[return $this->query;]]></code>
     </NullableReturnStatement>
-    <TaintedCallable>
-      <code><![CDATA[$this->displayHandlers->addInstanceId($id)]]></code>
-      <code><![CDATA[$this->displayHandlers->get($id)]]></code>
-      <code><![CDATA[$this->displayHandlers->get($id)]]></code>
-      <code><![CDATA[$this->storage->set('executable', $this)]]></code>
-      <code><![CDATA[$this->setDisplay($this->serializationData['current_display'])]]></code>
-      <code><![CDATA[$this->execute($this->current_display)]]></code>
-    </TaintedCallable>
     <TaintedInclude>
       <code><![CDATA[$this->routeProvider->getRouteByName($display_handler->getRouteName())]]></code>
       <code><![CDATA[$this->routeProvider->getRouteByName($url->getRouteName())]]></code>

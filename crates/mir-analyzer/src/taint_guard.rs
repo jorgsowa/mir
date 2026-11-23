@@ -907,6 +907,10 @@ fn guard_of_call<'e>(call: &'e Expr, scope: GuardScope<'_>) -> Option<(Guarded<'
         ),
         "filter_var" => (validating_filter_safe_kinds(&fc.args)?, 0),
         "str_starts_with" => (fixed_origin_prefix_safe_kinds(&fc.args, scope)?, 0),
+        // Only an object of the type, or a name of a class extending it, passes.
+        "is_subclass_of" | "is_a" if names_literal_class(positional_arg(&fc.args, 1)?) => {
+            (Taint::ALL, 0)
+        }
         _ => match value_check_safe_kinds(&lower) {
             Some(safe) => (safe, 0),
             None => {
@@ -920,6 +924,18 @@ fn guard_of_call<'e>(call: &'e Expr, scope: GuardScope<'_>) -> Option<(Guarded<'
     };
     let guarded = guarded_subject(positional_arg(&fc.args, subject)?)?;
     (!safe.is_empty()).then_some((guarded, safe, lower == "preg_match"))
+}
+
+/// A class named in the code: `'App\\Base'` or `Base::class`.
+fn names_literal_class(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::String(name) => !name.is_empty(),
+        ExprKind::ClassConstAccess(cca) => {
+            matches!(&cca.member.kind, ExprKind::Identifier(m) if m.eq_ignore_ascii_case("class"))
+                && !matches!(&cca.class.kind, ExprKind::Variable(_))
+        }
+        _ => false,
+    }
 }
 
 /// A call to `Class::helper($x)` whose body returns a guard on that parameter.

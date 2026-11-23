@@ -1496,6 +1496,27 @@ pub fn check_escaped_command_arguments(
     }
 }
 
+/// Clear a variable's taint where `cond` evaluating to `holds` proves it falsy (`!$x`, `empty($x)`):
+/// `null`, `''`, `'0'`, `0`, `false` and `[]` carry no payload.
+pub fn clear_falsy_taint(cond: &Expr, holds: bool, ctx: &mut FlowState) {
+    let falsy_var = match &unwrap_parens(cond).kind {
+        ExprKind::Variable(v) if !holds => Some(&**v),
+        ExprKind::UnaryPrefix(u) if u.op == php_ast::ast::UnaryPrefixOp::BooleanNot => {
+            return clear_falsy_taint(&u.operand, !holds, ctx);
+        }
+        ExprKind::Empty(inner) if holds => match &unwrap_parens(inner).kind {
+            ExprKind::Variable(v) => Some(&**v),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(var) = falsy_var.filter(|v| !is_superglobal(v.trim_start_matches('$'))) {
+        if !ctx.var_taint(var).is_empty() {
+            ctx.set_var_taint(var, Taint::NONE);
+        }
+    }
+}
+
 /// Record that a variable can't start with `-` where `cond` evaluating to `holds` proves it:
 /// `!str_starts_with($x, '-')`, `$x[0] !== '-'`, `str_starts_with($x, 'https://')`.
 pub fn mark_dash_checked(cond: &Expr, holds: bool, ctx: &mut FlowState) {

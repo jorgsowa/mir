@@ -886,6 +886,10 @@ fn taint_guarded_variable<'e>(
     scope: crate::taint_guard::GuardScope<'_>,
 ) -> Option<&'e str> {
     use crate::taint_guard::{guarded_unless_flag, guarded_when, Guarded};
+    // Replaying a stored class check would also narrow the type, which `checked_variable` leaves alone.
+    if is_class_check(check) {
+        return None;
+    }
     match guarded_when(check, true, scope)
         .or_else(|| guarded_when(check, false, scope))
         .or_else(|| guarded_unless_flag(check, true, scope))
@@ -894,6 +898,18 @@ fn taint_guarded_variable<'e>(
     {
         Guarded::Var(var) | Guarded::Element { var, .. } => Some(var),
         Guarded::CliServerArray | Guarded::Prop(_) => None,
+    }
+}
+
+/// `is_a(...)` or `is_subclass_of(...)`, possibly negated or joined with `&&`/`||`.
+fn is_class_check(check: &php_ast::owned::Expr) -> bool {
+    match &peel_parens(check).kind {
+        ExprKind::FunctionCall(call) => call.name.kind.name_bare().is_some_and(|n| {
+            n.eq_ignore_ascii_case("is_a") || n.eq_ignore_ascii_case("is_subclass_of")
+        }),
+        ExprKind::UnaryPrefix(u) => is_class_check(&u.operand),
+        ExprKind::Binary(b) => is_class_check(&b.left) || is_class_check(&b.right),
+        _ => false,
     }
 }
 
