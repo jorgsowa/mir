@@ -328,6 +328,8 @@ impl<'a> StatementsAnalyzer<'a> {
                     .record_return_keys(Some(crate::taint::Taint::NONE));
                 self.taint_summary
                     .record_return_element_keys(Some(crate::taint::Taint::NONE));
+                self.taint_summary
+                    .record_return_elements(Some(crate::flow_state::KeyTaint::default()));
             } else {
                 let returned = crate::taint::expr_taint(expr, ctx, self.db, &self.file);
                 if !returned.concrete().is_empty() && self.taint_summary.source_via.is_none() {
@@ -363,6 +365,9 @@ impl<'a> StatementsAnalyzer<'a> {
                 self.taint_summary.record_return_keys(keys);
                 self.taint_summary.record_return_element_keys(
                     crate::taint::exact_element_key_names(expr, ctx, self.db, &self.file),
+                );
+                self.taint_summary.record_return_elements(
+                    crate::expr::assignment::value_key_taints(expr, ctx, self.db, &self.file),
                 );
             }
 

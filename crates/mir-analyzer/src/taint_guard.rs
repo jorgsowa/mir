@@ -561,14 +561,21 @@ pub fn guarded_when<'e>(
         (_, ExprKind::Int(_) | ExprKind::Bool(_)) => (&b.left, &b.right.kind, b.op),
         _ => return None,
     };
-    let (guarded, safe, is_preg) = guard_of_call(call, scope)?;
+    let is_preg = matches!(&call.kind, ExprKind::FunctionCall(fc)
+        if fc.name.kind.name_bare().is_some_and(|n| n.eq_ignore_ascii_case("preg_match")));
     let matched_when = match *literal {
         ExprKind::Int(n) => matched_when_int(op, n)?,
         // `preg_match()` never returns a bool on a match.
         ExprKind::Bool(v) if !is_preg => matched_when_bool(op, v)?,
         _ => return None,
     };
-    (holds == matched_when).then_some((guarded, safe))
+    if holds == matched_when {
+        guard_of_call(call, scope).map(|(guarded, safe, _)| (guarded, safe))
+    } else if is_preg {
+        guarded_by_failed_match(call, scope)
+    } else {
+        None
+    }
 }
 
 fn is_sapi_name(expr: &Expr) -> bool {
@@ -908,7 +915,7 @@ fn matched_when_int(op: BinaryOp, n: i64) -> Option<bool> {
         (BinaryOp::NotIdentical | BinaryOp::NotEqual, 1)
         | (BinaryOp::LessOrEqual, 0)
         | (BinaryOp::Less, 1)
-        | (BinaryOp::Equal, 0) => Some(false),
+        | (BinaryOp::Identical | BinaryOp::Equal, 0) => Some(false),
         _ => None,
     }
 }

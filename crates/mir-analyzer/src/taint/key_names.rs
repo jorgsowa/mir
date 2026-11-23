@@ -155,6 +155,14 @@ pub fn exact_element_key_names(
     }
 }
 
+/// What a call's summary says about the array it returns.
+#[derive(Clone, Copy)]
+enum ReturnedPart {
+    Keys,
+    ElementKeys,
+    Elements,
+}
+
 /// Key names the array a call to user code returns carries, or with `elements` the key names
 /// of the arrays its elements hold, from the callee's summary.
 fn call_keys_taint(
@@ -164,6 +172,44 @@ fn call_keys_taint(
     db: &dyn crate::db::MirDatabase,
     file: &str,
 ) -> Option<Taint> {
+    let part = if elements {
+        ReturnedPart::ElementKeys
+    } else {
+        ReturnedPart::Keys
+    };
+    call_returned_part(call, part, ctx, db, file).map(|keys| keys.rest)
+}
+
+/// Taint of each element of the array a call to user code returns, from the callee's summary.
+pub fn call_return_elements(
+    call: &Expr,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Option<crate::flow_state::KeyTaint> {
+    let elements = call_returned_part(call, ReturnedPart::Elements, ctx, db, file)?;
+    // What the arguments rule out of the result holds for each element too.
+    let whole = expr_taint(call, ctx, db, file);
+    Some(map_key_taint(elements, |t| t.intersection(whole)))
+}
+
+fn map_key_taint(
+    keys: crate::flow_state::KeyTaint,
+    f: impl Fn(Taint) -> Taint,
+) -> crate::flow_state::KeyTaint {
+    crate::flow_state::KeyTaint {
+        rest: f(keys.rest),
+        keys: keys.keys.into_iter().map(|(k, t)| (k, f(t))).collect(),
+    }
+}
+
+fn call_returned_part(
+    call: &Expr,
+    part: ReturnedPart,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Option<crate::flow_state::KeyTaint> {
     if !db.taint_analysis() {
         return None;
     }
@@ -179,9 +225,11 @@ fn call_keys_taint(
                     && CalleeBody::of(f.location.as_ref(), file) == CalleeBody::Summarized
             })?;
             let summary = crate::db::function_taint_summary(db, file, func.fqn.as_ref())?;
-            let keys = summary_keys(&summary, elements)?;
-            Some(resolve_labels(keys, |slot| {
-                summary.slot_taint(slot, None, &func.params, &fc.args, ctx, db, file)
+            let found = summary_part(&summary, part)?;
+            Some(map_key_taint(found, |t| {
+                resolve_labels(t, |slot| {
+                    summary.slot_taint(slot, None, &func.params, &fc.args, ctx, db, file)
+                })
             }))
         }
         ExprKind::MethodCall(mc) | ExprKind::NullsafeMethodCall(mc) => {
@@ -195,25 +243,28 @@ fn call_keys_taint(
             let method_lower = crate::util::php_ident_lowercase(method_name.as_ref());
             let recv_ty =
                 crate::expr::assignment::resolve_chained_receiver_type(&mc.object, ctx, db, file)?;
-            let mut keys = None;
+            let mut found: Option<crate::flow_state::KeyTaint> = None;
             for atom in &recv_ty.types {
                 let mir_types::Atomic::TNamedObject { fqcn, .. } = atom else {
                     continue;
                 };
                 let here = crate::db::Fqcn::from_str(db, fqcn.as_ref());
-                let found = method_keys(
+                let part = method_part(
                     here,
                     &method_lower,
                     &mc.args,
                     Some(&mc.object),
-                    elements,
+                    part,
                     ctx,
                     db,
                     file,
                 )?;
-                keys = Some(keys.unwrap_or(Taint::NONE) | found);
+                found = Some(match found {
+                    Some(acc) => acc.union(&part),
+                    None => part,
+                });
             }
-            keys
+            found
         }
         ExprKind::StaticMethodCall(smc) => {
             let (Some(resolved), ExprKind::Identifier(method_name)) =
@@ -233,12 +284,12 @@ fn call_keys_taint(
                 kind: ExprKind::Variable("this".into()),
                 span: smc.class.span,
             });
-            method_keys(
+            method_part(
                 crate::db::Fqcn::from_str(db, fqcn.as_ref()),
                 &crate::util::php_ident_lowercase(method_name.as_ref()),
                 &smc.args,
                 this_receiver.as_ref(),
-                elements,
+                part,
                 ctx,
                 db,
                 file,
@@ -248,30 +299,39 @@ fn call_keys_taint(
     }
 }
 
-fn summary_keys(summary: &TaintSummary, elements: bool) -> Option<Taint> {
-    let keys = if elements {
-        summary.return_element_keys
-    } else {
-        summary.return_keys
+fn summary_part(summary: &TaintSummary, part: ReturnedPart) -> Option<crate::flow_state::KeyTaint> {
+    let keys = match part {
+        ReturnedPart::Keys => summary.return_keys,
+        ReturnedPart::ElementKeys => summary.return_element_keys,
+        ReturnedPart::Elements => {
+            return match &summary.return_elements {
+                ReturnElements::Known(elements) => Some(elements.clone()),
+                _ => None,
+            };
+        }
     };
     match keys {
-        ReturnKeys::Exact(keys) => Some(keys),
+        ReturnKeys::Exact(keys) => Some(crate::flow_state::KeyTaint {
+            rest: keys,
+            keys: Vec::new(),
+        }),
         _ => None,
     }
 }
 
-/// Key names `class::method` returns, over every implementation an abstract declaration has.
+/// What `class::method`'s summary says of the array it returns, over every implementation an
+/// abstract declaration has.
 #[allow(clippy::too_many_arguments)]
-fn method_keys(
+fn method_part(
     class: crate::db::Fqcn<'_>,
     method_lower: &str,
     args: &[php_ast::owned::Arg],
     receiver: Option<&Expr>,
-    elements: bool,
+    part: ReturnedPart,
     ctx: &FlowState,
     db: &dyn crate::db::MirDatabase,
     file: &str,
-) -> Option<Taint> {
+) -> Option<crate::flow_state::KeyTaint> {
     let (owner, m) = crate::db::find_method_respecting_precedence(db, class, method_lower)?;
     if m.is_taint_source || m.taint.is_some() || !is_user_code(m.location.as_ref()) {
         return None;
@@ -279,14 +339,16 @@ fn method_keys(
     let implementations =
         crate::db::taint_sources::method_implementations(db, class.name(db).as_str(), method_lower);
     if !implementations.is_empty() {
-        return implementations
-            .iter()
-            .try_fold(Taint::NONE, |acc, implementor| {
-                let here = crate::db::Fqcn::from_str(db, implementor.as_str());
-                let keys =
-                    method_keys(here, method_lower, args, receiver, elements, ctx, db, file)?;
-                Some(acc | keys)
+        let mut found: Option<crate::flow_state::KeyTaint> = None;
+        for implementor in implementations.iter() {
+            let here = crate::db::Fqcn::from_str(db, implementor.as_str());
+            let part = method_part(here, method_lower, args, receiver, part, ctx, db, file)?;
+            found = Some(match found {
+                Some(acc) => acc.union(&part),
+                None => part,
             });
+        }
+        return found;
     }
     let summarized = CalleeBody::of(m.location.as_ref(), file) == CalleeBody::Summarized
         && !m.is_abstract
@@ -295,9 +357,11 @@ fn method_keys(
         return None;
     }
     let summary = crate::db::method_taint_summary(db, file, owner.as_ref(), method_lower)?;
-    let keys = summary_keys(&summary, elements)?;
-    Some(resolve_labels(keys, |slot| {
-        summary.slot_taint(slot, receiver, &m.params, args, ctx, db, file)
+    let found = summary_part(&summary, part)?;
+    Some(map_key_taint(found, |t| {
+        resolve_labels(t, |slot| {
+            summary.slot_taint(slot, receiver, &m.params, args, ctx, db, file)
+        })
     }))
 }
 

@@ -87,6 +87,28 @@ impl ReturnKeys {
     }
 }
 
+/// Taint of each element of the array a body returns.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum ReturnElements {
+    /// No `return` of a value seen.
+    #[default]
+    Unseen,
+    Known(crate::flow_state::KeyTaint),
+    /// Some `return` gives an array whose elements aren't tracked apart.
+    Unknown,
+}
+
+impl ReturnElements {
+    fn map(&mut self, f: impl Fn(Taint) -> Taint) {
+        if let ReturnElements::Known(keys) = self {
+            keys.rest = f(keys.rest);
+            for (_, taint) in &mut keys.keys {
+                *taint = f(*taint);
+            }
+        }
+    }
+}
+
 /// What each key a body writes into a by-ref array parameter holds.
 pub type WrittenKeys = Vec<(mir_types::Name, Taint)>;
 
@@ -99,6 +121,7 @@ pub struct TaintSummary {
     pub return_keys: ReturnKeys,
     /// Key names of the arrays the returned array's elements hold.
     pub return_element_keys: ReturnKeys,
+    pub return_elements: ReturnElements,
     pub param_sinks: Vec<ParamSink>,
     /// How source data the body reads reaches its return value.
     pub source_via: Option<SourceVia>,
@@ -218,6 +241,15 @@ impl TaintSummary {
             .iter()
             .filter(|(p, _)| *p == param)
             .fold(Taint::NONE, |acc, (_, t)| acc | *t)
+    }
+
+    /// Record the per-key taint of a `return`ed array, `None` when it isn't tracked per key.
+    pub fn record_return_elements(&mut self, elements: Option<crate::flow_state::KeyTaint>) {
+        self.return_elements = match (std::mem::take(&mut self.return_elements), elements) {
+            (ReturnElements::Unseen, Some(new)) => ReturnElements::Known(new),
+            (ReturnElements::Known(old), Some(new)) => ReturnElements::Known(old.union(&new)),
+            _ => ReturnElements::Unknown,
+        };
     }
 
     /// Record a `return` of a value with `taint`, `parts` of whose label slots
@@ -410,6 +442,12 @@ impl TaintSummary {
         }
         self.return_keys = self.return_keys.combine(other.return_keys);
         self.return_element_keys = self.return_element_keys.combine(other.return_element_keys);
+        // Labels moved apart per side, so per-key taint isn't combined.
+        if self.return_elements != ReturnElements::Unseen
+            || other.return_elements != ReturnElements::Unseen
+        {
+            self.return_elements = ReturnElements::Unknown;
+        }
         for sink in other.param_sinks {
             match self
                 .param_sinks
@@ -465,6 +503,9 @@ impl TaintSummary {
         };
         self.returns = relabel(self.returns);
         self.return_parts = relabel(self.return_parts);
+        self.return_keys = self.return_keys.map(relabel);
+        self.return_element_keys = self.return_element_keys.map(relabel);
+        self.return_elements.map(relabel);
         for taint in self
             .prop_writes
             .iter_mut()
@@ -570,6 +611,7 @@ impl TaintSummary {
         self.returns = move_label(self.returns);
         self.return_keys = self.return_keys.map(move_label);
         self.return_element_keys = self.return_element_keys.map(move_label);
+        self.return_elements.map(move_label);
         for (_, _, taint) in &mut self.returns_if_flag {
             *taint = move_label(*taint);
         }
@@ -631,6 +673,7 @@ impl TaintSummary {
         self.returns = self.returns.without_label(slot);
         self.return_keys = self.return_keys.map(|t| t.without_label(slot));
         self.return_element_keys = self.return_element_keys.map(|t| t.without_label(slot));
+        self.return_elements.map(|t| t.without_label(slot));
         for (_, _, taint) in &mut self.returns_if_flag {
             *taint = taint.without_label(slot);
         }
@@ -912,6 +955,7 @@ pub fn finish_summary(summary: &mut TaintSummary, ctx: &FlowState, source: &str)
     if ctx.is_generator {
         summary.return_keys = std::mem::take(&mut summary.yield_keys);
         summary.return_element_keys = ReturnKeys::Unknown;
+        summary.return_elements = ReturnElements::Unknown;
         summary.returns = std::mem::take(&mut summary.yields);
         summary.returned_computed = summary.returns.label_slots();
         summary.return_parts = Taint::NONE;

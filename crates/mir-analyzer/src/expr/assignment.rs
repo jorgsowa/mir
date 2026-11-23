@@ -30,10 +30,33 @@ pub(crate) fn taint_destructured_targets(
     taint: Taint,
     parts: Taint,
 ) {
+    taint_destructured_keys(target, ctx, taint, parts, None);
+}
+
+/// [`taint_destructured_targets`], where `keys` gives each element's own taint.
+pub(crate) fn taint_destructured_keys(
+    target: &Expr,
+    ctx: &mut FlowState,
+    whole: Taint,
+    parts: Taint,
+    keys: Option<&crate::flow_state::KeyTaint>,
+) {
     let ExprKind::Array(elements) = &target.kind else {
         return;
     };
+    let mut next_index = 0i64;
     for elem in elements.iter() {
+        let key = match &elem.key {
+            None => {
+                next_index += 1;
+                Some(mir_types::Name::new(&(next_index - 1).to_string()))
+            }
+            Some(key) => literal_key_name(Some(key)),
+        };
+        let taint = match (keys, key) {
+            (Some(keys), Some(key)) => keys.get(key),
+            _ => whole,
+        };
         match &elem.value().kind {
             ExprKind::Variable(name) => {
                 ctx.clear_prop_taints(name);
@@ -44,7 +67,7 @@ pub(crate) fn taint_destructured_targets(
                     ctx.taint_var_with_parts(name.as_ref(), taint, parts);
                 }
             }
-            ExprKind::Array(_) => taint_destructured_targets(elem.value(), ctx, taint, parts),
+            ExprKind::Array(_) => taint_destructured_keys(elem.value(), ctx, taint, parts, None),
             _ => {}
         }
     }
@@ -227,13 +250,13 @@ fn array_literal_key_taints(
         let key = match el.key.as_ref() {
             None => {
                 let index = next_index?;
-                next_index = Some(index + 1);
+                next_index = index.checked_add(1);
                 mir_types::Name::new(&index.to_string())
             }
             Some(key) => match literal_key_name(Some(key)) {
                 Some(name) => {
                     if let (ExprKind::Int(i), Some(index)) = (&key.kind, next_index) {
-                        next_index = Some(index.max(i + 1));
+                        next_index = i.checked_add(1).map(|after| index.max(after));
                     }
                     name
                 }
@@ -251,6 +274,17 @@ fn array_literal_key_taints(
         keys.set(key, value);
     }
     Some(keys)
+}
+
+/// Per-key taint of the array `value` evaluates to, when its elements are tracked apart.
+pub(crate) fn value_key_taints(
+    value: &Expr,
+    ctx: &FlowState,
+    db: &dyn MirDatabase,
+    file: &str,
+) -> Option<crate::flow_state::KeyTaint> {
+    let exact_keys = crate::taint::exact_key_names(value, ctx, db, file).is_some();
+    assigned_key_taints(value, exact_keys, ctx, db, file)
 }
 
 /// Per-key taint of the array an assignment stores, when its values are known apart from its keys.
@@ -272,10 +306,15 @@ fn assigned_key_taints(
                 exact_keys
                     .then(|| crate::taint::keyed_builtin_value_taints(fc, ctx, db, file))
                     .flatten()
-            }),
+            })
+            .or_else(|| crate::taint::call_return_elements(value, ctx, db, file)),
         ExprKind::MethodCall(mc) => {
             crate::taint::laravel_validation_rules(&mc.object, &mc.method, &mc.args, ctx, db, file)
                 .map(crate::taint::validated_key_taints)
+                .or_else(|| crate::taint::call_return_elements(value, ctx, db, file))
+        }
+        ExprKind::NullsafeMethodCall(_) | ExprKind::StaticMethodCall(_) => {
+            crate::taint::call_return_elements(value, ctx, db, file)
         }
         // `$ids ? array_flip($ids) : false`: what either branch stores.
         ExprKind::Ternary(t) if exact_keys => {
@@ -901,7 +940,14 @@ impl<'a> ExpressionAnalyzer<'a> {
                     // shape with no taint propagation at all, unlike plain
                     // variable/property assignment just above.
                     ExprKind::Array(_) => {
-                        taint_destructured_targets(&a.target, ctx, rhs_taint, rhs_parts);
+                        let keys = value_key_taints(&a.value, ctx, self.db, &self.file);
+                        taint_destructured_keys(
+                            &a.target,
+                            ctx,
+                            rhs_taint,
+                            rhs_parts,
+                            keys.as_ref(),
+                        );
                     }
                     // `$arr['k'] = $tainted;` — taint the whole array (same
                     // coarse, whole-container granularity the Array-literal
