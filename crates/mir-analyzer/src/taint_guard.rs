@@ -196,13 +196,51 @@ pub fn replace_safe_kinds(args: &[Arg]) -> Option<Taint> {
     (!safe.is_empty()).then_some(safe)
 }
 
-/// Characters a replaced single-class `pattern` leaves in the subject.
+/// Characters a replaced `pattern` leaves in the subject: one whose alternatives include a
+/// single class, since every alternative only removes text and that one removes all the rest.
 fn survivors(pattern: &str) -> Option<CharSet> {
     let (body, modifiers) = split_pattern(pattern)?;
     // `x` skips whitespace, `A` anchors the match, `e` evaluates the replacement.
     if modifiers.contains(|c| !"imsuUDSXJ".contains(c)) {
         return None;
     }
+    top_level_alternatives(body)?
+        .into_iter()
+        .filter_map(|alternative| class_survivors(alternative, modifiers))
+        .reduce(|a, b| CharSet {
+            ascii: a.ascii & b.ascii,
+            non_ascii: a.non_ascii && b.non_ascii,
+        })
+}
+
+/// The `|`-separated alternatives of a pattern body, outside classes and groups.
+fn top_level_alternatives(body: &str) -> Option<Vec<&str>> {
+    let (mut parts, mut start, mut depth, mut in_class, mut escaped) =
+        (Vec::new(), 0, 0i32, false, false);
+    for (i, c) in body.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' => escaped = true,
+            '[' if !in_class => in_class = true,
+            ']' if in_class => in_class = false,
+            '(' if !in_class => depth += 1,
+            ')' if !in_class => depth -= 1,
+            '|' if !in_class && depth == 0 => {
+                parts.push(&body[start..i]);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 || in_class || escaped {
+        return None;
+    }
+    parts.push(&body[start..]);
+    Some(parts)
+}
+
+/// Characters a replaced single-class pattern `body` leaves in the subject.
+fn class_survivors(body: &str, modifiers: &str) -> Option<CharSet> {
     let unicode = modifiers.contains('u');
     let mut chars = body.chars().peekable();
     let (matched, negated) = match chars.next()? {

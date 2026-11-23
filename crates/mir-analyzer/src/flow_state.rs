@@ -483,7 +483,7 @@ pub struct FlowState {
     /// The parameters whose labels the summary tracks, in slot order.
     pub param_slots: Arc<[Name]>,
     /// Bit per parameter slot whose argument this path proved isn't an array.
-    pub non_array_params: u16,
+    pub non_array_params: u32,
 
     /// Label slots each variable carries as (part of) that argument's own
     /// value rather than something computed from it; see `taint::param_parts`.

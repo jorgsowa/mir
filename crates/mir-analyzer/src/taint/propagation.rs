@@ -894,6 +894,11 @@ pub fn expr_taint(
             })
         }
 
+        // `[$object, 'method']` names the method itself: the object's data can't choose the code.
+        ExprKind::Array(elements) if is_object_method_callable(elements, ctx) => {
+            value_taint(elements[0].value(), ctx, db, file).without(Taint::CALLABLE)
+        }
+
         // An element's key can carry taint just as much as its value.
         ExprKind::Array(elements) => elements.iter().fold(Taint::NONE, |acc, el| {
             let key = el
@@ -1765,6 +1770,29 @@ fn passes_query_arg_url(
     args.len() == url_index + 1
         && crate::taint_guard::positional_arg(args, url_index)
             .is_some_and(|url| !matches!(url.kind, ExprKind::Bool(false)))
+}
+
+/// `[$object, 'method']`: an object, not a class name, and a literal method name.
+fn is_object_method_callable(elements: &[php_ast::owned::ArrayElement], ctx: &FlowState) -> bool {
+    let [object, method] = elements else {
+        return false;
+    };
+    if object.key.is_some() || method.key.is_some() || object.is_spread() || method.is_spread() {
+        return false;
+    }
+    let is_object = match &unwrap_parens(object.value()).kind {
+        ExprKind::Variable(name) if name.trim_start_matches('$') == "this" => true,
+        ExprKind::Variable(name) => {
+            let ty = ctx.get_var(name);
+            !ty.types.is_empty()
+                && ty
+                    .types
+                    .iter()
+                    .all(|a| matches!(a, mir_types::Atomic::TNamedObject { .. }))
+        }
+        _ => false,
+    };
+    is_object && matches!(unwrap_parens(method.value()).kind, ExprKind::String(_))
 }
 
 /// A cryptographic hash of any input: its raw bytes can be brute-forced to hold a few chosen

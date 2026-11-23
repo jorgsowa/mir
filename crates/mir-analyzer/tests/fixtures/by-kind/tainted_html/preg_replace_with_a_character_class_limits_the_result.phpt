@@ -1,6 +1,7 @@
 ===description===
 `preg_replace()` with a single character class and a plain replacement leaves
-only the characters the class does not match (plus the replacement's own). The
+only the characters the class does not match (plus the replacement's own). Other
+alternatives beside the class (`/^-|-$|[^a-z0-9-]/`) only remove more text. The
 result is safe for the kinds those characters cannot break out of. Anything else
 -- several patterns, a quantifier count, a limit, a back-reference, a tainted
 replacement -- keeps the subject's taint.
@@ -87,7 +88,6 @@ function notASingleClass(): void {
     echo preg_replace('/[^0-9]{2}/', '', $_GET['a']);
 //  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedHtml: Tainted HTML output — possible XSS
     echo preg_replace('/[^0-9]|x/', '', $_GET['a']);
-//  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedHtml: Tainted HTML output — possible XSS
     echo preg_replace('/^[^0-9]/', '', $_GET['a']);
 //  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedHtml: Tainted HTML output — possible XSS
     echo preg_replace('/a[^0-9]/', '', $_GET['a']);
@@ -163,4 +163,13 @@ function inAnArrowFunction(): void {
     echo implode(',', array_map(fn($v) => preg_replace('/\D/', '', $v), $_GET['l']));
     echo implode(',', array_map(fn($v) => preg_replace('/\s/', '', $v), $_GET['l']));
 //  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedHtml: Tainted HTML output — possible XSS
+}
+
+function alternatives(): void {
+    echo preg_replace('/^-|-$|[^-a-zA-Z0-9]/', '', $_GET['slug']);
+    echo preg_replace('/(<)|[^a-z]/', '', $_GET['slug']);
+    echo preg_replace('/^-|-$/', '', $_GET['slug']);
+//  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedHtml: Tainted HTML output — possible XSS
+    echo preg_replace('/[^a-z<]|x/', '', $_GET['slug']);
+//  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedHtml: Tainted HTML output — possible XSS
 }

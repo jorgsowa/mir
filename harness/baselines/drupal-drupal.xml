@@ -1464,11 +1464,6 @@
       <code><![CDATA[$this->fileUploadHandler->handleFileUpload($uploadedFile, $validators, $destination, FileExists::Rename)]]></code>
     </TaintedFile>
   </file>
-  <file src="core/modules/ckeditor5/src/Controller/CKEditor5MediaController.php">
-    <TaintedCallable>
-      <code><![CDATA[$this->entityRepository->getTranslationFromContext($media)]]></code>
-    </TaintedCallable>
-  </file>
   <file src="core/modules/ckeditor5/src/HTMLRestrictions.php">
     <InvalidReturnType>
       <code><![CDATA[return $allowed;]]></code>
@@ -2765,11 +2760,6 @@
       <code><![CDATA[LOCALE_NOT_CUSTOMIZED]]></code>
     </UndefinedConstant>
   </file>
-  <file src="core/modules/media/src/Controller/MediaFilterController.php">
-    <TaintedCallable>
-      <code><![CDATA[$this->entityRepository->getTranslationFromContext($media)]]></code>
-    </TaintedCallable>
-  </file>
   <file src="core/modules/media/src/Entity/Media.php">
     <InvalidArgument>
       <code><![CDATA[$constraint_options]]></code>
@@ -3718,11 +3708,6 @@
       <code><![CDATA[]]></code>
     </InvalidReturnType>
   </file>
-  <file src="core/modules/taxonomy/src/Plugin/views/filter/TaxonomyIndexTid.php">
-    <TaintedCallable>
-      <code><![CDATA[EntityAutocomplete::getEntityLabels($terms)]]></code>
-    </TaintedCallable>
-  </file>
   <file src="core/modules/taxonomy/src/TermForm.php">
     <InvalidReturnType>
       <code><![CDATA[]]></code>
@@ -4190,9 +4175,6 @@
     <NullableReturnStatement>
       <code><![CDATA[return $this->entityTypeManager->getDefinition($entity_type_id);]]></code>
     </NullableReturnStatement>
-    <TaintedCallable>
-      <code><![CDATA[EntityAutocomplete::getEntityLabels($this->getDefaultSelectedEntities())]]></code>
-    </TaintedCallable>
   </file>
   <file src="core/modules/views/src/Plugin/views/filter/InOperator.php">
     <PossiblyUndefinedVariable>
@@ -4233,7 +4215,6 @@
   </file>
   <file src="core/modules/views/src/Plugin/views/style/StylePluginBase.php">
     <TaintedCallable>
-      <code><![CDATA[$this->getField($index, $field)]]></code>
       <code><![CDATA[$renderer->render($data)]]></code>
       <code><![CDATA[$field->theme($data['#row'])]]></code>
     </TaintedCallable>
