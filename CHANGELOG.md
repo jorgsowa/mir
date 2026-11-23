@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A dynamic function or class name with fixed text at its start or end that no builtin name shares (`$type . '_last_viewed'`, `'my_hook_' . $x`) isn't reported as a tainted callable: input only picks among the program's own hook functions. Text a builtin shares (`'shell_' . $x`, `$x . '_exec'`) and `::` still are.
+- Arrays keyed by input keep the keys' taint apart from their values: `array_flip()`, `array_fill_keys()`, `array_combine()` and literals with a computed key (`[$id => $entity]`), so values looked up from them aren't tainted by the key. Drupal's `EntityStorageBase::loadMultiple()` callers and Views no longer report entities loaded by a request ID.
+- `compact('a', 'b')` is tracked per key, so a callee reading an option the call didn't pass sees no taint. WordPress's loopback requests no longer report request headers reaching the download `filename`.
 - Taint summaries track up to 17 labels per function instead of 8, shared by parameters, properties of `$this`, object guards and array elements, so functions with many parameters or many option keys keep their flows apart. WordPress's HTTP API no longer reports a tainted request option reaching the download `filename`.
 - `preg_replace()` with alternatives beside a single character class (`/^-|-$|[^a-z0-9-]/`) limits the result to the class's survivors, like the class alone: the other alternatives only remove more text.
 - A callable `[$object, 'method']` with a literal method name doesn't carry the object's property taint as callable taint: data in the object can't choose the code that runs. Drupal's kernel `boot()` is no longer reported for its Host-derived site path.
@@ -112,6 +115,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Key names written into an array (`$r[$_GET['k']] = 1`) reach a callee that iterates the array's keys.
 - Taint guards in helpers with several statements count: a function or method whose every early `return false` or `throw` sits under a failed check of an unchanged parameter, ending in a `return`, guards that argument once its result is truthy (or once it returns, for a helper that only throws). Instance helpers called as `$this->isValid($x)` count like static ones. A check combined with a flag of the program's own, `$allowUnsigned || hash_equals(…)` or `!$config->get('insecure') && !hash_equals(…)`, also directly or through a variable holding the condition, guards the value too; a flag read from the request doesn't.
 - The keys of a generator carry only the taint of the keys it yields, so an int-cast or implicit key under a tainted value isn't reported when iterated.
 - A value that matched its signature in `hash_equals()` is also trusted when the signature comes from a signing function or method of the program's own (`$this->sign($payload)`, WordPress's `get_instance_hash_key()`), not only `hash_hmac()`, and it is then trusted as a file path or outgoing URL as well as an `unserialize()` payload. An unkeyed builtin such as `md5()` doesn't count.

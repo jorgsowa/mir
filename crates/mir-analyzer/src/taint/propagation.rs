@@ -461,7 +461,9 @@ pub fn args_value_taint(
 ) -> Taint {
     args.iter()
         .filter_map(|a| a.value())
-        .fold(Taint::NONE, |acc, v| acc | value_taint(v, ctx, db, file))
+        .fold(Taint::NONE, |acc, v| {
+            acc | value_taint(v, ctx, db, file) | key_names_taint(v, ctx)
+        })
 }
 
 /// Argument positions whose data a builtin's result is built from; `None` when any argument may contribute.
@@ -825,8 +827,26 @@ pub fn expr_taint(
                 return operand(prefix) | operand(&op.right) | operand(name).without(Taint::SQL);
             }
             let taint = operand(&op.left) | operand(&op.right);
-            if concat && starts_with_fixed_url_origin(&op.left, ctx, db, file) {
+            if !concat {
+                return taint;
+            }
+            let taint = if starts_with_fixed_url_origin(&op.left, ctx, db, file) {
                 taint.without(Taint::SSRF | Taint::FILE)
+            } else {
+                taint
+            };
+            let affixed = |e: &Expr, prefix: bool| {
+                let e = unwrap_parens(e);
+                let text = match &e.kind {
+                    ExprKind::String(s) => Some(s.as_str()),
+                    _ => literal_edge(e, prefix),
+                };
+                text.is_some_and(|text| confines_callable_name(text, prefix))
+            };
+            if taint.intersects(Taint::CALLABLE)
+                && (affixed(&op.left, true) || affixed(&op.right, false))
+            {
+                taint.without(Taint::CALLABLE)
             } else {
                 taint
             }
@@ -850,10 +870,20 @@ pub fn expr_taint(
                     StringPart::Literal(_) => acc,
                     _ => acc,
                 });
-            if !matches!(expr.kind, ExprKind::ShellExec(_))
-                && starts_with_fixed_url_origin(expr, ctx, db, file)
-            {
+            if matches!(expr.kind, ExprKind::ShellExec(_)) {
+                return taint;
+            }
+            let taint = if starts_with_fixed_url_origin(expr, ctx, db, file) {
                 taint.without(Taint::SSRF | Taint::FILE)
+            } else {
+                taint
+            };
+            if taint.intersects(Taint::CALLABLE)
+                && [true, false].into_iter().any(|prefix| {
+                    literal_edge(expr, prefix).is_some_and(|t| confines_callable_name(t, prefix))
+                })
+            {
+                taint.without(Taint::CALLABLE)
             } else {
                 taint
             }
@@ -1936,6 +1966,50 @@ fn is_literal_string(expr: &Expr, ctx: &FlowState) -> bool {
         }
         _ => false,
     }
+}
+
+/// The literal text a concatenation or interpolated string starts with (`prefix`) or ends with.
+fn literal_edge(expr: &Expr, prefix: bool) -> Option<&str> {
+    use crate::ast_ext::StringPartsExt;
+    let mut edge = unwrap_parens(expr);
+    while let ExprKind::Binary(b) = &edge.kind {
+        if b.op != php_ast::ast::BinaryOp::Concat {
+            break;
+        }
+        edge = unwrap_parens(if prefix { &b.left } else { &b.right });
+    }
+    match &edge.kind {
+        ExprKind::String(s) if !std::ptr::eq(edge, unwrap_parens(expr)) => Some(s.as_str()),
+        ExprKind::InterpolatedString(_) | ExprKind::Heredoc(_) => {
+            let parts = edge.kind.string_parts();
+            match if prefix { parts.first() } else { parts.last() } {
+                Some(StringPart::Literal(s)) => Some(s.as_str()),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Whether fixed text at the start (`prefix`) or end of a name keeps it from naming any builtin
+/// function or class: `$hook . '_alter'`, but not `'shell_' . $x`.
+fn confines_callable_name(text: &str, prefix: bool) -> bool {
+    let text = if prefix {
+        text.trim_start_matches('\\')
+    } else {
+        text
+    };
+    if text.is_empty() || text.contains(':') {
+        return false;
+    }
+    // No function or class name holds such a character.
+    if text
+        .bytes()
+        .any(|b| !(b.is_ascii_alphanumeric() || b == b'_' || b == b'\\' || b >= 0x80))
+    {
+        return true;
+    }
+    !crate::stubs::builtin_name_has_affix(text, prefix)
 }
 
 #[cfg(test)]

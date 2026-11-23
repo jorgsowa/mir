@@ -208,33 +208,47 @@ fn taint_array_element_write(
     }
 }
 
-/// Per-key taint of an array literal whose keys are all literal.
+/// Per-key taint of an array literal's values. With `computed_keys`, a computed key's value may
+/// land under any key, and the key's own taint is left to the key names.
 fn array_literal_key_taints(
     elements: &[php_ast::owned::ArrayElement],
+    computed_keys: bool,
     ctx: &FlowState,
     db: &dyn MirDatabase,
     file: &str,
 ) -> Option<crate::flow_state::KeyTaint> {
     let mut keys = crate::flow_state::KeyTaint::default();
-    let mut next_index: i64 = 0;
+    let mut next_index = Some(0i64);
     for el in elements {
         if el.is_spread() || el.is_by_ref() {
             return None;
         }
+        let value = crate::taint::value_taint(el.value(), ctx, db, file);
         let key = match el.key.as_ref() {
             None => {
-                let key = mir_types::Name::new(&next_index.to_string());
-                next_index += 1;
-                key
+                let index = next_index?;
+                next_index = Some(index + 1);
+                mir_types::Name::new(&index.to_string())
             }
-            Some(key) => {
-                if let ExprKind::Int(i) = key.kind {
-                    next_index = next_index.max(i + 1);
+            Some(key) => match literal_key_name(Some(key)) {
+                Some(name) => {
+                    if let (ExprKind::Int(i), Some(index)) = (&key.kind, next_index) {
+                        next_index = Some(index.max(i + 1));
+                    }
+                    name
                 }
-                literal_key_name(Some(key))?
-            }
+                None if computed_keys => {
+                    next_index = None;
+                    keys.rest |= value;
+                    for (_, taint) in &mut keys.keys {
+                        *taint |= value;
+                    }
+                    continue;
+                }
+                None => return None,
+            },
         };
-        keys.set(key, crate::taint::value_taint(el.value(), ctx, db, file));
+        keys.set(key, value);
     }
     Some(keys)
 }
@@ -263,7 +277,9 @@ fn merged_key_taints(
         .filter_map(|a| a.value())
         .map(|value| {
             let keys = match &value.kind {
-                ExprKind::Array(elements) => array_literal_key_taints(elements, ctx, db, file),
+                ExprKind::Array(elements) => {
+                    array_literal_key_taints(elements, false, ctx, db, file)
+                }
                 ExprKind::Variable(source) => ctx.key_taints(source).cloned(),
                 _ => None,
             };
@@ -723,12 +739,27 @@ impl<'a> ExpressionAnalyzer<'a> {
                             crate::taint::exact_key_names(&a.value, ctx, self.db, &self.file)
                         };
                         let keys = match &a.value.kind {
+                            ExprKind::Array(elements) if exact_keys.is_some() => {
+                                array_literal_key_taints(elements, true, ctx, self.db, &self.file)
+                            }
                             ExprKind::Array(elements) => {
-                                array_literal_key_taints(elements, ctx, self.db, &self.file)
+                                array_literal_key_taints(elements, false, ctx, self.db, &self.file)
                             }
                             ExprKind::Variable(source) => ctx.key_taints(source).cloned(),
                             ExprKind::FunctionCall(fc) => {
                                 merged_key_taints(fc, ctx, self.db, &self.file)
+                                    .or_else(|| {
+                                        crate::taint::compact_key_taints(
+                                            fc, ctx, self.db, &self.file,
+                                        )
+                                    })
+                                    .or_else(|| {
+                                        exact_keys.and_then(|_| {
+                                            crate::taint::keyed_builtin_value_taints(
+                                                fc, ctx, self.db, &self.file,
+                                            )
+                                        })
+                                    })
                             }
                             ExprKind::MethodCall(mc) => crate::taint::laravel_validation_rules(
                                 &mc.object, &mc.method, &mc.args, ctx, self.db, &self.file,

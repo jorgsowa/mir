@@ -1177,6 +1177,10 @@ fn arg_element_taint(
         ExprKind::Variable(name) => {
             param_element_labels(name, key, value_taint(arg, ctx, db, file), ctx)
         }
+        ExprKind::FunctionCall(fc) => match compact_key_taints(fc, ctx, db, file) {
+            Some(keys) => keys.get(key),
+            None => value_taint(arg, ctx, db, file),
+        },
         _ => value_taint(arg, ctx, db, file),
     }
 }

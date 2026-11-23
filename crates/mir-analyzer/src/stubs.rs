@@ -62,6 +62,37 @@ pub(crate) fn stub_path_for_function(name: &str) -> Option<&'static str> {
         .map(|i| STUB_FN_INDEX[i].1)
 }
 
+/// Whether a built-in function or class name starts (`prefix`) or else ends with `affix`, ignoring case.
+pub(crate) fn builtin_name_has_affix(affix: &str, prefix: bool) -> bool {
+    static REVERSED: LazyLock<Vec<String>> = LazyLock::new(|| {
+        let mut names: Vec<String> = STUB_FN_INDEX
+            .iter()
+            .chain(STUB_CLASS_INDEX)
+            .map(|(name, _)| name.chars().rev().collect())
+            .collect();
+        names.sort();
+        names
+    });
+    if STUB_FN_INDEX.is_empty() {
+        return true;
+    }
+    let affix = affix.to_ascii_lowercase();
+    if prefix {
+        [STUB_FN_INDEX, STUB_CLASS_INDEX].iter().any(|index| {
+            let at = index.partition_point(|(name, _)| *name < affix.as_str());
+            index
+                .get(at)
+                .is_some_and(|(name, _)| name.starts_with(&affix))
+        })
+    } else {
+        let reversed: String = affix.chars().rev().collect();
+        let at = REVERSED.partition_point(|name| *name < reversed);
+        REVERSED
+            .get(at)
+            .is_some_and(|name| name.starts_with(&reversed))
+    }
+}
+
 /// Look up the stub virtual path that defines a built-in PHP class / interface
 /// / trait / enum. Lookup is case-insensitive. Strips a single leading
 /// backslash if present. Returns `None` if not a known built-in type.

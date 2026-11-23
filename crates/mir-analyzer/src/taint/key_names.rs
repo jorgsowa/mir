@@ -1,4 +1,6 @@
 use super::*;
+use crate::ast_ext::ArgExt as _;
+use crate::ast_ext::ByteStringExt as _;
 use crate::ast_ext::FunctionRefExt as _;
 use crate::ast_ext::NameResolveExt as _;
 
@@ -44,12 +46,63 @@ pub fn exact_key_names(
             }
             Some(keys)
         }
-        ExprKind::FunctionCall(_)
-        | ExprKind::MethodCall(_)
+        ExprKind::FunctionCall(fc) => match keyed_builtin(fc, db, file) {
+            Some((keys, _)) => Some(value_taint(keys, ctx, db, file)),
+            None if compact_key_taints(fc, ctx, db, file).is_some() => Some(Taint::NONE),
+            None => call_keys_taint(expr, false, ctx, db, file),
+        },
+        ExprKind::MethodCall(_)
         | ExprKind::NullsafeMethodCall(_)
         | ExprKind::StaticMethodCall(_) => call_keys_taint(expr, false, ctx, db, file),
         _ => None,
     }
+}
+
+/// What a builtin building an array from keys takes them from, and its values from:
+/// `array_flip($a)` keys by `$a`'s values and holds `$a`'s keys.
+enum KeyedValues<'e> {
+    KeysOf(&'e Expr),
+    Value(&'e Expr),
+}
+
+fn keyed_builtin<'e>(
+    fc: &'e php_ast::owned::FunctionCallExpr,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Option<(&'e Expr, KeyedValues<'e>)> {
+    if fc.args.iter().any(|a| a.unpack() || a.name.is_some()) {
+        return None;
+    }
+    let function = fc.name.kind.function_ref(db, file)?;
+    let name = function.global_name(db, file)?;
+    let arg = |i: usize| fc.args.get(i).and_then(|a| a.value());
+    match crate::util::php_ident_lowercase(name).as_str() {
+        "array_flip" if fc.args.len() == 1 => Some((arg(0)?, KeyedValues::KeysOf(arg(0)?))),
+        "array_fill_keys" | "array_combine" if fc.args.len() == 2 => {
+            Some((arg(0)?, KeyedValues::Value(arg(1)?)))
+        }
+        _ => None,
+    }
+}
+
+/// Values of the array a keyed builtin returns, apart from its key names.
+pub fn keyed_builtin_value_taints(
+    fc: &php_ast::owned::FunctionCallExpr,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Option<crate::flow_state::KeyTaint> {
+    let rest = match keyed_builtin(fc, db, file)?.1 {
+        KeyedValues::KeysOf(array) => {
+            let keys = iteration_key_taint(array, value_taint(array, ctx, db, file), ctx, db, file);
+            param_key_labels(array, keys, ctx)
+        }
+        KeyedValues::Value(value) => value_taint(value, ctx, db, file),
+    };
+    Some(crate::flow_state::KeyTaint {
+        rest,
+        keys: Vec::new(),
+    })
 }
 
 /// Taint of the key names of the arrays held by the elements of the array `expr` evaluates to.
@@ -255,4 +308,34 @@ fn method_keys(
         crate::db::method_taint_summary(db, file, owner.as_ref(), method_lower)?,
         elements,
     )
+}
+
+/// Per-key taint of `compact('a', 'b')`: each named variable under its own name, nothing else.
+pub fn compact_key_taints(
+    fc: &php_ast::owned::FunctionCallExpr,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Option<crate::flow_state::KeyTaint> {
+    if fc.args.is_empty() || fc.args.iter().any(|a| a.unpack() || a.name.is_some()) {
+        return None;
+    }
+    let function = fc.name.kind.function_ref(db, file)?;
+    if !function
+        .global_name(db, file)?
+        .eq_ignore_ascii_case("compact")
+    {
+        return None;
+    }
+    let mut keys = crate::flow_state::KeyTaint::default();
+    for arg in &fc.args {
+        let ExprKind::String(name) = &unwrap_parens(arg.value()?).kind else {
+            return None;
+        };
+        keys.set(
+            mir_types::Name::new(name.as_str()),
+            ctx.var_taint(name.as_str()),
+        );
+    }
+    Some(keys)
 }
