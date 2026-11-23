@@ -607,7 +607,7 @@ pub(crate) fn taint_byref_outputs(
             }
             _ => crate::taint::Taint::NONE,
         };
-        let Some(written) = crate::taint::byref_output_taint(
+        let Some(output) = crate::taint::byref_output_taint(
             i,
             args_tainted || !held.is_empty(),
             &location,
@@ -622,7 +622,14 @@ pub(crate) fn taint_byref_outputs(
         ) else {
             continue;
         };
+        let written = output.whole;
         match &value.kind {
+            php_ast::owned::ExprKind::Variable(name) if output.keys.is_some() => {
+                // Only some keys written: every other key keeps what it held.
+                for (key, taint) in output.keys.into_iter().flatten() {
+                    ctx.write_key_taint(name.as_ref(), Some(key), taint, true);
+                }
+            }
             php_ast::owned::ExprKind::Variable(name) => {
                 // Nothing new written: keep what is known about the variable's keys.
                 let unchanged = !held.is_empty() && written == held;

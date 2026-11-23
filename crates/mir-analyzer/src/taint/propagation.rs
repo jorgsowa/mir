@@ -315,7 +315,7 @@ pub(crate) fn known_bool(ty: &mir_types::Type) -> Option<bool> {
     }
 }
 
-/// Taint by-ref parameter `param` holds when a user callee returns, whether it wrote source data
+/// What by-ref parameter `param` holds when a user callee returns, whether it wrote source data
 /// there or sanitized the argument; `None` when no summary is worth running.
 #[allow(clippy::too_many_arguments)]
 pub fn byref_output_taint(
@@ -330,7 +330,7 @@ pub fn byref_output_taint(
     ctx: &FlowState,
     db: &dyn crate::db::MirDatabase,
     file: &str,
-) -> Option<Taint> {
+) -> Option<ByrefOutput> {
     if !db.taint_analysis()
         || CalleeBody::of(location().as_ref(), file) != CalleeBody::Summarized
         || !(argument_tainted
@@ -340,9 +340,27 @@ pub fn byref_output_taint(
         return None;
     }
     let summary = summary()?;
-    Some(resolve_labels(summary.out_param(param), |slot| {
-        summary.slot_taint(slot, receiver, params, args, ctx, db, file)
-    }))
+    let resolve = |taint: Taint| {
+        resolve_labels(taint, |slot| {
+            summary.slot_taint(slot, receiver, params, args, ctx, db, file)
+        })
+    };
+    let keys = summary.out_param_keys(param).map(|keys| {
+        keys.iter()
+            .map(|(key, taint)| (*key, resolve(*taint)))
+            .collect()
+    });
+    Some(ByrefOutput {
+        whole: resolve(summary.out_param(param)),
+        keys,
+    })
+}
+
+/// What a by-ref argument holds after a call: all of it, and when the callee only wrote some
+/// keys of the argument, what each of those holds.
+pub struct ByrefOutput {
+    pub whole: Taint,
+    pub keys: Option<Vec<(mir_types::Name, Taint)>>,
 }
 
 /// Strip any number of redundant parens (`((expr))` -> `expr`) — a call
@@ -915,6 +933,12 @@ pub fn expr_taint(
                 }
                 if let Some(taint) = filter_call_taint(&lower_name, &fc.args, ctx, db, file) {
                     return taint;
+                }
+                if matches!(lower_name.as_str(), "base64_encode" | "bin2hex")
+                    && crate::taint_guard::positional_arg(&fc.args, 0)
+                        .is_some_and(|arg| is_cryptographic_digest(arg, db, file))
+                {
+                    return Taint::NONE;
                 }
                 if let Some(removed) = sanitized_kinds(&lower_name)
                     .filter(|_| lower_name != "e" || !is_project_function())
@@ -1741,6 +1765,35 @@ fn passes_query_arg_url(
     args.len() == url_index + 1
         && crate::taint_guard::positional_arg(args, url_index)
             .is_some_and(|url| !matches!(url.kind, ExprKind::Bool(false)))
+}
+
+/// A cryptographic hash of any input: its raw bytes can be brute-forced to hold a few chosen
+/// characters, but its whole encoded text can't be steered into a quote, a path or a name.
+fn is_cryptographic_digest(expr: &Expr, db: &dyn crate::db::MirDatabase, file: &str) -> bool {
+    let ExprKind::FunctionCall(fc) = &unwrap_parens(expr).kind else {
+        return false;
+    };
+    let Some(name) = fc.name.kind.function_ref(db, file).and_then(|n| {
+        n.global_name(db, file)
+            .map(crate::util::php_ident_lowercase)
+    }) else {
+        return false;
+    };
+    match name.as_str() {
+        "md5" | "sha1" => true,
+        "hash" | "hash_hmac" => {
+            match crate::taint_guard::positional_arg(&fc.args, 0).map(|a| &a.kind) {
+                Some(ExprKind::String(algo)) => {
+                    let algo = algo.as_str().to_ascii_lowercase();
+                    ["sha", "md5", "ripemd", "whirlpool"]
+                        .iter()
+                        .any(|prefix| algo.starts_with(prefix))
+                }
+                _ => false,
+            }
+        }
+        _ => false,
+    }
 }
 
 /// `… Q . str_replace(Q, R, $name) . Q …` with `Q` a backtick or double quote and `R` ending

@@ -621,7 +621,13 @@ pub(super) fn element_preserving_args<'e>(
         | "prev"
         | "array_shift"
         | "array_pop" => Some(values(1)),
-        "array_merge" => Some(values(args.len())),
+        "array_merge" | "array_replace" => Some(values(args.len())),
+        // A WordPress filter returns the value its callbacks changed.
+        "apply_filters" | "apply_filters_deprecated" => Some(
+            crate::taint_guard::positional_arg(args, 1)
+                .into_iter()
+                .collect(),
+        ),
         _ => None,
     }
 }

@@ -210,6 +210,7 @@ pub fn narrow_from_condition(
         crate::taint::mark_dash_checked(expr, is_true, ctx);
         if db.taint_analysis() {
             crate::taint::clear_falsy_taint(expr, is_true, ctx);
+            crate::taint::note_non_array_param(expr, is_true, ctx);
         }
         crate::taint::mark_dot_segments_checked(expr, is_true, ctx);
     }

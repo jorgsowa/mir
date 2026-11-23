@@ -80,6 +80,9 @@ impl ReturnKeys {
     }
 }
 
+/// What each key a body writes into a by-ref array parameter holds.
+pub type WrittenKeys = Vec<(mir_types::Name, Taint)>;
+
 /// How a function or method moves taint, seen from its call sites.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TaintSummary {
@@ -108,6 +111,9 @@ pub struct TaintSummary {
     pub element_labels: Vec<(usize, usize, mir_types::Name)>,
     /// `(param, taint)`: what a by-ref parameter holds when the body exits.
     pub out_params: Vec<(usize, Taint)>,
+    /// `(param, keys)`: a by-ref array parameter that holds its argument on every exit but for
+    /// the listed keys, with what each holds; `None` once some exit holds anything else.
+    pub out_param_keys: Vec<(usize, Option<WrittenKeys>)>,
     /// Label slots the return value carries only as (part of) the argument
     /// itself; see [`param_parts`].
     pub return_parts: Taint,
@@ -141,6 +147,7 @@ impl TaintSummary {
     /// Record what the by-ref parameters hold at a point where the body exits.
     pub fn record_out_params(&mut self, ctx: &FlowState) {
         for (slot, name) in ctx.byref_out_slots.iter() {
+            self.record_out_param_keys(*slot, name.as_str(), ctx);
             let held = ctx.var_taint(name.as_str());
             if held.is_empty() {
                 continue;
@@ -150,6 +157,52 @@ impl TaintSummary {
                 None => self.out_params.push((*slot, held)),
             }
         }
+    }
+
+    fn record_out_param_keys(&mut self, slot: usize, name: &str, ctx: &FlowState) {
+        let own = Taint::param(slot);
+        let keys = match ctx.key_taints(name) {
+            _ if !ctx.param_parts(name).intersects(own) => None,
+            Some(keys) if keys.rest == own => Some(keys.keys.clone()),
+            Some(_) => None,
+            None => (ctx.var_taint(name) == own).then(Vec::new),
+        };
+        let held = |key: mir_types::Name| ctx.key_taint(name, key);
+        match self.out_param_keys.iter_mut().find(|(p, _)| *p == slot) {
+            None => self.out_param_keys.push((slot, keys)),
+            Some((_, recorded)) => {
+                *recorded = match (recorded.take(), keys) {
+                    (Some(mut old), Some(new)) => {
+                        // A key the other exit leaves alone holds the argument's own element there.
+                        for (key, taint) in &mut old {
+                            *taint |= new
+                                .iter()
+                                .find(|(k, _)| k == key)
+                                .map_or_else(|| held(*key), |(_, t)| *t);
+                        }
+                        for (key, taint) in new {
+                            if !old.iter().any(|(k, _)| *k == key) {
+                                let own_element = ctx
+                                    .element_label_slot(slot, key)
+                                    .map_or(own, |element| Taint::label(element, Taint::ALL));
+                                old.push((key, taint | own_element));
+                            }
+                        }
+                        Some(old)
+                    }
+                    _ => None,
+                };
+            }
+        }
+    }
+
+    /// What by-ref parameter `param` holds on exit under each key it writes, when it otherwise
+    /// still holds its argument.
+    pub fn out_param_keys(&self, param: usize) -> Option<&[(mir_types::Name, Taint)]> {
+        self.out_param_keys
+            .iter()
+            .find(|(p, _)| *p == param)
+            .and_then(|(_, keys)| keys.as_deref())
     }
 
     /// Taint by-ref parameter `param` holds on exit.
@@ -276,6 +329,9 @@ impl TaintSummary {
     pub fn merge(&mut self, mut other: TaintSummary) {
         self.source_if_null.clear();
         self.returns_if_flag.clear();
+        // Placement moves one label per slot, so a slot several keys share falls back to its parameter.
+        self.unshare_element_slots();
+        other.unshare_element_slots();
         // Parameters keep their slots, which line up with a call's arguments;
         // a guard's parameter stays free for its flows to fall back to.
         let mut reserved = [false; MAX_TRACKED_PARAMS];
@@ -366,6 +422,7 @@ impl TaintSummary {
                 None => self.out_params.push((param, taint)),
             }
         }
+        self.out_param_keys.clear();
     }
 
     /// Source taint written to property `key` whatever the arguments.
@@ -474,6 +531,19 @@ impl TaintSummary {
             || self.param_sinks.iter().any(|sink| sink.param == slot)
     }
 
+    fn unshare_element_slots(&mut self) {
+        let shared: Vec<usize> = self
+            .element_labels
+            .iter()
+            .enumerate()
+            .filter(|(i, (slot, ..))| self.element_labels[..*i].iter().any(|(s, ..)| s == slot))
+            .map(|(_, (slot, ..))| *slot)
+            .collect();
+        for slot in shared {
+            self.unguard(slot);
+        }
+    }
+
     /// Let what flows from object guard slot `slot` flow from its parameter
     /// whatever the argument holds.
     fn unguard(&mut self, slot: usize) {
@@ -482,7 +552,9 @@ impl TaintSummary {
         } else if let Some(index) = self.key_labels.iter().position(|(s, _)| *s == slot) {
             self.key_labels.remove(index).1
         } else if let Some(index) = self.element_labels.iter().position(|(s, ..)| *s == slot) {
-            self.element_labels.remove(index).1
+            let param = self.element_labels[index].1;
+            self.element_labels.retain(|(s, ..)| *s != slot);
+            param
         } else {
             return;
         };
@@ -497,6 +569,13 @@ impl TaintSummary {
             .iter_mut()
             .map(|(_, t)| t)
             .chain(self.out_params.iter_mut().map(|(_, t)| t))
+            .chain(
+                self.out_param_keys
+                    .iter_mut()
+                    .filter_map(|(_, keys)| keys.as_mut())
+                    .flatten()
+                    .map(|(_, t)| t),
+            )
         {
             *taint = move_label(*taint);
         }
@@ -550,6 +629,13 @@ impl TaintSummary {
             .iter_mut()
             .map(|(_, t)| t)
             .chain(self.out_params.iter_mut().map(|(_, t)| t))
+            .chain(
+                self.out_param_keys
+                    .iter_mut()
+                    .filter_map(|(_, keys)| keys.as_mut())
+                    .flatten()
+                    .map(|(_, t)| t),
+            )
         {
             *taint = taint.without_label(slot);
         }
@@ -593,8 +679,13 @@ impl TaintSummary {
             object_arg_taint(arg, ctx, db, file)
         } else if self.is_key_label(slot) {
             iteration_key_taint(arg, value_taint(arg, ctx, db, file), ctx, db, file)
-        } else if let Some((_, key)) = self.element_label(slot) {
-            arg_element_taint(arg, key, ctx, db, file)
+        } else if self.element_label(slot).is_some() {
+            self.element_labels
+                .iter()
+                .filter(|(s, ..)| *s == slot)
+                .fold(Taint::NONE, |acc, (_, _, key)| {
+                    acc | arg_element_taint(arg, *key, ctx, db, file)
+                })
         } else {
             value_taint(arg, ctx, db, file)
         }
@@ -647,7 +738,8 @@ impl TaintSummary {
         self.key_label_param(slot).is_some()
     }
 
-    /// The parameter and key whose array element label slot `slot` stands for.
+    /// The parameter and first key whose array element label slot `slot` stands for; slots run
+    /// short, several keys of the parameter can share it.
     fn element_label(&self, slot: usize) -> Option<(usize, mir_types::Name)> {
         self.element_labels
             .iter()
@@ -1078,7 +1170,9 @@ fn arg_element_taint(
                     acc | value_taint(el.value(), ctx, db, file)
                 })
         }
-        ExprKind::Variable(name) if ctx.key_taints(name).is_some() => ctx.key_taint(name, key),
+        ExprKind::Variable(name) if ctx.key_taints(name).is_some() => {
+            param_element_labels(name, key, ctx.key_taint(name, key), ctx)
+        }
         // A parameter passed on whole: its own element under the same key.
         ExprKind::Variable(name) => {
             param_element_labels(name, key, value_taint(arg, ctx, db, file), ctx)

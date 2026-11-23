@@ -1675,11 +1675,6 @@
           ]]]></code>
     </InvalidArgument>
   </file>
-  <file src="core/modules/contextual/src/Plugin/views/field/ContextualLinks.php">
-    <TaintedCallable>
-      <code><![CDATA[$this->getRenderer()->render($element)]]></code>
-    </TaintedCallable>
-  </file>
   <file src="core/modules/datetime/src/DateTimeComputed.php">
     <InvalidPropertyAssignment>
       <code><![CDATA[$this->date = $date]]></code>
@@ -4280,10 +4275,6 @@
       <code><![CDATA[return $this->baseEntityType;]]></code>
       <code><![CDATA[return $this->query;]]></code>
     </NullableReturnStatement>
-    <TaintedInclude>
-      <code><![CDATA[$this->routeProvider->getRouteByName($display_handler->getRouteName())]]></code>
-      <code><![CDATA[$this->routeProvider->getRouteByName($url->getRouteName())]]></code>
-    </TaintedInclude>
     <TaintedUnserialize>
       <code><![CDATA[$this->routeProvider->getRouteByName($display_handler->getRouteName())]]></code>
       <code><![CDATA[$this->routeProvider->getRouteByName($url->getRouteName())]]></code>

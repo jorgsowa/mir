@@ -239,6 +239,63 @@ fn array_literal_key_taints(
     Some(keys)
 }
 
+/// Per-key taint of `array_merge()` or `array_replace()` of arrays with literal string keys or
+/// none tracked: each key may come from any argument. `None` for an integer key, which
+/// `array_merge()` renumbers.
+fn merged_key_taints(
+    fc: &php_ast::owned::FunctionCallExpr,
+    ctx: &FlowState,
+    db: &dyn MirDatabase,
+    file: &str,
+) -> Option<crate::flow_state::KeyTaint> {
+    use crate::ast_ext::{ArgExt as _, FunctionRefExt as _};
+    let function = fc.name.kind.function_ref(db, file)?;
+    let name = function.global_name(db, file)?;
+    if !name.eq_ignore_ascii_case("array_merge") && !name.eq_ignore_ascii_case("array_replace") {
+        return None;
+    }
+    if fc.args.iter().any(|a| a.unpack() || a.name.is_some()) {
+        return None;
+    }
+    let tracked: Vec<(&Expr, Option<crate::flow_state::KeyTaint>)> = fc
+        .args
+        .iter()
+        .filter_map(|a| a.value())
+        .map(|value| {
+            let keys = match &value.kind {
+                ExprKind::Array(elements) => array_literal_key_taints(elements, ctx, db, file),
+                ExprKind::Variable(source) => ctx.key_taints(source).cloned(),
+                _ => None,
+            };
+            (value, keys)
+        })
+        .collect();
+    let keys: Vec<mir_types::Name> = tracked
+        .iter()
+        .filter_map(|(_, keys)| keys.as_ref())
+        .flat_map(|keys| keys.keys.iter().map(|(k, _)| *k))
+        .collect();
+    if keys.is_empty() || keys.iter().any(|k| k.as_str().parse::<i64>().is_ok()) {
+        return None;
+    }
+    let mut merged = crate::flow_state::KeyTaint::default();
+    for (value, keys) in &tracked {
+        let whole = || crate::taint::value_taint(value, ctx, db, file);
+        merged.rest |= keys.as_ref().map_or_else(whole, |k| k.rest);
+    }
+    for key in keys {
+        let taint = tracked.iter().fold(Taint::NONE, |acc, (value, keys)| {
+            acc | match (&value.kind, keys) {
+                (ExprKind::Variable(source), _) => ctx.key_taint(source, key),
+                (_, Some(keys)) => keys.get(key),
+                _ => crate::taint::value_taint(value, ctx, db, file),
+            }
+        });
+        merged.set(key, taint);
+    }
+    Some(merged)
+}
+
 /// Apply a compound-assignment's taint outcome to its target — shared by
 /// the arithmetic (`+=` family) and `??=` arms, both of which need the same
 /// four-way target-shape taint set/clear that `.=`'s own arm already
@@ -480,7 +537,8 @@ impl<'a> ExpressionAnalyzer<'a> {
         let rhs_plain = !a.by_ref
             && !rhs_taint.concrete().is_empty()
             && !crate::taint::value_may_hold_object(&a.value, ctx, self.db, &self.file);
-        let rhs_parts = if a.by_ref {
+        // A reference to a plain variable holds that variable's own value.
+        let rhs_parts = if a.by_ref && !matches!(a.value.kind, ExprKind::Variable(_)) {
             Taint::NONE
         } else {
             crate::taint::param_parts(&a.value, ctx, self.db, &self.file)
@@ -669,6 +727,9 @@ impl<'a> ExpressionAnalyzer<'a> {
                                 array_literal_key_taints(elements, ctx, self.db, &self.file)
                             }
                             ExprKind::Variable(source) => ctx.key_taints(source).cloned(),
+                            ExprKind::FunctionCall(fc) => {
+                                merged_key_taints(fc, ctx, self.db, &self.file)
+                            }
                             ExprKind::MethodCall(mc) => crate::taint::laravel_validation_rules(
                                 &mc.object, &mc.method, &mc.args, ctx, self.db, &self.file,
                             )

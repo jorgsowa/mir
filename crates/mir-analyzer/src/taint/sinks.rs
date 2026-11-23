@@ -1517,6 +1517,38 @@ pub fn clear_falsy_taint(cond: &Expr, holds: bool, ctx: &mut FlowState) {
     }
 }
 
+/// Record a parameter still holding its argument that `is_array($param)` evaluating to `holds`,
+/// or a scalar or object check, proves isn't an array.
+pub fn note_non_array_param(cond: &Expr, holds: bool, ctx: &mut FlowState) {
+    if !ctx.summarizing_taint {
+        return;
+    }
+    let ExprKind::FunctionCall(fc) = &unwrap_parens(cond).kind else {
+        return;
+    };
+    let Some(name) = fc.name.kind.name_bare() else {
+        return;
+    };
+    let proves = match crate::util::php_ident_lowercase(name).as_str() {
+        "is_array" | "is_iterable" | "is_countable" => !holds,
+        "is_object" | "is_string" | "is_int" | "is_integer" | "is_long" | "is_float"
+        | "is_double" | "is_bool" | "is_numeric" | "is_scalar" | "is_null" | "is_resource" => holds,
+        _ => false,
+    };
+    let Some(ExprKind::Variable(var)) =
+        crate::taint_guard::positional_arg(&fc.args, 0).map(|a| &unwrap_parens(a).kind)
+    else {
+        return;
+    };
+    if !proves || fc.args.len() != 1 || ctx.written_after_declaration(var) {
+        return;
+    }
+    let var = var.trim_start_matches('$');
+    if let Some(slot) = ctx.param_slots.iter().position(|p| p.as_str() == var) {
+        ctx.non_array_params |= 1 << slot;
+    }
+}
+
 /// Record that a variable can't start with `-` where `cond` evaluating to `holds` proves it:
 /// `!str_starts_with($x, '-')`, `$x[0] !== '-'`, `str_starts_with($x, 'https://')`.
 pub fn mark_dash_checked(cond: &Expr, holds: bool, ctx: &mut FlowState) {

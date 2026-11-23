@@ -482,6 +482,8 @@ pub struct FlowState {
     pub byref_out_slots: Arc<[(usize, Name)]>,
     /// The parameters whose labels the summary tracks, in slot order.
     pub param_slots: Arc<[Name]>,
+    /// Bit per parameter slot whose argument this path proved isn't an array.
+    pub non_array_params: u16,
 
     /// Label slots each variable carries as (part of) that argument's own
     /// value rather than something computed from it; see `taint::param_parts`.
@@ -989,6 +991,7 @@ impl FlowState {
             cors_reflection: None,
             byref_out_slots: Arc::default(),
             param_slots: Arc::default(),
+            non_array_params: 0,
             param_parts: Arc::default(),
             plain_vars: Arc::default(),
             value_origins: Arc::default(),
@@ -1901,10 +1904,11 @@ impl FlowState {
         {
             return Some(*slot);
         }
-        if slots.free.is_empty() {
-            return None;
-        }
-        let slot = slots.free.remove(0);
+        // Out of slots, the key shares one with another key of the parameter: still apart from the rest.
+        let slot = match slots.free.is_empty() {
+            false => slots.free.remove(0),
+            true => slots.elements.iter().rev().find(|(p, ..)| *p == param)?.2,
+        };
         slots.elements.push((param, key, slot));
         Some(slot)
     }
@@ -1934,6 +1938,22 @@ impl FlowState {
     }
 
     /// Label slots the variable carries as (part of) an argument itself.
+    /// Label slots of the parameters whose arguments this path proved aren't arrays.
+    pub fn non_array_param_slots(&self) -> Taint {
+        let mut slots = Taint::NONE;
+        for (slot, name) in self.param_slots.iter().enumerate() {
+            let ty = self.get_var(name.as_str());
+            let typed_non_array = !ty.types.is_empty()
+                && !ty.is_mixed()
+                && !ty.types.iter().any(|a| a.is_array())
+                && !self.written_after_declaration(name.as_str());
+            if self.non_array_params & (1 << slot) != 0 || typed_non_array {
+                slots |= Taint::param(slot);
+            }
+        }
+        slots
+    }
+
     pub fn param_parts(&self, name: &str) -> Taint {
         self.param_parts
             .get(&Name::from(name.trim_start_matches('$')))
@@ -2151,6 +2171,11 @@ impl FlowState {
         if !self.tainted_keys.contains_key(&sym) && whole.is_empty() && taint.is_empty() {
             return;
         }
+        let held = if replace {
+            Taint::NONE
+        } else {
+            self.key_taint(name, key)
+        };
         let keys = Arc::make_mut(&mut self.tainted_keys)
             .entry(sym)
             .or_insert_with(|| KeyTaint {
@@ -2158,11 +2183,7 @@ impl FlowState {
                 keys: Vec::new(),
             });
         let added = taint;
-        let taint = if replace {
-            taint
-        } else {
-            keys.get(key) | taint
-        };
+        let taint = if replace { taint } else { held | taint };
         keys.set(key, taint);
         let whole = keys.whole();
         set_taint(&mut self.tainted_vars, sym, whole);
@@ -2250,12 +2271,13 @@ impl FlowState {
         self.taint_key_names(to, taint);
     }
 
-    /// Taint of `$name[key]`.
+    /// Taint of `$name[key]`; a parameter's own label stands for its element under `key`.
     pub fn key_taint(&self, name: &str, key: Name) -> Taint {
-        match self.key_taints(name) {
+        let taint = match self.key_taints(name) {
             Some(keys) => keys.get(key),
             None => self.var_taint(name),
-        }
+        };
+        crate::taint::param_element_labels(name, key, taint, self)
     }
 
     pub(crate) fn apply_taint_guard(
@@ -3300,6 +3322,7 @@ impl FlowState {
         result.this_escaped_to_call = this_escaped;
         result.has_dynamic_tainted_var_def = dynamic_tainted_var_def;
         result.non_html_response = if_ctx.non_html_response && else_ctx.non_html_response;
+        result.non_array_params = if_ctx.non_array_params & else_ctx.non_array_params;
         result.redirect_pending = if_ctx.redirect_pending.or(else_ctx.redirect_pending);
         result.redirect_fallthrough = if_ctx
             .redirect_fallthrough
@@ -3592,10 +3615,13 @@ fn merge_param_parts(a: &FlowState, b: &FlowState) -> Arc<FxHashMap<Name, Taint>
     if a.param_parts.is_empty() && b.param_parts.is_empty() {
         return a.param_parts.clone();
     }
+    // An element of an argument that isn't an array stands for all of it, so on a path that
+    // proved the argument isn't one, what the branch computed from it doesn't cost precision.
     let computed = |ctx: &FlowState, name: &Name| {
         ctx.var_taint(name.as_str())
             .label_slots()
             .difference(ctx.param_parts(name.as_str()))
+            .difference(ctx.non_array_param_slots())
     };
     let mut merged = FxHashMap::default();
     for (name, parts) in a.param_parts.iter().chain(b.param_parts.iter()) {
@@ -3625,9 +3651,26 @@ fn merge_key_taints(a: &FlowState, b: &FlowState) -> Arc<FxHashMap<Name, KeyTain
                 keys: Vec::new(),
             }),
             None if !ctx.tainted_vars.contains_key(name) => Some(KeyTaint::default()),
-            None => None,
+            // Untracked keys each hold the whole value.
+            None => Some(KeyTaint {
+                rest: ctx.var_taint(name.as_str()),
+                keys: Vec::new(),
+            }),
         };
-        if let (Some(left), Some(right)) = (side(a), side(b)) {
+        if let (Some(mut left), Some(mut right)) = (side(a), side(b)) {
+            // A key one side lacks holds that side's own element there, not its whole parameter.
+            let fill = |keys: &mut KeyTaint, ctx: &FlowState, other: &[(Name, Taint)]| {
+                for (key, _) in other {
+                    if !keys.keys.iter().any(|(k, _)| k == key) {
+                        let held =
+                            crate::taint::param_element_labels(name.as_str(), *key, keys.rest, ctx);
+                        keys.keys.push((*key, held));
+                    }
+                }
+            };
+            let (left_keys, right_keys) = (left.keys.clone(), right.keys.clone());
+            fill(&mut left, a, &right_keys);
+            fill(&mut right, b, &left_keys);
             merged.insert(*name, left.union(&right));
         }
     }
@@ -3731,6 +3774,7 @@ impl FlowState {
             summarizing_taint,
             byref_out_slots,
             param_slots,
+            non_array_params,
             tainted_static_props,
             param_names,
             byref_param_names,
