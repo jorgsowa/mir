@@ -15,7 +15,15 @@ pub fn iteration_key_taint(
 ) -> Taint {
     let tracked_variable =
         matches!(&unwrap_parens(expr).kind, ExprKind::Variable(var) if ctx.has_exact_keys(var));
-    if whole.is_empty() && !tracked_variable {
+    let call = matches!(
+        &unwrap_parens(expr).kind,
+        ExprKind::FunctionCall(_)
+            | ExprKind::MethodCall(_)
+            | ExprKind::NullsafeMethodCall(_)
+            | ExprKind::StaticMethodCall(_)
+    );
+    // A call's values can be clean while the keys it returns aren't.
+    if whole.is_empty() && !tracked_variable && !call {
         return key_names_taint(expr, ctx);
     }
     exact_key_names(expr, ctx, db, file).unwrap_or_else(|| whole | key_names_taint(expr, ctx))
@@ -54,6 +62,16 @@ pub fn exact_key_names(
         ExprKind::MethodCall(_)
         | ExprKind::NullsafeMethodCall(_)
         | ExprKind::StaticMethodCall(_) => call_keys_taint(expr, false, ctx, db, file),
+        ExprKind::Ternary(t) => {
+            let then_expr = t.then_expr.as_ref().unwrap_or(&t.condition);
+            Some(
+                exact_key_names(then_expr, ctx, db, file)?
+                    | exact_key_names(&t.else_expr, ctx, db, file)?,
+            )
+        }
+        ExprKind::Bool(_) | ExprKind::Null | ExprKind::Int(_) | ExprKind::Float(_) => {
+            Some(Taint::NONE)
+        }
         _ => None,
     }
 }
@@ -160,13 +178,11 @@ fn call_keys_taint(
                     && f.taint.is_none()
                     && CalleeBody::of(f.location.as_ref(), file) == CalleeBody::Summarized
             })?;
-            if expr_taint(call, ctx, db, file).is_empty() {
-                return Some(Taint::NONE);
-            }
-            summary_keys(
-                crate::db::function_taint_summary(db, file, func.fqn.as_ref())?,
-                elements,
-            )
+            let summary = crate::db::function_taint_summary(db, file, func.fqn.as_ref())?;
+            let keys = summary_keys(&summary, elements)?;
+            Some(resolve_labels(keys, |slot| {
+                summary.slot_taint(slot, None, &func.params, &fc.args, ctx, db, file)
+            }))
         }
         ExprKind::MethodCall(mc) | ExprKind::NullsafeMethodCall(mc) => {
             let ExprKind::Identifier(method_name) = &mc.method.kind else {
@@ -190,7 +206,6 @@ fn call_keys_taint(
                     &method_lower,
                     &mc.args,
                     Some(&mc.object),
-                    false,
                     elements,
                     ctx,
                     db,
@@ -223,7 +238,6 @@ fn call_keys_taint(
                 &crate::util::php_ident_lowercase(method_name.as_ref()),
                 &smc.args,
                 this_receiver.as_ref(),
-                false,
                 elements,
                 ctx,
                 db,
@@ -234,7 +248,7 @@ fn call_keys_taint(
     }
 }
 
-fn summary_keys(summary: TaintSummary, elements: bool) -> Option<Taint> {
+fn summary_keys(summary: &TaintSummary, elements: bool) -> Option<Taint> {
     let keys = if elements {
         summary.return_element_keys
     } else {
@@ -253,7 +267,6 @@ fn method_keys(
     method_lower: &str,
     args: &[php_ast::owned::Arg],
     receiver: Option<&Expr>,
-    dispatched: bool,
     elements: bool,
     ctx: &FlowState,
     db: &dyn crate::db::MirDatabase,
@@ -270,33 +283,10 @@ fn method_keys(
             .iter()
             .try_fold(Taint::NONE, |acc, implementor| {
                 let here = crate::db::Fqcn::from_str(db, implementor.as_str());
-                let keys = method_keys(
-                    here,
-                    method_lower,
-                    args,
-                    receiver,
-                    true,
-                    elements,
-                    ctx,
-                    db,
-                    file,
-                )?;
+                let keys =
+                    method_keys(here, method_lower, args, receiver, elements, ctx, db, file)?;
                 Some(acc | keys)
             });
-    }
-    let whole = method_call_taint(
-        class,
-        method_lower,
-        args,
-        receiver,
-        dispatched,
-        ctx,
-        db,
-        file,
-    )
-    .unwrap_or_default();
-    if whole.is_empty() {
-        return Some(Taint::NONE);
     }
     let summarized = CalleeBody::of(m.location.as_ref(), file) == CalleeBody::Summarized
         && !m.is_abstract
@@ -304,10 +294,11 @@ fn method_keys(
     if !summarized {
         return None;
     }
-    summary_keys(
-        crate::db::method_taint_summary(db, file, owner.as_ref(), method_lower)?,
-        elements,
-    )
+    let summary = crate::db::method_taint_summary(db, file, owner.as_ref(), method_lower)?;
+    let keys = summary_keys(&summary, elements)?;
+    Some(resolve_labels(keys, |slot| {
+        summary.slot_taint(slot, receiver, &m.params, args, ctx, db, file)
+    }))
 }
 
 /// Per-key taint of `compact('a', 'b')`: each named variable under its own name, nothing else.

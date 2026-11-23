@@ -57,7 +57,7 @@ pub enum ReturnKeys {
     /// No `return` of a value seen.
     #[default]
     Unseen,
-    /// The key names carry exactly this taint, from real sources only.
+    /// The key names carry exactly this taint; its labels stand for the call's arguments.
     Exact(Taint),
     /// The key names may carry anything the returned value does.
     Unknown,
@@ -66,8 +66,15 @@ pub enum ReturnKeys {
 impl ReturnKeys {
     fn of(keys: Option<Taint>) -> ReturnKeys {
         match keys {
-            Some(taint) if taint.labels().is_empty() => ReturnKeys::Exact(taint),
-            _ => ReturnKeys::Unknown,
+            Some(taint) => ReturnKeys::Exact(taint),
+            None => ReturnKeys::Unknown,
+        }
+    }
+
+    fn map(self, f: impl Fn(Taint) -> Taint) -> ReturnKeys {
+        match self {
+            ReturnKeys::Exact(taint) => ReturnKeys::Exact(f(taint)),
+            other => other,
         }
     }
 
@@ -561,6 +568,8 @@ impl TaintSummary {
         let move_label =
             |taint: Taint| taint.without_label(slot) | Taint::label(param, taint.param_kinds(slot));
         self.returns = move_label(self.returns);
+        self.return_keys = self.return_keys.map(move_label);
+        self.return_element_keys = self.return_element_keys.map(move_label);
         for (_, _, taint) in &mut self.returns_if_flag {
             *taint = move_label(*taint);
         }
@@ -620,6 +629,8 @@ impl TaintSummary {
     /// Forget what flows from label slot `slot`.
     fn drop_label(&mut self, slot: usize) {
         self.returns = self.returns.without_label(slot);
+        self.return_keys = self.return_keys.map(|t| t.without_label(slot));
+        self.return_element_keys = self.return_element_keys.map(|t| t.without_label(slot));
         for (_, _, taint) in &mut self.returns_if_flag {
             *taint = taint.without_label(slot);
         }
@@ -1027,8 +1038,18 @@ pub fn seed_prop_labels(
     }
     let mut props = std::mem::take(&mut reads.props);
     // Parameters the body proves objects keep their guard slots ahead of properties.
+    // Array parameters keep a few slots for the key and element labels claimed as the body runs.
+    let array_params = params
+        .iter()
+        .filter(|p| {
+            p.ty.as_deref()
+                .is_some_and(|ty| ty.types.iter().any(|a| a.is_array()))
+        })
+        .count()
+        .min(4);
     let limit = (MAX_TRACKED_PARAMS - param_count)
-        .saturating_sub(tested_param_count(params, body, ctx, db, file));
+        .saturating_sub(tested_param_count(params, body, ctx, db, file))
+        .saturating_sub(array_params);
     for (receiver, method) in &reads.calls {
         if props.len() >= limit {
             break;

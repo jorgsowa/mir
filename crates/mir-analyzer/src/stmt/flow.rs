@@ -354,11 +354,11 @@ impl<'a> StatementsAnalyzer<'a> {
                         .record_return_if_flag(returned, parts, param, value),
                     (None, None) => self.taint_summary.record_return(returned, parts),
                 }
+                // Key names known only in part may still carry anything the value does.
                 let keys =
                     crate::taint::exact_key_names(expr, ctx, self.db, &self.file).or_else(|| {
-                        (returned | crate::taint::key_names_taint(expr, ctx))
-                            .is_empty()
-                            .then_some(crate::taint::Taint::NONE)
+                        let names = crate::taint::key_names_taint(expr, ctx);
+                        (returned.is_empty() || !names.is_empty()).then_some(returned | names)
                     });
                 self.taint_summary.record_return_keys(keys);
                 self.taint_summary.record_return_element_keys(

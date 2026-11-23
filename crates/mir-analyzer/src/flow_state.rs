@@ -3598,7 +3598,7 @@ impl KeyTaint {
         self.keys.iter().fold(self.rest, |acc, (_, t)| acc | *t)
     }
 
-    fn union(&self, other: &KeyTaint) -> KeyTaint {
+    pub fn union(&self, other: &KeyTaint) -> KeyTaint {
         let mut merged = KeyTaint {
             rest: self.rest | other.rest,
             keys: Vec::new(),

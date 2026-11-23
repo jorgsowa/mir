@@ -253,6 +253,48 @@ fn array_literal_key_taints(
     Some(keys)
 }
 
+/// Per-key taint of the array an assignment stores, when its values are known apart from its keys.
+/// With `exact_keys`, the key names are tracked apart, so computed keys may stay out of the values.
+fn assigned_key_taints(
+    value: &Expr,
+    exact_keys: bool,
+    ctx: &FlowState,
+    db: &dyn MirDatabase,
+    file: &str,
+) -> Option<crate::flow_state::KeyTaint> {
+    match &value.kind {
+        ExprKind::Parenthesized(inner) => assigned_key_taints(inner, exact_keys, ctx, db, file),
+        ExprKind::Array(elements) => array_literal_key_taints(elements, exact_keys, ctx, db, file),
+        ExprKind::Variable(source) => ctx.key_taints(source).cloned(),
+        ExprKind::FunctionCall(fc) => merged_key_taints(fc, ctx, db, file)
+            .or_else(|| crate::taint::compact_key_taints(fc, ctx, db, file))
+            .or_else(|| {
+                exact_keys
+                    .then(|| crate::taint::keyed_builtin_value_taints(fc, ctx, db, file))
+                    .flatten()
+            }),
+        ExprKind::MethodCall(mc) => {
+            crate::taint::laravel_validation_rules(&mc.object, &mc.method, &mc.args, ctx, db, file)
+                .map(crate::taint::validated_key_taints)
+        }
+        // `$ids ? array_flip($ids) : false`: what either branch stores.
+        ExprKind::Ternary(t) if exact_keys => {
+            let then_keys = match &t.then_expr {
+                Some(then_expr) => assigned_key_taints(then_expr, true, ctx, db, file)?,
+                None => assigned_key_taints(&t.condition, true, ctx, db, file)?,
+            };
+            let else_keys = assigned_key_taints(&t.else_expr, true, ctx, db, file)?;
+            Some(then_keys.union(&else_keys))
+        }
+        ExprKind::Bool(_) | ExprKind::Null | ExprKind::Int(_) | ExprKind::Float(_)
+            if exact_keys =>
+        {
+            Some(crate::flow_state::KeyTaint::default())
+        }
+        _ => None,
+    }
+}
+
 /// Per-key taint of `array_merge()` or `array_replace()` of arrays with literal string keys or
 /// none tracked: each key may come from any argument. `None` for an integer key, which
 /// `array_merge()` renumbers.
@@ -738,35 +780,13 @@ impl<'a> ExpressionAnalyzer<'a> {
                         } else {
                             crate::taint::exact_key_names(&a.value, ctx, self.db, &self.file)
                         };
-                        let keys = match &a.value.kind {
-                            ExprKind::Array(elements) if exact_keys.is_some() => {
-                                array_literal_key_taints(elements, true, ctx, self.db, &self.file)
-                            }
-                            ExprKind::Array(elements) => {
-                                array_literal_key_taints(elements, false, ctx, self.db, &self.file)
-                            }
-                            ExprKind::Variable(source) => ctx.key_taints(source).cloned(),
-                            ExprKind::FunctionCall(fc) => {
-                                merged_key_taints(fc, ctx, self.db, &self.file)
-                                    .or_else(|| {
-                                        crate::taint::compact_key_taints(
-                                            fc, ctx, self.db, &self.file,
-                                        )
-                                    })
-                                    .or_else(|| {
-                                        exact_keys.and_then(|_| {
-                                            crate::taint::keyed_builtin_value_taints(
-                                                fc, ctx, self.db, &self.file,
-                                            )
-                                        })
-                                    })
-                            }
-                            ExprKind::MethodCall(mc) => crate::taint::laravel_validation_rules(
-                                &mc.object, &mc.method, &mc.args, ctx, self.db, &self.file,
-                            )
-                            .map(crate::taint::validated_key_taints),
-                            _ => None,
-                        };
+                        let keys = assigned_key_taints(
+                            &a.value,
+                            exact_keys.is_some(),
+                            ctx,
+                            self.db,
+                            &self.file,
+                        );
                         match keys {
                             Some(keys) if !a.by_ref => ctx.set_key_taints(name.as_ref(), keys),
                             _ => ctx.set_var_taint(name.as_ref(), rhs_taint),
