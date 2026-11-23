@@ -480,6 +480,8 @@ pub struct FlowState {
 
     /// `(slot, name)` of each by-ref parameter whose exit taint the summary records.
     pub byref_out_slots: Arc<[(usize, Name)]>,
+    /// The parameters whose labels the summary tracks, in slot order.
+    pub param_slots: Arc<[Name]>,
 
     /// Label slots each variable carries as (part of) that argument's own
     /// value rather than something computed from it; see `taint::param_parts`.
@@ -986,6 +988,7 @@ impl FlowState {
             cors_credentials: false,
             cors_reflection: None,
             byref_out_slots: Arc::default(),
+            param_slots: Arc::default(),
             param_parts: Arc::default(),
             plain_vars: Arc::default(),
             value_origins: Arc::default(),
@@ -3727,6 +3730,7 @@ impl FlowState {
             closures,
             summarizing_taint,
             byref_out_slots,
+            param_slots,
             tainted_static_props,
             param_names,
             byref_param_names,

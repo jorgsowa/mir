@@ -777,6 +777,7 @@ impl<'a> ExpressionAnalyzer<'a> {
         closure_ctx.summarizing_taint = ctx.summarizing_taint;
         crate::taint::label_params(&mut closure_ctx, params.iter().map(|p| p.name.as_ref()));
         closure_ctx.byref_out_slots = crate::taint::byref_out_slots(&params);
+        closure_ctx.param_slots = std::sync::Arc::default();
         sa.analyze_stmts(&c.body.stmts, &mut closure_ctx);
         ctx.record_closure(
             expr_span.start,

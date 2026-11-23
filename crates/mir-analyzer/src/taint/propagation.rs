@@ -253,6 +253,11 @@ pub(super) fn user_call_taint(
             let ruled_out = s.sources_ruled_out(|param| {
                 let bound = param_arg_exprs(params, args, param);
                 !spread && !bound.is_empty() && bound.iter().all(|e| arg_is_non_null(e, ctx))
+            }) | s.flags_ruled_out(|param| {
+                if spread {
+                    return None;
+                }
+                arg_flag(params, args, param, ctx)
             });
             resolve_labels(s.returns.difference(ruled_out), |slot| {
                 s.slot_taint(slot, receiver, params, args, ctx, db, file)
@@ -276,6 +281,38 @@ pub(super) fn user_call_taint(
         taint = args_taint(args, ctx, db, file);
     }
     taint.without(escaped).restore(unescaped)
+}
+
+/// The bool a call passes for parameter `param`, its default when the call leaves it out.
+fn arg_flag(
+    params: &[mir_codebase::DeclaredParam],
+    args: &[php_ast::owned::Arg],
+    param: usize,
+    ctx: &FlowState,
+) -> Option<bool> {
+    let bound = param_arg_exprs(params, args, param);
+    match bound.as_slice() {
+        [] => match params.get(param)?.default_text.as_deref()? {
+            d if d.eq_ignore_ascii_case("true") => Some(true),
+            d if d.eq_ignore_ascii_case("false") => Some(false),
+            _ => None,
+        },
+        [arg] => match &unwrap_parens(arg).kind {
+            ExprKind::Bool(value) => Some(*value),
+            ExprKind::Variable(name) => known_bool(&ctx.get_var(name)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The one bool a type can be.
+pub(crate) fn known_bool(ty: &mir_types::Type) -> Option<bool> {
+    match ty.types.as_slice() {
+        [mir_types::Atomic::TTrue] => Some(true),
+        [mir_types::Atomic::TFalse] => Some(false),
+        _ => None,
+    }
 }
 
 /// Taint by-ref parameter `param` holds when a user callee returns, whether it wrote source data
@@ -763,6 +800,12 @@ pub fn expr_taint(
                     expr_taint(e, ctx, db, file)
                 }
             };
+            if let Some((prefix, name)) = concat
+                .then(|| quoted_identifier(op, ctx, db, file))
+                .flatten()
+            {
+                return operand(prefix) | operand(&op.right) | operand(name).without(Taint::SQL);
+            }
             let taint = operand(&op.left) | operand(&op.right);
             if concat && starts_with_fixed_url_origin(&op.left, ctx, db, file) {
                 taint.without(Taint::SSRF | Taint::FILE)
@@ -1698,6 +1741,120 @@ fn passes_query_arg_url(
     args.len() == url_index + 1
         && crate::taint_guard::positional_arg(args, url_index)
             .is_some_and(|url| !matches!(url.kind, ExprKind::Bool(false)))
+}
+
+/// `… Q . str_replace(Q, R, $name) . Q …` with `Q` a backtick or double quote and `R` ending
+/// in it: every quote in the name is escaped, so it can't close the quoted SQL identifier.
+/// Returns the operands before the name and the escaping call.
+fn quoted_identifier<'e>(
+    op: &'e php_ast::owned::BinaryExpr,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Option<(&'e Expr, &'e Expr)> {
+    let ExprKind::Binary(inner) = &unwrap_parens(&op.left).kind else {
+        return None;
+    };
+    let call = unwrap_parens(&inner.right);
+    let ExprKind::FunctionCall(fc) = &call.kind else {
+        return None;
+    };
+    if inner.op != php_ast::ast::BinaryOp::Concat || fc.args.len() != 3 {
+        return None;
+    }
+    let is_str_replace = fc.name.kind.function_ref(db, file).is_some_and(|name| {
+        name.global_name(db, file)
+            .is_some_and(|n| n.eq_ignore_ascii_case("str_replace"))
+    });
+    let quote = identifier_quote(concat_edge(&inner.left, false), ctx, QuoteAt::End)?;
+    let search = crate::taint_guard::positional_arg(&fc.args, 0)?;
+    let replace = unwrap_parens(crate::taint_guard::positional_arg(&fc.args, 1)?);
+    let escapes_quote = match (&quote, &replace.kind) {
+        (Quote::Char(q), ExprKind::String(r)) => r.as_str().len() > 1 && r.as_str().ends_with(*q),
+        (_, ExprKind::Binary(r)) => {
+            r.op == php_ast::ast::BinaryOp::Concat
+                && quote.is_whole(&r.right, ctx)
+                && is_literal_string(&r.left, ctx)
+        }
+        _ => false,
+    };
+    let closes = identifier_quote(concat_edge(&op.right, true), ctx, QuoteAt::Start)
+        .is_some_and(|closing| closing == quote);
+    (is_str_replace && quote.is_whole(search, ctx) && escapes_quote && closes)
+        .then_some((&inner.left, call))
+}
+
+/// The first (`leftmost`) or last operand of a chain of concatenations.
+fn concat_edge(expr: &Expr, leftmost: bool) -> &Expr {
+    match &unwrap_parens(expr).kind {
+        ExprKind::Binary(b) if b.op == php_ast::ast::BinaryOp::Concat => {
+            concat_edge(if leftmost { &b.left } else { &b.right }, leftmost)
+        }
+        _ => unwrap_parens(expr),
+    }
+}
+
+#[derive(PartialEq)]
+enum Quote<'e> {
+    Char(char),
+    Variable(&'e str),
+}
+
+enum QuoteAt {
+    Start,
+    End,
+}
+
+impl Quote<'_> {
+    /// `expr` is this quote and nothing else.
+    fn is_whole(&self, expr: &Expr, ctx: &FlowState) -> bool {
+        match (self, &unwrap_parens(expr).kind) {
+            (Quote::Char(q), ExprKind::String(s)) => s.as_str().chars().eq([*q]),
+            (Quote::Variable(v), ExprKind::Variable(name)) => {
+                *v == &**name && identifier_quote(expr, ctx, QuoteAt::End).is_some()
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The backtick or double quote a literal starts or ends with, or a variable that can only hold one.
+fn identifier_quote<'e>(expr: &'e Expr, ctx: &FlowState, at: QuoteAt) -> Option<Quote<'e>> {
+    let is_quote = |c: char| c == '`' || c == '"';
+    match &unwrap_parens(expr).kind {
+        ExprKind::String(s) => {
+            let c = match at {
+                QuoteAt::Start => s.as_str().chars().next(),
+                QuoteAt::End => s.as_str().chars().next_back(),
+            }?;
+            is_quote(c).then_some(Quote::Char(c))
+        }
+        ExprKind::Variable(name) => {
+            let ty = ctx.get_var(name);
+            (!ty.types.is_empty()
+                && ty.types.iter().all(|a| {
+                    matches!(a, mir_types::Atomic::TLiteralString(s)
+                        if s.chars().eq(['`']) || s.chars().eq(['"']))
+                }))
+            .then_some(Quote::Variable(name))
+        }
+        _ => None,
+    }
+}
+
+fn is_literal_string(expr: &Expr, ctx: &FlowState) -> bool {
+    match &unwrap_parens(expr).kind {
+        ExprKind::String(_) => true,
+        ExprKind::Variable(name) => {
+            let ty = ctx.get_var(name);
+            !ty.types.is_empty()
+                && ty
+                    .types
+                    .iter()
+                    .all(|a| matches!(a, mir_types::Atomic::TLiteralString(_)))
+        }
+        _ => false,
+    }
 }
 
 #[cfg(test)]

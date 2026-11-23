@@ -342,11 +342,17 @@ impl<'a> StatementsAnalyzer<'a> {
                     self.taint_summary.record_source_via(&trail);
                 }
                 let parts = crate::taint::param_parts(expr, ctx, self.db, &self.file);
-                match crate::taint::source_if_param_null(expr, ctx, self.db, &self.file) {
-                    Some((param, if_null)) => self
+                match (
+                    crate::taint::source_if_param_null(expr, ctx, self.db, &self.file),
+                    crate::taint::flag_on_path(ctx),
+                ) {
+                    (Some((param, if_null)), _) => self
                         .taint_summary
                         .record_return_if_null(returned, parts, param, if_null),
-                    None => self.taint_summary.record_return(returned, parts),
+                    (None, Some((param, value))) => self
+                        .taint_summary
+                        .record_return_if_flag(returned, parts, param, value),
+                    (None, None) => self.taint_summary.record_return(returned, parts),
                 }
                 let keys =
                     crate::taint::exact_key_names(expr, ctx, self.db, &self.file).or_else(|| {

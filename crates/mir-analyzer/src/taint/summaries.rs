@@ -117,6 +117,10 @@ pub struct TaintSummary {
     pub source_if_null: Vec<(usize, Taint)>,
     /// Source taint some `return` carries whatever the arguments, while the body is analyzed.
     pub(super) returned_source: Taint,
+    /// `(param, value, labels)`: label taint returned only when that parameter's argument is that bool.
+    pub returns_if_flag: Vec<(usize, bool, Taint)>,
+    /// Label taint some `return` carries whatever the flags, while the body is analyzed.
+    pub(super) returned_unflagged: Taint,
     /// Taint of the values a generator body yields; a generator's result stands for them.
     pub(super) yields: Taint,
     /// Key names of the values a generator body yields.
@@ -159,6 +163,7 @@ impl TaintSummary {
     /// Record a `return` of a value with `taint`, `parts` of whose label slots
     /// are (part of) an argument itself.
     pub fn record_return(&mut self, taint: Taint, parts: Taint) {
+        self.returned_unflagged |= taint.difference(taint.concrete());
         self.returned_source |= taint.concrete();
         self.returns |= taint;
         self.return_parts |= parts;
@@ -178,6 +183,28 @@ impl TaintSummary {
         self.record_return(taint, parts);
         self.returned_source = returned_source | taint.concrete().difference(if_null);
         self.source_if_null.push((param, if_null));
+    }
+
+    /// Record a `return` like [`Self::record_return`], reached only while parameter `param` is `value`.
+    pub fn record_return_if_flag(&mut self, taint: Taint, parts: Taint, param: usize, value: bool) {
+        let unflagged = self.returned_unflagged;
+        self.record_return(taint, parts);
+        self.returned_unflagged = unflagged;
+        self.returns_if_flag
+            .push((param, value, taint.difference(taint.concrete())));
+    }
+
+    /// Label taint a call doesn't get back because its arguments rule out the flag they need.
+    pub fn flags_ruled_out(&self, arg_flag: impl Fn(usize) -> Option<bool>) -> Taint {
+        let (mut ruled_out, mut kept) = (Taint::NONE, Taint::NONE);
+        for (param, value, taint) in &self.returns_if_flag {
+            if arg_flag(*param).is_some_and(|arg| arg != *value) {
+                ruled_out |= *taint;
+            } else {
+                kept |= *taint;
+            }
+        }
+        ruled_out.difference(kept)
     }
 
     /// Source taint a call doesn't get back because its argument for the parameter is non-null.
@@ -248,6 +275,7 @@ impl TaintSummary {
     /// Combine with another body's summary, for a call that may run either.
     pub fn merge(&mut self, mut other: TaintSummary) {
         self.source_if_null.clear();
+        self.returns_if_flag.clear();
         // Parameters keep their slots, which line up with a call's arguments;
         // a guard's parameter stays free for its flows to fall back to.
         let mut reserved = [false; MAX_TRACKED_PARAMS];
@@ -461,6 +489,9 @@ impl TaintSummary {
         let move_label =
             |taint: Taint| taint.without_label(slot) | Taint::label(param, taint.param_kinds(slot));
         self.returns = move_label(self.returns);
+        for (_, _, taint) in &mut self.returns_if_flag {
+            *taint = move_label(*taint);
+        }
         for taint in self
             .prop_writes
             .iter_mut()
@@ -510,6 +541,9 @@ impl TaintSummary {
     /// Forget what flows from label slot `slot`.
     fn drop_label(&mut self, slot: usize) {
         self.returns = self.returns.without_label(slot);
+        for (_, _, taint) in &mut self.returns_if_flag {
+            *taint = taint.without_label(slot);
+        }
         self.param_sinks.retain(|sink| sink.param != slot);
         for taint in self
             .prop_writes
@@ -782,9 +816,17 @@ pub fn finish_summary(summary: &mut TaintSummary, ctx: &FlowState, source: &str)
     summary.yields = Taint::NONE;
     summary.yield_keys = ReturnKeys::Unseen;
     let returned_source = std::mem::take(&mut summary.returned_source);
+    let returned_unflagged = std::mem::take(&mut summary.returned_unflagged);
     if ctx.is_generator {
         summary.source_if_null.clear();
+        summary.returns_if_flag.clear();
     }
+    for (_, _, taint) in &mut summary.returns_if_flag {
+        *taint = taint.difference(returned_unflagged);
+    }
+    summary
+        .returns_if_flag
+        .retain(|(_, _, taint)| !taint.is_empty());
     for (_, taint) in &mut summary.source_if_null {
         *taint = taint.difference(returned_source);
     }
@@ -842,6 +884,11 @@ pub fn seed_param_labels(
         let named = named_params(params);
         label_params(ctx, named.iter().map(|p| p.name.as_ref()));
         ctx.byref_out_slots = byref_out_slots(named);
+        ctx.param_slots = named
+            .iter()
+            .take(MAX_TRACKED_PARAMS)
+            .map(|p| mir_types::Name::from(p.name.as_ref()))
+            .collect();
     }
 }
 
@@ -973,6 +1020,20 @@ pub fn source_if_param_null(
         .concrete()
         .difference(expr_taint(&nc.left, ctx, db, file).concrete());
     (!if_null.is_empty()).then_some((param, if_null))
+}
+
+/// A parameter the path to here narrowed to one bool, the lowest-numbered when several are.
+pub fn flag_on_path(ctx: &FlowState) -> Option<(usize, bool)> {
+    ctx.param_slots
+        .iter()
+        .enumerate()
+        .find_map(|(param, name)| {
+            if ctx.written_after_declaration(name.as_str()) {
+                return None;
+            }
+            let value = super::propagation::known_bool(&ctx.get_var(name.as_str()))?;
+            Some((param, value))
+        })
 }
 
 /// An argument expression that can't evaluate to null.
