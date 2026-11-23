@@ -9,6 +9,8 @@ pub(super) enum SlotLabel {
     Guard(usize),
     /// The key names of the parameter's array.
     Keys(usize),
+    /// The value under a literal key of the parameter's array.
+    Element(usize, mir_types::Name),
 }
 
 /// A parameter whose value reaches a sink inside the callee.
@@ -101,6 +103,9 @@ pub struct TaintSummary {
     /// `(slot, param)`: label slots past the parameters, each standing for the
     /// key names of a parameter's array, read by iterating it.
     pub key_labels: Vec<(usize, usize)>,
+    /// `(slot, param, key)`: label slots past the parameters, each standing for the value
+    /// under a literal key of a parameter's array.
+    pub element_labels: Vec<(usize, usize, mir_types::Name)>,
     /// `(param, taint)`: what a by-ref parameter holds when the body exits.
     pub out_params: Vec<(usize, Taint)>,
     /// Label slots the return value carries only as (part of) the argument
@@ -253,6 +258,9 @@ impl TaintSummary {
             for (_, param) in summary.object_guards.iter().chain(&summary.key_labels) {
                 reserved[*param] = true;
             }
+            for (_, param, _) in &summary.element_labels {
+                reserved[*param] = true;
+            }
         }
         let mut placed: Vec<(usize, SlotLabel)> = Vec::new();
         let mut moves: [Vec<(usize, Option<usize>)>; 2] = Default::default();
@@ -278,21 +286,28 @@ impl TaintSummary {
             .iter()
             .filter_map(|(slot, label)| match label {
                 SlotLabel::Prop(prop) => Some((*slot, *prop)),
-                SlotLabel::Guard(_) | SlotLabel::Keys(_) => None,
+                _ => None,
             })
             .collect();
         self.object_guards = placed
             .iter()
             .filter_map(|(slot, label)| match label {
                 SlotLabel::Guard(param) => Some((*slot, *param)),
-                SlotLabel::Prop(_) | SlotLabel::Keys(_) => None,
+                _ => None,
             })
             .collect();
         self.key_labels = placed
             .iter()
             .filter_map(|(slot, label)| match label {
                 SlotLabel::Keys(param) => Some((*slot, *param)),
-                SlotLabel::Prop(_) | SlotLabel::Guard(_) => None,
+                _ => None,
+            })
+            .collect();
+        self.element_labels = placed
+            .iter()
+            .filter_map(|(slot, label)| match label {
+                SlotLabel::Element(param, key) => Some((*slot, *param, *key)),
+                _ => None,
             })
             .collect();
         let computed = |s: &TaintSummary| s.returns.label_slots().difference(s.return_parts);
@@ -339,7 +354,9 @@ impl TaintSummary {
         for (slot, target) in moves {
             if target.is_none() {
                 match self.slot_label(*slot) {
-                    Some(SlotLabel::Guard(_) | SlotLabel::Keys(_)) => self.unguard(*slot),
+                    Some(SlotLabel::Guard(_) | SlotLabel::Keys(_) | SlotLabel::Element(..)) => {
+                        self.unguard(*slot)
+                    }
                     _ => self.drop_label(*slot),
                 }
             }
@@ -390,6 +407,10 @@ impl TaintSummary {
                     .map(|(_, param)| SlotLabel::Guard(*param))
             })
             .or_else(|| self.key_label_param(slot).map(SlotLabel::Keys))
+            .or_else(|| {
+                self.element_label(slot)
+                    .map(|(param, key)| SlotLabel::Element(param, key))
+            })
     }
 
     fn slot_labels(&self) -> Vec<(usize, SlotLabel)> {
@@ -405,7 +426,11 @@ impl TaintSummary {
             .key_labels
             .iter()
             .map(|(slot, param)| (*slot, SlotLabel::Keys(*param)));
-        props.chain(guards).chain(keys).collect()
+        let elements = self
+            .element_labels
+            .iter()
+            .map(|(slot, param, key)| (*slot, SlotLabel::Element(*param, *key)));
+        props.chain(guards).chain(keys).chain(elements).collect()
     }
 
     /// Whether some flow of this body comes from label slot `slot`.
@@ -428,6 +453,8 @@ impl TaintSummary {
             self.object_guards.remove(index).1
         } else if let Some(index) = self.key_labels.iter().position(|(s, _)| *s == slot) {
             self.key_labels.remove(index).1
+        } else if let Some(index) = self.element_labels.iter().position(|(s, ..)| *s == slot) {
+            self.element_labels.remove(index).1
         } else {
             return;
         };
@@ -468,7 +495,14 @@ impl TaintSummary {
             .map(|(slot, _)| *slot)
             .collect();
         self.object_guards.retain(|(_, p)| *p != param);
-        for slot in guards.into_iter().chain([param]) {
+        let elements: Vec<usize> = self
+            .element_labels
+            .iter()
+            .filter(|(_, p, _)| *p == param)
+            .map(|(slot, ..)| *slot)
+            .collect();
+        self.element_labels.retain(|(_, p, _)| *p != param);
+        for slot in guards.into_iter().chain(elements).chain([param]) {
             self.drop_label(slot);
         }
     }
@@ -525,6 +559,8 @@ impl TaintSummary {
             object_arg_taint(arg, ctx, db, file)
         } else if self.is_key_label(slot) {
             iteration_key_taint(arg, value_taint(arg, ctx, db, file), ctx, db, file)
+        } else if let Some((_, key)) = self.element_label(slot) {
+            arg_element_taint(arg, key, ctx, db, file)
         } else {
             value_taint(arg, ctx, db, file)
         }
@@ -544,7 +580,10 @@ impl TaintSummary {
         db: &dyn crate::db::MirDatabase,
         file: &str,
     ) -> Vec<&'e Expr> {
-        if let Some(param) = self.key_label_param(slot) {
+        if let Some(param) = self
+            .key_label_param(slot)
+            .or_else(|| self.element_label(slot).map(|(param, _)| param))
+        {
             return param_arg_exprs(params, args, param);
         }
         if !self.is_object_guard(slot) {
@@ -574,6 +613,14 @@ impl TaintSummary {
         self.key_label_param(slot).is_some()
     }
 
+    /// The parameter and key whose array element label slot `slot` stands for.
+    fn element_label(&self, slot: usize) -> Option<(usize, mir_types::Name)> {
+        self.element_labels
+            .iter()
+            .find(|(s, ..)| *s == slot)
+            .map(|(_, param, key)| (*param, *key))
+    }
+
     /// The parameter whose array's key names label slot `slot` stands for.
     fn key_label_param(&self, slot: usize) -> Option<usize> {
         self.key_labels
@@ -595,7 +642,10 @@ impl TaintSummary {
         if self.is_object_guard(slot) {
             self.guarded_params(slot).collect()
         } else {
-            vec![self.key_label_param(slot).unwrap_or(slot)]
+            vec![self
+                .key_label_param(slot)
+                .or_else(|| self.element_label(slot).map(|(param, _)| param))
+                .unwrap_or(slot)]
         }
     }
 
@@ -759,6 +809,15 @@ pub fn finish_summary(summary: &mut TaintSummary, ctx: &FlowState, source: &str)
                 || summary.param_sinks.iter().any(|sink| sink.param == *slot)
         })
         .map(|(param, slot)| (slot, param))
+        .collect();
+    summary.element_labels = ctx
+        .element_labels()
+        .into_iter()
+        .filter(|(_, _, slot)| {
+            flows.intersects(Taint::param(*slot))
+                || summary.param_sinks.iter().any(|sink| sink.param == *slot)
+        })
+        .map(|(param, key, slot)| (slot, param, key))
         .collect();
     summary.key_labels = ctx
         .key_labels()
@@ -931,5 +990,34 @@ pub(super) fn arg_is_non_null(expr: &Expr, ctx: &FlowState) -> bool {
             !ty.types.is_empty() && !ty.is_nullable() && !ty.is_mixed() && !ty.possibly_undefined
         }
         _ => false,
+    }
+}
+
+/// Taint an argument passes as the value under `key`: that element of a literal array or of a
+/// variable whose keys are tracked (nothing when the array lacks it), else the whole value.
+fn arg_element_taint(
+    arg: &Expr,
+    key: mir_types::Name,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Taint {
+    match &unwrap_parens(arg).kind {
+        ExprKind::Array(elements)
+            if elements
+                .iter()
+                .all(|el| crate::expr::assignment::literal_key_name(el.key.as_ref()).is_some()) =>
+        {
+            elements
+                .iter()
+                .filter(|el| {
+                    crate::expr::assignment::literal_key_name(el.key.as_ref()) == Some(key)
+                })
+                .fold(Taint::NONE, |acc, el| {
+                    acc | value_taint(el.value(), ctx, db, file)
+                })
+        }
+        ExprKind::Variable(name) if ctx.key_taints(name).is_some() => ctx.key_taint(name, key),
+        _ => value_taint(arg, ctx, db, file),
     }
 }

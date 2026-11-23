@@ -311,6 +311,8 @@ pub struct ObjectGuardSlots {
     pub assigned: Vec<(usize, usize)>,
     /// `(param, slot)` standing for the key names of a parameter's array.
     pub keys: Vec<(usize, usize)>,
+    /// `(param, key, slot)` standing for the value under a literal key of a parameter's array.
+    pub elements: Vec<(usize, Name, usize)>,
 }
 
 /// Pending write locations of one variable. Almost always exactly one, so
@@ -1884,6 +1886,32 @@ impl FlowState {
         let slot = slots.free.remove(0);
         slots.keys.push((param, slot));
         Some(slot)
+    }
+
+    /// The label slot standing for `$param['key']`, claimed on first use.
+    pub fn element_label_slot(&self, param: usize, key: Name) -> Option<usize> {
+        let mut slots = self.object_guard_slots.as_ref()?.lock().ok()?;
+        if let Some((_, _, slot)) = slots
+            .elements
+            .iter()
+            .find(|(p, k, _)| *p == param && *k == key)
+        {
+            return Some(*slot);
+        }
+        if slots.free.is_empty() {
+            return None;
+        }
+        let slot = slots.free.remove(0);
+        slots.elements.push((param, key, slot));
+        Some(slot)
+    }
+
+    /// `(param, key, slot)` for every element label slot claimed so far.
+    pub fn element_labels(&self) -> Vec<(usize, Name, usize)> {
+        self.object_guard_slots
+            .as_ref()
+            .and_then(|slots| slots.lock().ok().map(|slots| slots.elements.clone()))
+            .unwrap_or_default()
     }
 
     /// `(param, slot)` for every key label slot claimed so far.

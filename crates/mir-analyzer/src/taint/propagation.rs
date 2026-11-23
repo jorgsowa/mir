@@ -662,7 +662,7 @@ pub fn expr_taint(
                 } else if is_superglobal(n) {
                     ctx.key_taints(n).map_or(Taint::ALL, |keys| keys.get(key))
                 } else {
-                    ctx.key_taint(n, key)
+                    param_element_labels(n, key, ctx.key_taint(n, key), ctx)
                 }
             } else if let Some(taint) = local_prop_element_taint(aa, ctx, db, file) {
                 taint

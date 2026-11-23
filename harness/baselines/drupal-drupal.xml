@@ -1103,11 +1103,6 @@
       <code><![CDATA[NULL]]></code>
     </NullArgument>
   </file>
-  <file src="core/lib/Drupal/Core/Render/Element/Link.php">
-    <TaintedCallable>
-      <code><![CDATA[$link_generator->generate($element['#title'], $element['#url']->setOptions($options))]]></code>
-    </TaintedCallable>
-  </file>
   <file src="core/lib/Drupal/Core/Render/Element/SystemCompactLink.php">
     <UndefinedFunction>
       <code><![CDATA[system_admin_compact_mode()]]></code>

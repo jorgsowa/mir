@@ -104,6 +104,34 @@ pub fn param_key_labels(expr: &Expr, key_taint: Taint, ctx: &FlowState) -> Taint
         })
 }
 
+/// Taint of `$var['key']` read from a parameter's own array: its label stands for the value under
+/// that key of the argument rather than the whole argument.
+pub fn param_element_labels(
+    var: &str,
+    key: mir_types::Name,
+    taint: Taint,
+    ctx: &FlowState,
+) -> Taint {
+    if !ctx.summarizing_taint
+        || ctx
+            .key_taints(var)
+            .is_some_and(|keys| keys.keys.iter().any(|(k, _)| *k == key))
+    {
+        return taint;
+    }
+    let parts = ctx.param_parts(var);
+    (0..MAX_TRACKED_PARAMS)
+        .filter(|param| {
+            parts.intersects(Taint::param(*param)) && !taint.param_kinds(*param).is_empty()
+        })
+        .fold(taint, |out, param| {
+            match ctx.element_label_slot(param, key) {
+                Some(slot) => out.without_label(param) | Taint::label(slot, out.param_kinds(param)),
+                None => out,
+            }
+        })
+}
+
 /// Hand the label slots parameters and `$this`'s properties leave free to the
 /// parameters the body proves objects (with `instanceof`, or a callee's).
 pub fn seed_object_guards(
@@ -140,6 +168,7 @@ pub fn seed_object_guards(
             free,
             assigned,
             keys: Vec::new(),
+            elements: Vec::new(),
         },
     )));
 }

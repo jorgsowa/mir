@@ -276,6 +276,35 @@ fn apply_compound_assign_taint(
     }
 }
 
+/// `$var += ['key' => $v]` adds only the keys the array lacks: each listed key may hold either
+/// value, every other key keeps its taint. `false` unless all the literal's keys are literal.
+fn union_keys_taint(
+    target: &Expr,
+    value: &Expr,
+    ctx: &mut FlowState,
+    db: &dyn MirDatabase,
+    file: &str,
+) -> bool {
+    let (ExprKind::Variable(name), ExprKind::Array(elements)) = (&target.kind, &value.kind) else {
+        return false;
+    };
+    let keys: Option<Vec<(mir_types::Name, Taint)>> = elements
+        .iter()
+        .map(|el| {
+            let key = literal_key_name(el.key.as_ref())?;
+            Some((key, crate::taint::value_taint(el.value(), ctx, db, file)))
+        })
+        .collect();
+    let Some(keys) = keys else {
+        return false;
+    };
+    for (key, taint) in keys {
+        let merged = ctx.key_taint(name, key) | taint;
+        ctx.write_key_taint(name, Some(key), merged, true);
+    }
+    true
+}
+
 /// Walk through a chain of property accesses (`$this->cache->v`'s object is
 /// `$this->cache`, whose own object is `$this`) to find the root variable
 /// name, or `None` if the chain doesn't bottom out in a bare variable (e.g.
@@ -933,7 +962,11 @@ impl<'a> ExpressionAnalyzer<'a> {
                     rhs_taint | current_target_taint(&a.target, ctx, self.db, &self.file)
                 };
                 self.assign_to_target(&a.target, result_ty.clone(), ctx, expr_span);
-                apply_compound_assign_taint(&a.target, should_taint, ctx, self.db, &self.file);
+                if numeric_result
+                    || !union_keys_taint(&a.target, &a.value, ctx, self.db, &self.file)
+                {
+                    apply_compound_assign_taint(&a.target, should_taint, ctx, self.db, &self.file);
+                }
                 if let (Some(name), Some(pre_count)) = (target_var_name, pre_lhs_consumed_count) {
                     let sym = mir_types::Name::from(name);
                     let post_count = ctx
