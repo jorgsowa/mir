@@ -590,6 +590,7 @@ pub(crate) fn taint_byref_outputs(
     reads_source: impl Fn() -> bool,
     summary: impl Fn() -> Option<crate::taint::TaintSummary>,
 ) {
+    let args_tainted = !crate::taint::args_taint(args, ctx, ea.db, &ea.file).is_empty();
     for (i, param) in params.iter().enumerate() {
         if !param.is_byref || param.is_variadic {
             continue;
@@ -608,7 +609,7 @@ pub(crate) fn taint_byref_outputs(
         };
         let Some(written) = crate::taint::byref_output_taint(
             i,
-            !held.is_empty(),
+            args_tainted || !held.is_empty(),
             &location,
             params,
             args,
@@ -623,6 +624,11 @@ pub(crate) fn taint_byref_outputs(
         };
         match &value.kind {
             php_ast::owned::ExprKind::Variable(name) => {
+                // Nothing new written: keep what is known about the variable's keys.
+                let unchanged = !held.is_empty() && written == held;
+                if unchanged {
+                    continue;
+                }
                 if held.difference(written).is_empty() {
                     ctx.taint_var(name.as_ref(), written);
                 } else {

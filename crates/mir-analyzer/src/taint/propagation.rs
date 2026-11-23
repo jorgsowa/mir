@@ -133,7 +133,7 @@ pub fn is_laravel_request_helper_call(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum CalleeBody {
+pub(crate) enum CalleeBody {
     /// Abstract, interface or stub: only annotations describe it.
     None,
     Dependency,
@@ -141,7 +141,7 @@ pub(super) enum CalleeBody {
 }
 
 impl CalleeBody {
-    pub(super) fn of(location: Option<&mir_types::Location>, from: &str) -> CalleeBody {
+    pub(crate) fn of(location: Option<&mir_types::Location>, from: &str) -> CalleeBody {
         match location {
             Some(loc) if crate::stubs::is_stub_path(loc.file.as_ref()) => CalleeBody::None,
             Some(loc) if is_dependency_of(loc.file.as_ref(), from) => CalleeBody::Dependency,

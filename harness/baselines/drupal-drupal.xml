@@ -1468,9 +1468,6 @@
     <TaintedCallable>
       <code><![CDATA[$this->entityRepository->getTranslationFromContext($media)]]></code>
     </TaintedCallable>
-    <TaintedFile>
-      <code><![CDATA[$this->getMediaImageSourceFieldName($media)]]></code>
-    </TaintedFile>
   </file>
   <file src="core/modules/ckeditor5/src/HTMLRestrictions.php">
     <InvalidReturnType>
@@ -1705,11 +1702,6 @@
       <code><![CDATA[RESPONSIVE_PRIORITY_MEDIUM]]></code>
       <code><![CDATA[RESPONSIVE_PRIORITY_LOW]]></code>
     </UndefinedConstant>
-  </file>
-  <file src="core/modules/editor/src/EditorController.php">
-    <TaintedCallable>
-      <code><![CDATA[$this->editorElement->filterXss($value, $filter_format, $original_format)]]></code>
-    </TaintedCallable>
   </file>
   <file src="core/modules/editor/src/EditorXssFilter/Standard.php">
     <UndefinedProperty>

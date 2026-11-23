@@ -2,8 +2,8 @@
 A literal key read from an array parameter (`$options['transport']`) stands for that element of
 the argument, so only its taint reaches the callee's sinks through it: a tainted `headers` entry
 doesn't reach the sink a `transport` entry feeds. The element comes from a literal array argument,
-or from a variable whose keys are tracked (also through `+=` of a literal array); any other
-argument counts whole.
+or from a variable whose keys are tracked (also through `+=` of a literal array), or from the
+caller's own parameter passed on whole; any other argument counts whole.
 ===config===
 <mir>
   <issueHandlers>
@@ -45,6 +45,16 @@ function requests(): void {
     translate($_GET['entity']);
     fallbackCandidates(['operation' => $_GET['op'], 'data' => null]);
 //  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedCallable: Tainted callable — user input chooses the code that runs
+}
+
+function forwards(string $url, array $options): void {
+    fetch($url, $options);
+}
+
+function forwarded(): void {
+    forwards('https://example.com/', ['timeout' => $_GET['t']]);
+    forwards('https://example.com/', ['transport' => $_GET['t']]);
+//  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedCallable: Tainted callable — user input chooses the code that runs
 }
 
 function wholeArgument(array $all): void {

@@ -1097,6 +1097,9 @@ impl CallAnalyzer {
             // result, rather than leaving its taint bit untouched from
             // whatever it happened to hold before the call.
             let args_taint = crate::taint::args_taint(&call.args, ctx, ea.db, &ea.file);
+            // The program's own function says what it writes through its summary, applied below.
+            let summarized = crate::taint::CalleeBody::of(resolved.location.as_ref(), &ea.file)
+                == crate::taint::CalleeBody::Summarized;
             // These only move the array's internal pointer; its value is unchanged.
             let moves_pointer_only = resolved_fn_name.eq_ignore_ascii_case("reset")
                 || resolved_fn_name.eq_ignore_ascii_case("end");
@@ -1160,7 +1163,9 @@ impl CallAnalyzer {
                             let var_name = name.as_ref().trim_start_matches('$');
                             ea.check_var_write_purity(var_name, ctx, value.span);
                             ctx.set_var(var_name, output_ty);
-                            ctx.set_var_taint(var_name, args_taint);
+                            if !summarized {
+                                ctx.set_var_taint(var_name, args_taint);
+                            }
                         } else {
                             ea.check_byref_arg_purity(value, ctx, value.span);
                             super::widen_byref_property(value, ctx);

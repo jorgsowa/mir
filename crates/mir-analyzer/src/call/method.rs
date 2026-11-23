@@ -2054,6 +2054,16 @@ fn resolve_method_return<'a>(
         // than leaving its taint bit untouched from whatever it happened to
         // hold before the call.
         let args_taint = crate::taint::args_taint(&call.args, ctx, ea.db, &ea.file);
+        // The program's own method says what it writes through its summary, applied below.
+        let summarized = crate::db::find_method_respecting_precedence(
+            ea.db,
+            crate::db::Fqcn::from_str(ea.db, resolved.owner_fqcn.as_ref()),
+            &method_name_lower,
+        )
+        .is_some_and(|(_, m)| {
+            crate::taint::CalleeBody::of(m.location.as_ref(), &ea.file)
+                == crate::taint::CalleeBody::Summarized
+        });
         for (i, param) in resolved.params.iter().enumerate() {
             let Some(out_ty) = super::byref_written_type(param) else {
                 continue;
@@ -2098,7 +2108,9 @@ fn resolve_method_return<'a>(
                 if let php_ast::owned::ExprKind::Variable(name) = &value.kind {
                     let var_name = name.as_ref().trim_start_matches('$');
                     ctx.set_var(var_name, out_ty);
-                    ctx.set_var_taint(var_name, args_taint);
+                    if !summarized {
+                        ctx.set_var_taint(var_name, args_taint);
+                    }
                 } else {
                     super::write_byref_element(ea, ctx, value, out_ty);
                 }

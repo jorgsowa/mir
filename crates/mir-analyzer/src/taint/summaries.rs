@@ -1018,6 +1018,10 @@ fn arg_element_taint(
                 })
         }
         ExprKind::Variable(name) if ctx.key_taints(name).is_some() => ctx.key_taint(name, key),
+        // A parameter passed on whole: its own element under the same key.
+        ExprKind::Variable(name) => {
+            param_element_labels(name, key, value_taint(arg, ctx, db, file), ctx)
+        }
         _ => value_taint(arg, ctx, db, file),
     }
 }
