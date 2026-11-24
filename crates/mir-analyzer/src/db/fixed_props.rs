@@ -1,5 +1,7 @@
-//! Private properties that keep a literal-list default: no code in the class can change them.
+//! Private properties whose values the class fixes: a literal-list default nothing changes, or
+//! literal strings only.
 
+use crate::ast_ext::ByteStringExt as _;
 use crate::ast_ext::FunctionRefExt as _;
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -8,7 +10,7 @@ use mir_types::Name;
 use php_ast::ast::{UnaryPrefixOp, Visibility};
 use php_ast::owned::visitor::{walk_owned_expr, walk_owned_stmt, OwnedVisitor};
 use php_ast::owned::{Arg, ClassMemberKind, Expr, ExprKind, Stmt, StmtKind};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::taint_sources::prop_key;
 use crate::db::{MirDatabase, SourceFile};
@@ -39,12 +41,7 @@ pub(crate) fn file_fixed_private_props(
             return;
         };
         let _scope = crate::db::ns_scope::enter(db, &path, stmt.span.start);
-        let mut writes = Writes {
-            db,
-            path: &path,
-            props: FxHashSet::default(),
-            unknown: false,
-        };
+        let mut writes = Writes::new(db, &path);
         let mut candidates = Vec::new();
         for member in decl.body.members.iter() {
             match &member.kind {
@@ -70,7 +67,7 @@ pub(crate) fn file_fixed_private_props(
         }
         let class = Name::new(&crate::db::prefix_file_namespace(db, &path, name));
         for key in candidates {
-            if !writes.props.contains(&key) {
+            if !writes.props.contains(&key) && !writes.assigned.contains_key(&key) {
                 fixed.insert((class, key));
             }
         }
@@ -78,16 +75,160 @@ pub(crate) fn file_fixed_private_props(
     Arc::new(fixed)
 }
 
+/// Literal string values by `(class, property key)`.
+pub(crate) type LiteralProps = Arc<FxHashMap<(Name, Name), Arc<[Arc<str>]>>>;
+
+/// The literal strings each private property of the file's classes can hold, when it can hold
+/// nothing else: its default, the literals the class assigns it, and the default of a
+/// constructor parameter assigned to it or promoted to it. A caller passing another value to
+/// that parameter is not seen.
+#[salsa::tracked]
+pub(crate) fn file_literal_private_props(db: &dyn MirDatabase, file: SourceFile) -> LiteralProps {
+    let path = Arc::clone(file.path(db));
+    let version = crate::db::queries::db_php_version(db);
+    let text = &file.text(db);
+    let parsed = db.batch_parse(&path, text, version).unwrap_or_else(|| {
+        Arc::new(crate::recursion::parse_for_file(
+            &path,
+            text.as_ref(),
+            version,
+        ))
+    });
+    let mut out = FxHashMap::default();
+    crate::body_analysis::for_each_file_scope_decl(&parsed.program.stmts, &mut |stmt| {
+        let StmtKind::Class(decl) = &stmt.kind else {
+            return;
+        };
+        let Some(name) = decl.name.as_ref().and_then(|n| n.as_str()) else {
+            return;
+        };
+        let _scope = crate::db::ns_scope::enter(db, &path, stmt.span.start);
+        let mut writes = Writes::new(db, &path);
+        // Each candidate's initial value: `None` when it isn't a literal string.
+        let mut candidates: Vec<(Name, Option<Arc<str>>, bool)> = Vec::new();
+        for member in decl.body.members.iter() {
+            match &member.kind {
+                ClassMemberKind::TraitUse(_) => return,
+                ClassMemberKind::Method(m) if m.by_ref => return,
+                ClassMemberKind::Property(p)
+                    if p.modifiers.visibility == Some(Visibility::Private)
+                        && p.hooks.is_empty() =>
+                {
+                    let key = prop_key(p.name.as_str().unwrap_or(""), p.modifiers.is_static);
+                    match &p.default {
+                        Some(default) => candidates.push((key, literal_string(default), true)),
+                        None => candidates.push((key, None, false)),
+                    }
+                }
+                ClassMemberKind::Method(m)
+                    if m.name
+                        .as_str()
+                        .is_some_and(|n| n.eq_ignore_ascii_case("__construct")) =>
+                {
+                    for param in m.params.iter() {
+                        let default = param.default.as_ref().and_then(literal_string);
+                        let Some(param_name) = param.name.as_str() else {
+                            continue;
+                        };
+                        if param.modifiers.visibility.is_some() {
+                            if param.modifiers.visibility == Some(Visibility::Private)
+                                && param.hooks.is_empty()
+                            {
+                                candidates.push((prop_key(param_name, false), default, true));
+                            }
+                        } else if let Some(default) = default {
+                            writes.ctor_defaults.insert(param_name.to_string(), default);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            let _ = writes.visit_class_member(member);
+            writes.ctor_defaults.clear();
+        }
+        if writes.unknown {
+            return;
+        }
+        let class = Name::new(&crate::db::prefix_file_namespace(db, &path, name));
+        for (key, initial, has_initial) in candidates {
+            if writes.props.contains(&key) {
+                continue;
+            }
+            let assigned = writes.assigned.get(&key).map_or(&[][..], Vec::as_slice);
+            if has_initial && initial.is_none() {
+                continue;
+            }
+            let Some(mut values) = assigned.iter().cloned().collect::<Option<Vec<_>>>() else {
+                continue;
+            };
+            values.extend(initial);
+            values.dedup();
+            if !values.is_empty() {
+                out.insert((class, key), Arc::from(values));
+            }
+        }
+    });
+    Arc::new(out)
+}
+
+fn literal_string(expr: &Expr) -> Option<Arc<str>> {
+    match &expr.kind {
+        ExprKind::String(s) => Some(Arc::from(s.as_str())),
+        ExprKind::Parenthesized(inner) => literal_string(inner),
+        _ => None,
+    }
+}
+
 /// Properties any code in a class may write, by name on any object.
 struct Writes<'a> {
     db: &'a dyn MirDatabase,
     path: &'a str,
+    /// Written other than by a plain `=`.
     props: FxHashSet<Name>,
+    /// Values a plain `=` assigns: `None` for one that isn't a literal string.
+    assigned: FxHashMap<Name, Vec<Option<Arc<str>>>>,
+    /// Literal string defaults of the constructor's parameters while it is visited.
+    ctor_defaults: FxHashMap<String, Arc<str>>,
     /// A property with a computed name, or a `clone with`, may write any of them.
     unknown: bool,
 }
 
-impl Writes<'_> {
+impl<'a> Writes<'a> {
+    fn new(db: &'a dyn MirDatabase, path: &'a str) -> Self {
+        Writes {
+            db,
+            path,
+            props: FxHashSet::default(),
+            assigned: FxHashMap::default(),
+            ctor_defaults: FxHashMap::default(),
+            unknown: false,
+        }
+    }
+
+    /// The property key a plain assignment target names.
+    fn assigned_key(target: &Expr) -> Option<Name> {
+        match &target.kind {
+            ExprKind::PropertyAccess(pa) | ExprKind::NullsafePropertyAccess(pa) => {
+                let prop = crate::expr::helpers::extract_string_from_expr(&pa.property)?;
+                Some(prop_key(&prop, false))
+            }
+            ExprKind::StaticPropertyAccess(spa) => match &spa.member.kind {
+                ExprKind::Variable(prop) | ExprKind::Identifier(prop) => {
+                    Some(prop_key(prop.trim_start_matches('$'), true))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn assigned_value(&self, value: &Expr) -> Option<Arc<str>> {
+        match &value.kind {
+            ExprKind::Variable(var) => self.ctor_defaults.get(var.trim_start_matches('$')).cloned(),
+            _ => literal_string(value),
+        }
+    }
+
     fn place(&mut self, expr: &Expr) {
         match &expr.kind {
             ExprKind::Parenthesized(inner) => self.place(inner),
@@ -143,7 +284,15 @@ impl OwnedVisitor for Writes<'_> {
     fn visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
         match &expr.kind {
             ExprKind::Assign(a) => {
-                self.place(&a.target);
+                match Self::assigned_key(&a.target)
+                    .filter(|_| a.op == php_ast::ast::AssignOp::Assign && !a.by_ref)
+                {
+                    Some(key) => {
+                        let value = self.assigned_value(&a.value);
+                        self.assigned.entry(key).or_default().push(value);
+                    }
+                    None => self.place(&a.target),
+                }
                 if a.by_ref {
                     self.place(&a.value);
                 }
@@ -204,4 +353,19 @@ fn is_literal_list(expr: &Expr) -> bool {
             && !item.is_by_ref()
             && matches!(item.value().kind, ExprKind::String(_) | ExprKind::Int(_))
     })
+}
+
+/// The literal strings `$this->prop` (or `self::$prop` when `is_static`) can hold in `class`,
+/// when it is a private property that can hold nothing else.
+pub(crate) fn literal_property_values(
+    db: &dyn MirDatabase,
+    class: &str,
+    prop: &str,
+    is_static: bool,
+) -> Option<Arc<[Arc<str>]>> {
+    let def = crate::db::find_property_in_class(db, crate::db::Fqcn::from_str(db, class), prop)?;
+    let file = db.lookup_source_file(def.location.as_ref()?.file.as_ref())?;
+    file_literal_private_props(db, file)
+        .get(&(Name::new(class), prop_key(prop, is_static)))
+        .cloned()
 }

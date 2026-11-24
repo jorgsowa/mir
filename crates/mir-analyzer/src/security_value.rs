@@ -6,6 +6,7 @@ use mir_types::{ArrayKey, Atomic, Type};
 use php_ast::owned::{Expr, ExprKind};
 
 use crate::ast_ext::ByteStringExt as _;
+use crate::ast_ext::NameBareExt as _;
 use crate::db::MirDatabase;
 use crate::flow_state::FlowState;
 
@@ -98,8 +99,38 @@ impl Values<'_> {
             ExprKind::Name(_) | ExprKind::ClassConstAccess(_) => type_value(
                 &crate::expr::constant_expr_type(expr, self.ctx, self.db, self.file)?,
             ),
+            ExprKind::PropertyAccess(_) | ExprKind::StaticPropertyAccess(_) => {
+                match &self.literal_property(expr)?[..] {
+                    [only] => Some(Value::Str(Arc::clone(only))),
+                    _ => None,
+                }
+            }
             _ => None,
         }
+    }
+
+    /// The literal strings `$this->prop` or `self::$prop` can hold, for a private property of
+    /// the current class that holds nothing else.
+    pub(crate) fn literal_property(&self, expr: &Expr) -> Option<Arc<[Arc<str>]>> {
+        let class = self.ctx.self_fqcn.as_deref()?;
+        let (prop, is_static) = match &expr.kind {
+            ExprKind::PropertyAccess(pa) if matches!(&pa.object.kind, ExprKind::Variable(v) if v.trim_start_matches('$') == "this") => {
+                match &pa.property.kind {
+                    ExprKind::Identifier(name) => (name.to_string(), false),
+                    _ => return None,
+                }
+            }
+            ExprKind::StaticPropertyAccess(spa) if matches!(spa.class.kind.name_bare(), Some(c) if c.eq_ignore_ascii_case("self") || c.eq_ignore_ascii_case("static")) => {
+                match &spa.member.kind {
+                    ExprKind::Variable(name) | ExprKind::Identifier(name) => {
+                        (name.trim_start_matches('$').to_string(), true)
+                    }
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        crate::db::fixed_props::literal_property_values(self.db, class, &prop, is_static)
     }
 }
 

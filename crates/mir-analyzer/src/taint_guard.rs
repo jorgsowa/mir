@@ -488,12 +488,24 @@ fn string_arg(args: &[Arg], index: usize) -> Option<&str> {
     }
 }
 
-/// A `preg_match` pattern: a literal, or a class or global constant holding one.
+/// A `preg_match` pattern: a literal, a class or global constant holding one, or a private
+/// property holding only one.
 fn pattern_arg<'e>(args: &'e [Arg], scope: GuardScope<'_>) -> Option<Cow<'e, str>> {
     if let Some(literal) = string_arg(args, 0) {
         return Some(Cow::Borrowed(literal));
     }
     let pattern = args.first()?.value()?;
+    let values = crate::security_value::Values {
+        ctx: scope.ctx,
+        db: scope.db,
+        file: scope.file,
+    };
+    if let Some(texts) = values.literal_property(pattern) {
+        return match &texts[..] {
+            [only] => Some(Cow::Owned(only.to_string())),
+            _ => None,
+        };
+    }
     if !matches!(
         pattern.kind,
         ExprKind::Name(_) | ExprKind::ClassConstAccess(_)

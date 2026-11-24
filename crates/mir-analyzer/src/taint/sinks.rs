@@ -4,6 +4,7 @@ use crate::ast_ext::ByteStringExt as _;
 use crate::ast_ext::FunctionRefExt as _;
 use crate::ast_ext::NameBareExt as _;
 use crate::flow_state::ValueOrigin;
+use std::sync::Arc;
 
 /// Report a call target or class name chosen by user input (`$_GET['f']()`).
 pub fn check_callable_target(
@@ -1536,9 +1537,37 @@ pub fn check_escaped_command_arguments(
     ctx: &FlowState,
     span: php_ast::Span,
 ) {
+    let file = ea.file.clone();
+    let values = crate::security_value::Values {
+        ctx,
+        db: ea.db,
+        file: &file,
+    };
+    let mut alternatives = rustc_hash::FxHashMap::default();
+    property_formats(command, &values, &mut alternatives);
+    // Each format a property may hold is checked; one reported variant is enough.
+    let variants = alternatives.values().map(|v| v.len()).max().unwrap_or(1);
+    for variant in 0..variants {
+        let formats = alternatives
+            .iter()
+            .map(|(start, texts)| (*start, Arc::clone(&texts[variant.min(texts.len() - 1)])))
+            .collect();
+        if check_escaped_command_variant(ea, command, ctx, span, &formats) {
+            return;
+        }
+    }
+}
+
+fn check_escaped_command_variant(
+    ea: &mut crate::expr::ExpressionAnalyzer<'_>,
+    command: &Expr,
+    ctx: &FlowState,
+    span: php_ast::Span,
+    formats: &rustc_hash::FxHashMap<u32, Arc<str>>,
+) -> bool {
     use crate::security::CommandPart;
     let mut parts = Vec::new();
-    shell_command_parts(command, &mut parts, ea.db, &ea.file);
+    shell_command_parts(command, &mut parts, ea.db, &ea.file, formats);
     let mut before = String::new();
     for part in parts {
         let value = match part {
@@ -1586,9 +1615,10 @@ pub fn check_escaped_command_arguments(
             ea.taint_summary,
         ) {
             ea.emit_taint(issue, span, escaped, Taint::SHELL, ctx);
-            return;
+            return true;
         }
     }
+    false
 }
 
 /// Whether a command argument can begin with `-`: not after a literal prefix or a dash check.
@@ -1598,6 +1628,30 @@ fn may_start_with_dash(value: &Expr, ctx: &FlowState) -> bool {
     !has_literal_prefix(value) && !dash_checked
 }
 
+/// The formats each `sprintf()` in a command may take from a private property holding only
+/// literals (`sprintf($this->cmd, ...)`), keyed by the format expression's start.
+fn property_formats(
+    expr: &Expr,
+    values: &crate::security_value::Values<'_>,
+    out: &mut rustc_hash::FxHashMap<u32, Arc<[Arc<str>]>>,
+) {
+    match &unwrap_parens(expr).kind {
+        ExprKind::Binary(b) if b.op == php_ast::ast::BinaryOp::Concat => {
+            property_formats(&b.left, values, out);
+            property_formats(&b.right, values, out);
+        }
+        ExprKind::FunctionCall(fc) => {
+            let Some(format) = fc.args.first().and_then(|a| a.value()) else {
+                return;
+            };
+            if let Some(texts) = values.literal_property(unwrap_parens(format)) {
+                out.insert(format.span.start, texts);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// [`crate::security::command_parts`], with `sprintf()` on a literal format split at its
 /// conversions: `sprintf('file -b %s', escapeshellarg($path))`.
 fn shell_command_parts<'e>(
@@ -1605,12 +1659,13 @@ fn shell_command_parts<'e>(
     out: &mut Vec<crate::security::CommandPart<'e>>,
     db: &dyn crate::db::MirDatabase,
     file: &str,
+    formats: &'e rustc_hash::FxHashMap<u32, Arc<str>>,
 ) {
     use crate::security::CommandPart;
     match &unwrap_parens(expr).kind {
         ExprKind::Binary(b) if b.op == php_ast::ast::BinaryOp::Concat => {
-            shell_command_parts(&b.left, out, db, file);
-            shell_command_parts(&b.right, out, db, file);
+            shell_command_parts(&b.left, out, db, file, formats);
+            shell_command_parts(&b.right, out, db, file, formats);
         }
         ExprKind::FunctionCall(fc) => {
             let is_sprintf = fc
@@ -1624,10 +1679,14 @@ fn shell_command_parts<'e>(
                 .unwrap_or(false);
             let plain = !fc.args.iter().any(|a| a.unpack() || a.name.is_some());
             let format = fc.args.first().and_then(|a| a.value());
-            match format.map(|f| &f.kind) {
-                Some(ExprKind::String(format)) if is_sprintf && plain => {
+            let format_text = format.and_then(|f| match &f.kind {
+                ExprKind::String(text) => Some(text.as_str()),
+                _ => formats.get(&f.span.start).map(|text| &**text),
+            });
+            match format_text {
+                Some(format) if is_sprintf && plain => {
                     let args: Vec<&Expr> = fc.args[1..].iter().filter_map(|a| a.value()).collect();
-                    format_parts(format.as_str(), &args, out);
+                    format_parts(format, &args, out);
                 }
                 _ => out.push(CommandPart::Value(expr)),
             }
