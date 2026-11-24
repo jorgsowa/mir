@@ -1,6 +1,7 @@
 use super::*;
 use crate::ast_ext::ArgExt as _;
 use crate::ast_ext::ByteStringExt as _;
+use crate::ast_ext::FunctionRefExt as _;
 use crate::ast_ext::NameBareExt as _;
 use crate::flow_state::ValueOrigin;
 
@@ -98,6 +99,11 @@ pub fn check_call_sinks(
             continue;
         }
         for value in labels.slot_args(sink.param, params, args, arg_types, ctx, ea.db, &ea.file) {
+            if sink.issue == mir_issues::IssueKind::TaintedCommandArgument
+                && !may_start_with_dash(value, ctx)
+            {
+                continue;
+            }
             let taint = labels.slot_arg_taint(sink.param, value, ctx, ea.db, &ea.file);
             ea.taint_summary.record_param_sinks_via(
                 taint,
@@ -819,6 +825,24 @@ pub fn output_stays_out_of_response(
 /// idiom over the procedural `mysqli_query()` style `classify_sink` covers.
 /// Matches the class itself or any subclass (a custom `Database extends PDO`
 /// is just as much a sink).
+/// Database classes of PHP frameworks, with the methods taking an SQL statement first.
+const FRAMEWORK_SQL_METHODS: &[(&str, &[&str])] = &[
+    ("yii\\db\\Connection", &["createcommand"]),
+    ("yii\\db\\Command", &["setsql", "setrawsql"]),
+    (
+        "CodeIgniter\\Database\\BaseConnection",
+        &["query", "simplequery"],
+    ),
+    ("CI_DB_driver", &["query", "simple_query"]),
+    ("Cake\\Database\\Connection", &["query", "execute"]),
+    (
+        "Laminas\\Db\\Adapter\\Adapter",
+        &["query", "createstatement"],
+    ),
+    ("Joomla\\Database\\DatabaseDriver", &["setquery"]),
+    ("JDatabaseDriver", &["setquery"]),
+];
+
 pub fn classify_method_sink(
     db: &dyn crate::db::MirDatabase,
     fqcn: &str,
@@ -850,6 +874,14 @@ pub fn classify_method_sink(
             | "iterateassociative"
             | "iteratenumeric"
             | "iteratecolumn"
+            | "createcommand"
+            | "setsql"
+            | "setrawsql"
+            | "simplequery"
+            | "simple_query"
+            | "setquery"
+            | "createstatement"
+            | "execute"
     ) {
         return None;
     }
@@ -882,9 +914,28 @@ pub fn classify_method_sink(
     if is_a("Doctrine\\DBAL\\Connection")
         && !matches!(
             method.as_str(),
-            "real_query" | "multi_query" | "evaluate" | "xpath" | "execute_query" | "querysingle"
+            "real_query"
+                | "multi_query"
+                | "evaluate"
+                | "xpath"
+                | "execute_query"
+                | "querysingle"
+                | "createcommand"
+                | "setsql"
+                | "setrawsql"
+                | "simplequery"
+                | "simple_query"
+                | "setquery"
+                | "createstatement"
+                | "execute"
         )
     {
+        return Some(SinkKind::Sql);
+    }
+    let framework_sql = FRAMEWORK_SQL_METHODS
+        .iter()
+        .any(|(class, methods)| methods.contains(&method.as_str()) && is_a(class));
+    if framework_sql {
         return Some(SinkKind::Sql);
     }
     if is_a("DOMXPath") && matches!(method.as_str(), "query" | "evaluate") {
@@ -1419,16 +1470,19 @@ pub fn check_command_arguments(
         if matches!(&value.kind, ExprKind::String(s) if s.as_str() == "--") {
             return;
         }
-        let dash_checked = matches!(&value.kind, ExprKind::Variable(v)
-            if ctx.has_value_origin(v, ValueOrigin::NoLeadingDash));
-        if has_literal_prefix(value) || dash_checked {
+        if !may_start_with_dash(value, ctx) {
             continue;
         }
-        if expr_taint(value, ctx, ea.db, &ea.file)
-            .concrete()
-            .intersects(Taint::SHELL)
-        {
-            let issue = mir_issues::IssueKind::TaintedCommandArgument;
+        let issue = mir_issues::IssueKind::TaintedCommandArgument;
+        if reaches_sink(
+            value,
+            Taint::SHELL,
+            &issue,
+            ctx,
+            ea.db,
+            &ea.file,
+            ea.taint_summary,
+        ) {
             ea.emit_taint(issue, span, value, Taint::SHELL, ctx);
             return;
         }
@@ -1446,7 +1500,7 @@ pub fn check_escaped_command_arguments(
 ) {
     use crate::security::CommandPart;
     let mut parts = Vec::new();
-    crate::security::command_parts(command, &mut parts);
+    shell_command_parts(command, &mut parts, ea.db, &ea.file);
     let mut before = String::new();
     for part in parts {
         let value = match part {
@@ -1480,20 +1534,114 @@ pub fn check_escaped_command_arguments(
         else {
             continue;
         };
-        let dash_checked = matches!(&unwrap_parens(escaped).kind, ExprKind::Variable(v)
-            if ctx.has_value_origin(v, ValueOrigin::NoLeadingDash));
-        if has_literal_prefix(escaped) || dash_checked {
+        if !may_start_with_dash(escaped, ctx) {
             continue;
         }
-        if expr_taint(escaped, ctx, ea.db, &ea.file)
-            .concrete()
-            .intersects(Taint::SHELL)
-        {
-            let issue = mir_issues::IssueKind::TaintedCommandArgument;
+        let issue = mir_issues::IssueKind::TaintedCommandArgument;
+        if reaches_sink(
+            escaped,
+            Taint::SHELL,
+            &issue,
+            ctx,
+            ea.db,
+            &ea.file,
+            ea.taint_summary,
+        ) {
             ea.emit_taint(issue, span, escaped, Taint::SHELL, ctx);
             return;
         }
     }
+}
+
+/// Whether a command argument can begin with `-`: not after a literal prefix or a dash check.
+fn may_start_with_dash(value: &Expr, ctx: &FlowState) -> bool {
+    let dash_checked = matches!(&unwrap_parens(value).kind, ExprKind::Variable(v)
+        if ctx.has_value_origin(v, ValueOrigin::NoLeadingDash));
+    !has_literal_prefix(value) && !dash_checked
+}
+
+/// [`crate::security::command_parts`], with `sprintf()` on a literal format split at its
+/// conversions: `sprintf('file -b %s', escapeshellarg($path))`.
+fn shell_command_parts<'e>(
+    expr: &'e Expr,
+    out: &mut Vec<crate::security::CommandPart<'e>>,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) {
+    use crate::security::CommandPart;
+    match &unwrap_parens(expr).kind {
+        ExprKind::Binary(b) if b.op == php_ast::ast::BinaryOp::Concat => {
+            shell_command_parts(&b.left, out, db, file);
+            shell_command_parts(&b.right, out, db, file);
+        }
+        ExprKind::FunctionCall(fc) => {
+            let is_sprintf = fc
+                .name
+                .kind
+                .function_ref(db, file)
+                .and_then(|f| {
+                    f.global_name(db, file)
+                        .map(|n| n.eq_ignore_ascii_case("sprintf"))
+                })
+                .unwrap_or(false);
+            let plain = !fc.args.iter().any(|a| a.unpack() || a.name.is_some());
+            let format = fc.args.first().and_then(|a| a.value());
+            match format.map(|f| &f.kind) {
+                Some(ExprKind::String(format)) if is_sprintf && plain => {
+                    let args: Vec<&Expr> = fc.args[1..].iter().filter_map(|a| a.value()).collect();
+                    format_parts(format.as_str(), &args, out);
+                }
+                _ => out.push(CommandPart::Value(expr)),
+            }
+        }
+        _ => crate::security::command_parts(expr, out),
+    }
+}
+
+/// The literal text and `%s` arguments of a `sprintf()` format; other conversions print a number.
+fn format_parts<'e>(
+    format: &'e str,
+    args: &[&'e Expr],
+    out: &mut Vec<crate::security::CommandPart<'e>>,
+) {
+    use crate::security::CommandPart;
+    let bytes = format.as_bytes();
+    let (mut next_arg, mut literal_start, mut i) = (0, 0, 0);
+    while i < bytes.len() {
+        if bytes[i] != b'%' {
+            i += 1;
+            continue;
+        }
+        out.push(CommandPart::Text(&format[literal_start..i]));
+        if bytes.get(i + 1) == Some(&b'%') {
+            out.push(CommandPart::Text("%"));
+            i += 2;
+            literal_start = i;
+            continue;
+        }
+        let mut j = i + 1;
+        while j < bytes.len() && !bytes[j].is_ascii_alphabetic() {
+            j += 1;
+        }
+        let spec = &format[i + 1..j.min(bytes.len())];
+        let index = match spec.split_once('$') {
+            Some((position, _)) => position
+                .parse::<usize>()
+                .ok()
+                .and_then(|p| p.checked_sub(1)),
+            None => {
+                next_arg += 1;
+                Some(next_arg - 1)
+            }
+        };
+        match (bytes.get(j), index.and_then(|n| args.get(n))) {
+            (Some(b's'), Some(arg)) => out.push(CommandPart::Value(arg)),
+            _ => out.push(CommandPart::Text("0")),
+        }
+        i = j + 1;
+        literal_start = i.min(bytes.len());
+    }
+    out.push(CommandPart::Text(&format[literal_start.min(bytes.len())..]));
 }
 
 /// Clear a variable's taint where `cond` evaluating to `holds` proves it falsy (`!$x`, `empty($x)`):

@@ -236,6 +236,12 @@ pub fn is_framework_request_source(
             | "geturi"
             | "getrequesttarget"
     );
+    let other_framework = OTHER_FRAMEWORK_REQUESTS
+        .iter()
+        .any(|(class, methods)| methods.contains(&method_lower) && is_a(class));
+    if other_framework {
+        return true;
+    }
     // Most method names are no accessor of any request type: skip the hierarchy walks.
     if !(symfony_accessor || server_request_accessor) {
         return false;
@@ -246,6 +252,112 @@ pub fn is_framework_request_source(
     // A plain `RequestInterface` is an outgoing client request: its data is the caller's own.
     server_request_accessor && is_a("Psr\\Http\\Message\\ServerRequestInterface")
 }
+
+/// Request classes of other frameworks, with their accessors returning client data.
+/// Joomla's `Input::get()` is left out: it keeps only `[A-Za-z0-9._-]` by default.
+const OTHER_FRAMEWORK_REQUESTS: &[(&str, &[&str])] = &[
+    (
+        "yii\\web\\Request",
+        &[
+            "get",
+            "post",
+            "getqueryparam",
+            "getqueryparams",
+            "getbodyparam",
+            "getbodyparams",
+            "getrawbody",
+            "getquerystring",
+            "geturl",
+            "getabsoluteurl",
+            "getpathinfo",
+            "getuseragent",
+            "getreferrer",
+            "getauthuser",
+            "getauthpassword",
+        ],
+    ),
+    (
+        "CodeIgniter\\HTTP\\IncomingRequest",
+        &[
+            "getget",
+            "getpost",
+            "getvar",
+            "getgetpost",
+            "getpostget",
+            "getcookie",
+            "getjson",
+            "getjsonvar",
+            "getrawinput",
+            "getrawinputvar",
+            "getbody",
+            "getheaderline",
+            "getuseragent",
+            "getpath",
+        ],
+    ),
+    (
+        "CI_Input",
+        &[
+            "get",
+            "post",
+            "get_post",
+            "post_get",
+            "cookie",
+            "input_stream",
+            "request_headers",
+            "get_request_header",
+            "user_agent",
+        ],
+    ),
+    (
+        "Cake\\Http\\ServerRequest",
+        &[
+            "getdata",
+            "getquery",
+            "getparam",
+            "getcookie",
+            "input",
+            "referer",
+            "getpath",
+        ],
+    ),
+    (
+        "Laminas\\Http\\Request",
+        &[
+            "getquery",
+            "getpost",
+            "getcookie",
+            "getfiles",
+            "getcontent",
+            "geturistring",
+            "getrequesturi",
+        ],
+    ),
+    (
+        "Joomla\\Input\\Input",
+        &[
+            "getstring",
+            "getraw",
+            "gethtml",
+            "getarray",
+            "getpath",
+            "getusername",
+            "getbase64",
+        ],
+    ),
+    (
+        "JInput",
+        &[
+            "getstring",
+            "getraw",
+            "gethtml",
+            "getarray",
+            "getpath",
+            "getusername",
+            "getbase64",
+        ],
+    ),
+];
 
 /// Kinds a request accessor's result can't carry.
 pub(super) fn request_source_safe_kinds(method_lower: &str) -> Taint {

@@ -1,7 +1,7 @@
 use crate::ast_ext::ArgExt as _;
 use std::sync::Arc;
 
-use php_ast::owned::{ExprKind, MethodCallExpr};
+use php_ast::owned::{Expr, ExprKind, MethodCallExpr};
 use php_ast::Span;
 
 use crate::narrowing::{extract_any_prop_access, extract_expr_guard_key};
@@ -1782,37 +1782,21 @@ fn resolve_method_return<'a>(
             );
         }
 
-        // OOP database sink check (M19 parity with call/function.rs's
-        // procedural classify_sink): $pdo->query($sql) etc.
-        if let Some(sink_kind) = classify_method_sink(ea.db, fqcn.as_ref(), method_name) {
-            // The statement comes first; later arguments are options and bound parameters.
-            if let Some(value) = call.args.first().and_then(|arg| arg.value()) {
-                let issue = sink_kind.issue();
-                if reaches_sink(
-                    value,
-                    sink_kind.taint(),
-                    &issue,
-                    ctx,
-                    ea.db,
-                    &ea.file,
-                    ea.taint_summary,
-                ) {
-                    ea.emit_taint(issue, span, value, sink_kind.taint(), ctx);
-                }
-            }
-        }
+        check_receiver_sinks(
+            ea,
+            fqcn.as_ref(),
+            &method_name_lower,
+            &call.object,
+            &call.args,
+            ctx,
+            span,
+        );
 
         if let Some(filter) =
             crate::taint::mongo_filter_arg(ea.db, fqcn.as_ref(), &method_name_lower, &call.args)
         {
             crate::taint::check_mongo_filter(ea, filter, ctx, span);
         }
-        let file = ea.file.clone();
-        let values = crate::security_value::Values {
-            ctx: &*ctx,
-            db: ea.db,
-            file: &file,
-        };
         crate::security::check_like_parameter(
             ea,
             fqcn.as_ref(),
@@ -1829,30 +1813,6 @@ fn resolve_method_return<'a>(
         ) {
             crate::security::check_outgoing_host(ea, url, ctx, span);
         }
-        let sink_values = crate::taint::method_sink_value(
-            ea.db,
-            fqcn.as_ref(),
-            &method_name_lower,
-            &call.object,
-            &call.args,
-            &values,
-        );
-        for (value, kind) in sink_values {
-            let issue = kind.issue();
-            if reaches_sink(
-                value,
-                kind.taint(),
-                &issue,
-                ctx,
-                ea.db,
-                &ea.file,
-                ea.taint_summary,
-            ) {
-                ea.emit_taint(issue, span, value, kind.taint(), ctx);
-                break;
-            }
-        }
-
         let returns_generic_static = super::args::has_generic_static(&resolved.return_ty_raw);
         let returns_this = matches!(
             resolved.return_ty_raw.types.as_slice(),
@@ -2452,4 +2412,58 @@ fn intersection_lacks_method(
             && !crate::db::has_method_in_chain(ea.db, &fqcn, "__call")
             && !ctx.is_method_guarded(guard_key.clone(), &fqcn, &method_lc)
     })
+}
+
+/// Sinks of a call on an object of class `fqcn`: `$pdo->query($sql)`, or `parent::prepare($sql)`
+/// inside a `PDO` subclass.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn check_receiver_sinks(
+    ea: &mut ExpressionAnalyzer<'_>,
+    fqcn: &str,
+    method_name_lower: &str,
+    receiver: &Expr,
+    args: &[php_ast::owned::Arg],
+    ctx: &FlowState,
+    span: Span,
+) {
+    if let Some(sink_kind) = classify_method_sink(ea.db, fqcn, method_name_lower) {
+        // The statement comes first; later arguments are options and bound parameters.
+        if let Some(value) = args.first().and_then(|arg| arg.value()) {
+            let issue = sink_kind.issue();
+            if reaches_sink(
+                value,
+                sink_kind.taint(),
+                &issue,
+                ctx,
+                ea.db,
+                &ea.file,
+                ea.taint_summary,
+            ) {
+                ea.emit_taint(issue, span, value, sink_kind.taint(), ctx);
+            }
+        }
+    }
+    let file = ea.file.clone();
+    let values = crate::security_value::Values {
+        ctx,
+        db: ea.db,
+        file: &file,
+    };
+    let sink_values =
+        crate::taint::method_sink_value(ea.db, fqcn, method_name_lower, receiver, args, &values);
+    for (value, kind) in sink_values {
+        let issue = kind.issue();
+        if reaches_sink(
+            value,
+            kind.taint(),
+            &issue,
+            ctx,
+            ea.db,
+            &ea.file,
+            ea.taint_summary,
+        ) {
+            ea.emit_taint(issue, span, value, kind.taint(), ctx);
+            break;
+        }
+    }
 }

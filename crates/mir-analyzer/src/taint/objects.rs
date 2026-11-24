@@ -97,10 +97,11 @@ pub fn param_key_labels(expr: &Expr, key_taint: Taint, ctx: &FlowState) -> Taint
     let ExprKind::Variable(var) = &unwrap_parens(expr).kind else {
         return key_taint;
     };
-    let parts = ctx.param_parts(var);
+    // Keys of an element of the argument aren't the argument's own keys.
+    let wholes = ctx.param_wholes(var);
     (0..MAX_TRACKED_PARAMS)
         .filter(|param| {
-            parts.intersects(Taint::param(*param)) && !key_taint.param_kinds(*param).is_empty()
+            wholes.intersects(Taint::param(*param)) && !key_taint.param_kinds(*param).is_empty()
         })
         .fold(key_taint, |out, param| match ctx.key_label_slot(param) {
             Some(slot) => out.without_label(param) | Taint::label(slot, out.param_kinds(param)),

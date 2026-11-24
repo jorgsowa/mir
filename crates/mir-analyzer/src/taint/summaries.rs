@@ -732,7 +732,8 @@ impl TaintSummary {
         if self.is_object_guard(slot) {
             object_arg_taint(arg, ctx, db, file)
         } else if self.is_key_label(slot) {
-            iteration_key_taint(arg, value_taint(arg, ctx, db, file), ctx, db, file)
+            let keys = iteration_key_taint(arg, value_taint(arg, ctx, db, file), ctx, db, file);
+            super::objects::param_key_labels(arg, keys, ctx)
         } else if self.element_label(slot).is_some() {
             self.element_labels
                 .iter()

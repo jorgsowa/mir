@@ -77,6 +77,8 @@ struct DeclFacts {
     returns_host_derived: bool,
     /// The body checks `Request::getTrustedHosts()`, so its `Host` header is an allowed host.
     checks_trusted_hosts: bool,
+    /// The body's first statement is a `throw`.
+    throws_first: bool,
 }
 
 impl DeclFacts {
@@ -90,6 +92,7 @@ impl DeclFacts {
             && !self.returns_mac_digest
             && !self.returns_host_derived
             && !self.checks_trusted_hosts
+            && !self.throws_first
     }
 }
 
@@ -402,6 +405,11 @@ fn scan_method(
         }
     }
     let _ = crate::recursion::walk_block(&mut scan, body);
+    scan.facts.throws_first = body.stmts.first().is_some_and(|stmt| match &stmt.kind {
+        StmtKind::Throw(_) => true,
+        StmtKind::Expression(e) => matches!(e.kind, ExprKind::Throw(_)),
+        _ => false,
+    });
     if !scan.facts.is_empty() {
         let name = crate::util::php_ident_lowercase(method.name.as_str().unwrap_or(""));
         facts
@@ -904,12 +912,26 @@ impl Scan<'_> {
             ExprKind::StaticMethodCall(smc) => {
                 match (self.class_name(&smc.class), &smc.method.kind) {
                     (Some(class), ExprKind::Identifier(name)) => {
-                        crate::taint::static_method_sink_kind(
-                            self.db,
-                            class.as_str(),
-                            &crate::util::php_ident_lowercase(name),
-                        )
-                        .is_some()
+                        let method = crate::util::php_ident_lowercase(name);
+                        let on_this = smc.class.kind.name_bare().is_some_and(|n| {
+                            ["self", "static", "parent"]
+                                .iter()
+                                .any(|k| n.eq_ignore_ascii_case(k))
+                        });
+                        crate::taint::static_method_sink_kind(self.db, class.as_str(), &method)
+                            .is_some()
+                            || on_this
+                                && (crate::taint::classify_method_sink(
+                                    self.db,
+                                    class.as_str(),
+                                    &method,
+                                )
+                                .is_some()
+                                    || crate::taint::may_be_method_sink(
+                                        self.db,
+                                        class.as_str(),
+                                        &method,
+                                    ))
                     }
                     _ => true,
                 }
@@ -1392,6 +1414,60 @@ fn own_callee_decl(
         callee.as_str(),
     )?;
     method_decl(db, file.path(db), callee_owner.as_ref(), callee.as_str())
+}
+
+/// Methods PHP calls on an object `unserialize()` creates.
+const UNSERIALIZE_MAGIC: [&str; 4] = ["__destruct", "__wakeup", "__unserialize", "__tostring"];
+
+/// Whether `unserialize()` can't create a `class` object: its `__wakeup()` or `__unserialize()`
+/// throws first thing.
+pub(crate) fn refuses_unserialize(db: &dyn MirDatabase, from: &str, class: &str) -> bool {
+    ["__wakeup", "__unserialize"].iter().any(|magic| {
+        let decl = crate::db::find_method_in_chain(db, crate::db::Fqcn::from_str(db, class), magic)
+            .and_then(|(owner, _)| method_decl(db, from, owner.as_ref(), magic));
+        decl_fact(db, decl, |facts| facts.throws_first)
+    })
+}
+
+/// Whether a method of `class` that PHP calls on an unserialized object reaches
+/// `class::method_lower` through calls on `$this`.
+pub(crate) fn runs_from_unserialize_magic(
+    db: &dyn MirDatabase,
+    from: &str,
+    class: &str,
+    method_lower: &str,
+) -> bool {
+    let fqcn = crate::db::Fqcn::from_str(db, class);
+    let Some(target) = crate::db::find_method_in_chain(db, fqcn, method_lower)
+        .and_then(|(owner, _)| method_decl(db, from, owner.as_ref(), method_lower))
+    else {
+        return false;
+    };
+    let mut pending: Vec<(SourceFile, DeclKey)> = UNSERIALIZE_MAGIC
+        .iter()
+        .filter_map(|magic| {
+            let (owner, _) = crate::db::find_method_in_chain(db, fqcn, magic)?;
+            method_decl(db, from, owner.as_ref(), magic)
+        })
+        .collect();
+    let mut seen: Vec<(SourceFile, DeclKey)> = Vec::new();
+    while let Some(decl) = pending.pop() {
+        if decl == target {
+            return true;
+        }
+        if seen.contains(&decl) || seen.len() >= 32 {
+            continue;
+        }
+        seen.push(decl);
+        let facts = file_source_facts(db, decl.0);
+        let Some(facts) = facts.decls.get(&decl.1) else {
+            continue;
+        };
+        for (callee, _) in &facts.own_calls {
+            pending.extend(own_callee_decl(db, decl.0, *callee));
+        }
+    }
+    false
 }
 
 /// Whether `owner::method_lower` may store source data in a property, directly

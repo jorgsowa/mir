@@ -1002,7 +1002,7 @@ fn unserializes_any_class(
             .intersects(crate::taint::Taint::UNSERIALIZE)
 }
 
-/// Report a magic method that runs on unserialized objects passing `$this->prop` to a sink.
+/// Report a method that runs on unserialized objects passing `$this->prop` to a sink.
 pub(crate) fn check_gadget_sinks(
     ea: &mut crate::expr::ExpressionAnalyzer<'_>,
     sink_values: &[(&Expr, crate::taint::SinkKind)],
@@ -1013,7 +1013,6 @@ pub(crate) fn check_gadget_sinks(
     let (Some(method), Some(class)) = (&ctx.current_method_name, &ctx.self_fqcn) else {
         return;
     };
-    let runs_on_unserialized = runs_on_unserialized(method);
     let reaches_gadget_sink = sink_values.iter().any(|(value, kind)| {
         matches!(
             kind,
@@ -1025,7 +1024,7 @@ pub(crate) fn check_gadget_sinks(
                 | SinkKind::Sql
         ) && copies_this_property(value)
     });
-    if runs_on_unserialized && reaches_gadget_sink {
+    if reaches_gadget_sink && runs_on_unserialized_object(ea, class, method) {
         ea.emit(
             mir_issues::IssueKind::UnserializeGadget {
                 class: class.to_string(),
@@ -1044,6 +1043,19 @@ fn runs_on_unserialized(method: &str) -> bool {
         .any(|m| method.eq_ignore_ascii_case(m))
 }
 
+/// Whether `class::method` runs on an object `unserialize()` creates: a magic method, or one
+/// they call on `$this`, of a class `unserialize()` accepts.
+fn runs_on_unserialized_object(
+    ea: &crate::expr::ExpressionAnalyzer<'_>,
+    class: &str,
+    method: &str,
+) -> bool {
+    let method = crate::util::php_ident_lowercase(method);
+    (runs_on_unserialized(&method)
+        || crate::db::taint_sources::runs_from_unserialize_magic(ea.db, &ea.file, class, &method))
+        && !crate::db::taint_sources::refuses_unserialize(ea.db, &ea.file, class)
+}
+
 fn emit_gadget(
     ea: &mut crate::expr::ExpressionAnalyzer<'_>,
     class: &str,
@@ -1060,7 +1072,7 @@ fn emit_gadget(
     );
 }
 
-/// Report a magic method that runs on unserialized objects calling a method on a property
+/// Report a method that runs on unserialized objects calling a method on a property
 /// without a native type, `$this->storage->delete()` in `__destruct()`: an unserialized
 /// payload puts any object there, so the call pivots the gadget chain to any class's method.
 pub(crate) fn check_gadget_pivot(
@@ -1072,9 +1084,6 @@ pub(crate) fn check_gadget_pivot(
     let (Some(method), Some(class)) = (&ctx.current_method_name, &ctx.self_fqcn) else {
         return;
     };
-    if !runs_on_unserialized(method) {
-        return;
-    }
     let (ExprKind::PropertyAccess(pa) | ExprKind::NullsafePropertyAccess(pa)) = &receiver.kind
     else {
         return;
@@ -1098,7 +1107,11 @@ pub(crate) fn check_gadget_pivot(
                 .iter()
                 .any(|a| matches!(a, mir_types::Atomic::TMixed | mir_types::Atomic::TObject))
         });
-    if !def.is_static && !def.from_docblock && accepts_any_object {
+    if !def.is_static
+        && !def.from_docblock
+        && accepts_any_object
+        && runs_on_unserialized_object(ea, class, method)
+    {
         emit_gadget(ea, class, method, span);
     }
 }

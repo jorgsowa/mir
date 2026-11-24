@@ -57,7 +57,19 @@ pub fn exact_key_names(
         ExprKind::FunctionCall(fc) => match keyed_builtin(fc, db, file) {
             Some((keys, _)) => Some(value_taint(keys, ctx, db, file)),
             None if compact_key_taints(fc, ctx, db, file).is_some() => Some(Taint::NONE),
-            None => call_keys_taint(expr, false, ctx, db, file),
+            None => match key_subset_of(fc, db, file) {
+                Some(array) => {
+                    let keys = iteration_key_taint(
+                        array,
+                        value_taint(array, ctx, db, file),
+                        ctx,
+                        db,
+                        file,
+                    );
+                    Some(param_key_labels(array, keys, ctx))
+                }
+                None => call_keys_taint(expr, false, ctx, db, file),
+            },
         },
         ExprKind::MethodCall(_)
         | ExprKind::NullsafeMethodCall(_)
@@ -74,6 +86,33 @@ pub fn exact_key_names(
         }
         _ => None,
     }
+}
+
+/// The array whose keys a builtin's result keeps a subset of: `array_filter($a)`.
+fn key_subset_of<'e>(
+    fc: &'e php_ast::owned::FunctionCallExpr,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Option<&'e Expr> {
+    let first = fc
+        .args
+        .first()
+        .filter(|a| !a.unpack() && a.name.is_none())?;
+    let function = fc.name.kind.function_ref(db, file)?;
+    let name = crate::util::php_ident_lowercase(function.global_name(db, file)?);
+    matches!(
+        name.as_str(),
+        "array_filter"
+            | "array_unique"
+            | "array_diff"
+            | "array_diff_key"
+            | "array_diff_assoc"
+            | "array_intersect"
+            | "array_intersect_key"
+            | "array_intersect_assoc"
+    )
+    .then(|| first.value())
+    .flatten()
 }
 
 /// What a builtin building an array from keys takes them from, and its values from:

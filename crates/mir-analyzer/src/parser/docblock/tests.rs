@@ -1057,6 +1057,18 @@ fn return_description_follows_the_type() {
 }
 
 #[test]
+fn return_tag_without_type_on_its_line_has_no_type() {
+    let parsed = DocblockParser::parse("/**\n * @return\n *   The properly-prefixed string.\n */");
+    assert!(parsed.return_type.is_none());
+    assert!(parsed.invalid_annotations.is_empty());
+    let parsed = DocblockParser::parse("/**\n * @return string\n *   The string.\n */");
+    assert!(parsed.return_type.is_some());
+    assert!(DocblockParser::parse("/** @return */")
+        .return_type
+        .is_none());
+}
+
+#[test]
 fn throws_description_applies_to_each_union_member() {
     let parsed = DocblockParser::parse_with_descriptions("/** @throws A|B When broken */");
     let described: Vec<_> = parsed

@@ -93,6 +93,16 @@ impl DocblockParser {
                     }
                 }
                 "return" | "psalm-return" | "phpstan-return" => {
+                    // `@return` alone on its line, with only a description below, gives no type.
+                    let typed_on_tag_line = text
+                        .get(prev_tag_span.0 as usize..prev_tag_span.1 as usize)
+                        .and_then(|head| head.trim_start().strip_prefix('@'))
+                        .is_some_and(|head| {
+                            !head[tag.name.len().min(head.len())..].trim().is_empty()
+                        });
+                    if !typed_on_tag_line {
+                        continue;
+                    }
                     if let Some(body_str) = body_text(tag.body.as_ref()) {
                         let ty_s = extract_return_type(&body_str);
                         if let Some(msg) = validate_type_str(&ty_s, "return") {

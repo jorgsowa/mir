@@ -489,6 +489,18 @@ impl CallAnalyzer {
                 ea.emit_taint(issue, span, value, kind.taint(), ctx);
             }
         }
+        // `parent::prepare($sql)` calls the method on `$this`.
+        if is_self_static_or_parent_keyword {
+            super::method::check_receiver_sinks(
+                ea,
+                &fqcn,
+                &method_name_lower,
+                &call.class,
+                &call.args,
+                ctx,
+                span,
+            );
+        }
 
         // Pre-mark by-reference argument variables as defined before evaluating
         // the arguments, so passing an undefined variable to an out-param (e.g.
