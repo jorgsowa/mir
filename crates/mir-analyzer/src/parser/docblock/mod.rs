@@ -142,6 +142,18 @@ impl DocblockParser {
                         }
                     }
                 }
+                "global" => {
+                    if let Some((ty_s, name)) =
+                        body_text(tag.body.as_ref()).and_then(|b| parse_param_line(&b))
+                    {
+                        if validate_type_str(&ty_s, "global").is_none() {
+                            result.globals.push((
+                                name.trim_start_matches('$').to_string(),
+                                parse_type_string(&ty_s),
+                            ));
+                        }
+                    }
+                }
                 "throws" | "psalm-throws" | "phpstan-throws" => {
                     if let Some(body_str) = body_text(tag.body.as_ref()) {
                         let first_word = body_str.split_whitespace().next().unwrap_or("");
@@ -793,6 +805,8 @@ pub struct ParsedDocblock {
     pub var_name: Option<String>,
     /// Every `@var` tag in docblock order, for statement-level annotations.
     pub var_tags: Vec<(Option<String>, Type)>,
+    /// `@global Type $name`: the type of a global variable the function imports.
+    pub globals: Vec<(String, Type)>,
     /// `@template T` / `@template T of Bound` / `@template-covariant T` / `@template-contravariant T`
     /// The last element is the optional `@template T = Default` default type.
     pub templates: Vec<(String, Option<Type>, Variance, Option<Type>)>,

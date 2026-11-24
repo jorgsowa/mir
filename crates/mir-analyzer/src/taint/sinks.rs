@@ -862,6 +862,52 @@ const JOOMLA_QUERY_CLASSES: &[&str] = &[
     "JDatabaseQuery",
 ];
 
+/// WordPress's `wpdb` query and escaping API, described here rather than by summaries of its
+/// bodies: the write helpers bind each value through a placeholder, and the column metadata
+/// its internals splice into statements can't be told apart from the values in a summary.
+pub fn is_modelled_sql_method(
+    db: &dyn crate::db::MirDatabase,
+    fqcn: &str,
+    method_lower: &str,
+) -> bool {
+    matches!(
+        method_lower,
+        "insert"
+            | "replace"
+            | "update"
+            | "delete"
+            | "_insert_replace_helper"
+            | "query"
+            | "prepare"
+            | "get_var"
+            | "get_row"
+            | "get_col"
+            | "get_results"
+            | "strip_invalid_text_for_column"
+            | "_escape"
+            | "escape"
+            | "_real_escape"
+    ) && (fqcn.eq_ignore_ascii_case("wpdb") || crate::db::extends_or_implements(db, fqcn, "wpdb"))
+}
+
+/// `wpdb` methods whose statement comes first: the query methods and the write helpers' table.
+fn is_wpdb_statement_method(method_lower: &str) -> bool {
+    matches!(
+        method_lower,
+        "query"
+            | "prepare"
+            | "get_var"
+            | "get_row"
+            | "get_col"
+            | "get_results"
+            | "insert"
+            | "replace"
+            | "update"
+            | "delete"
+            | "_insert_replace_helper"
+    )
+}
+
 /// Joomla query builder clauses taking raw SQL first. `join()` takes its type first.
 const JOOMLA_QUERY_CLAUSES: &[&str] = &[
     "select",
@@ -918,6 +964,15 @@ pub fn classify_method_sink(
             | "setquery"
             | "createstatement"
             | "execute"
+            | "get_var"
+            | "get_row"
+            | "get_col"
+            | "get_results"
+            | "insert"
+            | "replace"
+            | "update"
+            | "delete"
+            | "_insert_replace_helper"
     ) && !JOOMLA_QUERY_CLAUSES.contains(&method.as_str())
     {
         return None;
@@ -927,6 +982,11 @@ pub fn classify_method_sink(
     };
 
     if is_a("PDO") && matches!(method.as_str(), "query" | "exec" | "prepare") {
+        return Some(SinkKind::Sql);
+    }
+    // WordPress: `prepare()` escapes its placeholder values, not the statement around them, and
+    // the write helpers take the table first.
+    if is_a("wpdb") && is_wpdb_statement_method(&method) {
         return Some(SinkKind::Sql);
     }
     if is_a("mysqli")
@@ -965,6 +1025,15 @@ pub fn classify_method_sink(
                 | "setquery"
                 | "createstatement"
                 | "execute"
+                | "get_var"
+                | "get_row"
+                | "get_col"
+                | "get_results"
+                | "insert"
+                | "replace"
+                | "update"
+                | "delete"
+                | "_insert_replace_helper"
         )
         && !JOOMLA_QUERY_CLAUSES.contains(&method.as_str())
     {

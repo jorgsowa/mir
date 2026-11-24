@@ -486,11 +486,21 @@ pub fn args_value_taint(
 fn carrying_positions(lower_name: &str) -> Option<&'static [usize]> {
     Some(match lower_name {
         "get_debug_type" | "gettype" | "get_class" | "range" | "random_bytes" => &[],
-        // Only the first array contributes values; the rest are compared by key.
+        // Only the first array contributes values; the rest are compared against them.
         "array_intersect_key"
         | "array_diff_key"
         | "array_intersect_ukey"
         | "array_diff_ukey"
+        | "array_diff"
+        | "array_diff_assoc"
+        | "array_diff_uassoc"
+        | "array_udiff"
+        | "array_udiff_assoc"
+        | "array_intersect"
+        | "array_intersect_assoc"
+        | "array_intersect_uassoc"
+        | "array_uintersect"
+        | "array_uintersect_assoc"
         | "substr"
         | "mb_substr"
         | "iconv_substr"
@@ -1002,7 +1012,17 @@ pub fn expr_taint(
                     lower_name.as_str(),
                     "apply_filters" | "apply_filters_ref_array" | "apply_filters_deprecated"
                 ) {
-                    return crate::taint_guard::positional_arg(&fc.args, 1).map_or_else(
+                    let mut value = crate::taint_guard::positional_arg(&fc.args, 1);
+                    // `apply_filters_ref_array()` filters the first element of its arguments.
+                    if lower_name == "apply_filters_ref_array" {
+                        if let Some(ExprKind::Array(items)) = value.map(|v| &unwrap_parens(v).kind)
+                        {
+                            if let Some(first) = items.first().filter(|i| !i.is_spread()) {
+                                value = Some(first.value());
+                            }
+                        }
+                    }
+                    return value.map_or_else(
                         || args_taint(&fc.args, ctx, db, file),
                         |value| expr_taint(value, ctx, db, file),
                     );

@@ -73,6 +73,7 @@ impl DefinitionCollector<'_> {
         };
 
         let doc = self.parse_callable_docblock(decl.doc_comment.as_ref());
+        self.collect_doc_globals(&doc);
         let doc_span = decl
             .doc_comment
             .as_ref()

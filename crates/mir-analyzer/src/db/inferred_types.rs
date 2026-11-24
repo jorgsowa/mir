@@ -225,7 +225,9 @@ pub fn method_taint_summary(
     owner_fqcn: &str,
     method_name_lower: &str,
 ) -> Option<crate::taint::TaintSummary> {
-    if !db.taint_analysis() {
+    if !db.taint_analysis()
+        || crate::taint::is_modelled_sql_method(db, owner_fqcn, method_name_lower)
+    {
         return None;
     }
     let sf = crate::db::class_like_loc(db, Fqcn::from_str(db, owner_fqcn))?.file();

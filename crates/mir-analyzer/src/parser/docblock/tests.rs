@@ -1119,3 +1119,22 @@ fn int_mask_expansion_matches_a_union_built_by_add_type() {
         assert_eq!(expanded, built, "{members:?}");
     }
 }
+
+#[test]
+fn global_tag_gives_the_imported_variable_its_type() {
+    let doc = DocblockParser::parse(
+        "/**\n * @global wpdb $wpdb WordPress database abstraction object.\n * @global array $wp_filter\n * @global\n */",
+    );
+    let globals: Vec<_> = doc
+        .globals
+        .iter()
+        .map(|(name, ty)| (name.as_str(), ty.to_string()))
+        .collect();
+    assert_eq!(
+        globals,
+        [
+            ("wpdb", "wpdb".to_string()),
+            ("wp_filter", "array".to_string())
+        ]
+    );
+}

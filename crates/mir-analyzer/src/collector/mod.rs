@@ -2445,6 +2445,16 @@ impl<'a> DefinitionCollector<'a> {
         }
     }
 
+    /// Register the global variable types a function's `@global Type $name` tags declare.
+    fn collect_doc_globals(&mut self, doc: &crate::parser::ParsedDocblock) {
+        for (name, ty) in &doc.globals {
+            let resolved = self.resolve_union_doc(ty.clone());
+            self.slice
+                .global_vars
+                .push((Arc::from(name.as_str()), resolved));
+        }
+    }
+
     /// Scan a list of statements and register any `@var`-annotated `global`
     /// declarations. Used for function bodies where the visitor does not recurse.
     fn scan_stmts_for_global_vars(&mut self, stmts: &[php_ast::owned::Stmt]) {
@@ -2789,6 +2799,7 @@ impl<'a> DefinitionCollector<'a> {
         class_template_params: &[TemplateParam],
     ) -> Option<MethodDef> {
         let doc = self.parse_callable_docblock(m.doc_comment.as_ref());
+        self.collect_doc_globals(&doc);
 
         if let Some(c) = m.doc_comment.as_ref() {
             self.emit_docblock_issues(&doc, c.span.start);

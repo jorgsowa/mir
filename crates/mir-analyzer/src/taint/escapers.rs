@@ -451,7 +451,6 @@ pub(super) fn result_ignores_receiver(
 
 const SYMFONY_PARAMETER_BAG: &str = "Symfony\\Component\\HttpFoundation\\ParameterBag";
 
-/// Taint kinds an escaping or template-rendering method of a known class removes.
 const JOOMLA_DATABASE_DRIVERS: &[&str] = &[
     "Joomla\\Database\\DatabaseDriver",
     "Joomla\\Database\\DatabaseInterface",
@@ -466,6 +465,7 @@ pub fn is_joomla_database_driver(db: &dyn crate::db::MirDatabase, fqcn: &str) ->
     })
 }
 
+/// Taint kinds an escaping or template-rendering method of a known class removes.
 pub(super) fn sanitized_method_kinds(
     db: &dyn crate::db::MirDatabase,
     fqcn: &str,
@@ -481,6 +481,26 @@ pub(super) fn sanitized_method_kinds(
             return Some(Taint::ALL.without(Taint::CALLABLE))
         }
         _ => {}
+    }
+    if is_a("wpdb") {
+        match method_lower {
+            // The statement's own taint is reported at the call; values become quoted literals.
+            "prepare" | "_escape" | "escape" | "_real_escape" => return Some(Taint::SQL),
+            // Rows come from the database, not from the statement.
+            "query"
+            | "get_var"
+            | "get_row"
+            | "get_col"
+            | "get_results"
+            | "insert"
+            | "replace"
+            | "update"
+            | "delete"
+            | "_insert_replace_helper" => return Some(Taint::ALL),
+            // Removing invalid characters keeps the value's taint.
+            "strip_invalid_text_for_column" => return Some(Taint::NONE),
+            _ => {}
+        }
     }
     let escapes_sql = match method_lower {
         "quote" => is_a("PDO") || is_joomla_database_driver(db, fqcn),
