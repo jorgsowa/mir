@@ -591,6 +591,9 @@ impl<'a> StatementsAnalyzer<'a> {
                 );
             }
             if value_is_by_ref {
+                if let ExprKind::Variable(array) = &fe.expr.kind {
+                    entry.bind_element_ref(vname, array, None);
+                }
                 // By-reference iteration: writes to this variable always mutate
                 // the source array through the reference, so they are never dead.
                 entry.foreach_byref_var_names.insert(Name::from(vname));
@@ -687,6 +690,9 @@ impl<'a> StatementsAnalyzer<'a> {
                     iter.set_var(vname, value_ty.clone());
                     iter.clear_prop_taints(vname);
                     iter.taint_var_with_parts(vname, iterable_taint, value_parts);
+                    if let (true, ExprKind::Variable(array)) = (fe.by_ref, &fe.expr.kind) {
+                        iter.bind_element_ref(vname, array, None);
+                    }
                 } else {
                     sa.expr_analyzer(iter).assign_to_target(
                         &fe.value,

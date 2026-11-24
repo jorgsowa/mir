@@ -484,6 +484,9 @@ pub struct FlowState {
     pub param_slots: Arc<[Name]>,
     /// Bit per parameter slot whose argument this path proved isn't an array.
     pub non_array_params: u32,
+    /// Bits per parameter slot whose argument this path proved truthy, and proved falsy.
+    pub truthy_params: u32,
+    pub falsy_params: u32,
 
     /// Label slots each variable carries as (part of) that argument's own
     /// value rather than something computed from it; see `taint::param_parts`.
@@ -521,6 +524,8 @@ pub struct FlowState {
 
     /// Variables bound to one value by `=&`, each mapped to its group's root variable.
     pub var_refs: Arc<FxHashMap<Name, Name>>,
+    /// Variables bound by reference to an array element: the array and key, `None` for any one.
+    pub element_refs: Arc<FxHashMap<Name, (Name, Option<Name>)>>,
 
     /// Static properties that carry tainted (user-controlled) values at this
     /// point. Key: `(fqcn, prop_name)`, mirroring how `prop_refined`'s static
@@ -994,6 +999,8 @@ impl FlowState {
             byref_out_slots: Arc::default(),
             param_slots: Arc::default(),
             non_array_params: 0,
+            truthy_params: 0,
+            falsy_params: 0,
             param_parts: Arc::default(),
             param_wholes: Arc::default(),
             plain_vars: Arc::default(),
@@ -1004,6 +1011,7 @@ impl FlowState {
             local_prop_keys: Arc::default(),
             object_aliases: Arc::default(),
             var_refs: Arc::default(),
+            element_refs: Arc::default(),
             tainted_static_props: Arc::default(),
             ref_aliases: FxHashMap::default(),
             escaped_vars: Arc::default(),
@@ -2040,6 +2048,12 @@ impl FlowState {
 
     /// Replace the variable's taint; `Taint::NONE` clears it.
     pub fn set_var_taint(&mut self, name: &str, taint: Taint) {
+        self.set_own_var_taint(name, taint);
+        self.copy_taint_to_refs(name);
+    }
+
+    /// [`Self::set_var_taint`] of the variable alone, not what it is bound to by reference.
+    fn set_own_var_taint(&mut self, name: &str, taint: Taint) {
         let sym = Name::from(name.trim_start_matches('$'));
         remove_entry(&mut self.param_parts, &sym);
         remove_entry(&mut self.param_wholes, &sym);
@@ -2174,6 +2188,12 @@ impl FlowState {
 
     /// Replace an array variable's taint with known per-key taint.
     pub fn set_key_taints(&mut self, name: &str, keys: KeyTaint) {
+        self.set_own_key_taints(name, keys);
+        self.copy_taint_to_refs(name);
+    }
+
+    /// [`Self::set_key_taints`] of the variable alone, not what it is bound to by reference.
+    fn set_own_key_taints(&mut self, name: &str, keys: KeyTaint) {
         let sym = Name::from(name.trim_start_matches('$'));
         remove_entry(&mut self.param_parts, &sym);
         remove_entry(&mut self.param_wholes, &sym);
@@ -2483,33 +2503,78 @@ impl FlowState {
 
     /// `$name` is rebound, so it no longer shares a value with its reference group.
     pub fn unbind_ref(&mut self, name: &str) {
-        leave_group(&mut self.var_refs, Name::from(name.trim_start_matches('$')));
+        let sym = Name::from(name.trim_start_matches('$'));
+        leave_group(&mut self.var_refs, sym);
+        remove_entry(&mut self.element_refs, &sym);
     }
 
     /// Give every variable bound by reference to `$name` its current taint.
     pub fn copy_taint_to_refs(&mut self, name: &str) {
         let sym = Name::from(name.trim_start_matches('$'));
-        let Some(root) = self.var_refs.get(&sym).copied() else {
+        let root = self.var_refs.get(&sym).copied();
+        let element = self.element_refs.get(&sym).copied();
+        let prop = self.ref_aliases.get(&sym).copied();
+        if root.is_none() && element.is_none() && prop.is_none() {
             return;
-        };
-        let peers: Vec<Name> = self
-            .var_refs
-            .iter()
-            .filter(|(var, group)| **group == root && **var != sym)
-            .map(|(var, _)| *var)
-            .collect();
+        }
         let taint = self.var_taint(name);
-        let keys = self.tainted_keys.get(&sym).cloned();
-        let trail = self.taint_trails.get(&sym).cloned();
-        for peer in peers {
-            match &keys {
-                Some(keys) => self.set_key_taints(peer.as_str(), keys.clone()),
-                None => self.set_var_taint(peer.as_str(), taint),
-            }
-            if let Some(trail) = &trail {
-                Arc::make_mut(&mut self.taint_trails).insert(peer, trail.clone());
+        if let Some(root) = root {
+            let peers: Vec<Name> = self
+                .var_refs
+                .iter()
+                .filter(|(var, group)| **group == root && **var != sym)
+                .map(|(var, _)| *var)
+                .collect();
+            let keys = self.tainted_keys.get(&sym).cloned();
+            let trail = self.taint_trails.get(&sym).cloned();
+            for peer in peers {
+                match &keys {
+                    Some(keys) => self.set_own_key_taints(peer.as_str(), keys.clone()),
+                    None => self.set_own_var_taint(peer.as_str(), taint),
+                }
+                if let Some(trail) = &trail {
+                    Arc::make_mut(&mut self.taint_trails).insert(peer, trail.clone());
+                }
             }
         }
+        // A property alias may have been rebound on another path, so it only gains taint.
+        if let Some((object, prop)) = prop.filter(|_| !taint.is_empty()) {
+            self.taint_prop(object.as_str(), prop.as_str(), taint);
+        }
+        if let Some((array, key)) = element {
+            self.write_key_taint(array.as_str(), key, taint, key.is_some());
+        }
+    }
+
+    /// `$var = &$array[key]`: writes to `$var` reach that element, any element for `None`.
+    pub fn bind_element_ref(&mut self, var: &str, array: &str, key: Option<Name>) {
+        let var = Name::from(var.trim_start_matches('$'));
+        let mut at = Name::from(array.trim_start_matches('$'));
+        // No chain of element references may lead back to `var`.
+        for _ in 0..8 {
+            if at == var {
+                return;
+            }
+            match self.element_refs.get(&at) {
+                Some((next, _)) => at = *next,
+                None => break,
+            }
+        }
+        if self.element_refs.contains_key(&at) {
+            return;
+        }
+        Arc::make_mut(&mut self.element_refs)
+            .insert(var, (Name::from(array.trim_start_matches('$')), key));
+    }
+
+    /// The array element `$name` is bound to by reference.
+    pub fn element_ref(&self, name: &str) -> Option<(Name, Option<Name>)> {
+        if self.element_refs.is_empty() {
+            return None;
+        }
+        self.element_refs
+            .get(&Name::from(name.trim_start_matches('$')))
+            .copied()
     }
 
     /// Record that `a` and `b` may hold the same object.
@@ -2791,6 +2856,7 @@ impl FlowState {
         self.drop_guarded_defs_of(sym);
         self.clear_prop_taints(name);
         leave_group(&mut self.var_refs, sym);
+        remove_entry(&mut self.element_refs, &sym);
     }
 
     /// Clone this context to analyze a conditional branch (`if`, `elseif`,
@@ -3336,6 +3402,18 @@ impl FlowState {
                     .collect(),
             )
         };
+        result.element_refs = if Arc::ptr_eq(&if_ctx.element_refs, &else_ctx.element_refs) {
+            if_ctx.element_refs.clone()
+        } else {
+            Arc::new(
+                if_ctx
+                    .element_refs
+                    .iter()
+                    .filter(|(var, target)| else_ctx.element_refs.get(*var) == Some(*target))
+                    .map(|(var, target)| (*var, *target))
+                    .collect(),
+            )
+        };
 
         // Same conservative union for ref-aliases — once either branch
         // records `$x =& $this->prop;`, later code on the merged path must
@@ -3372,6 +3450,8 @@ impl FlowState {
         result.has_dynamic_tainted_var_def = dynamic_tainted_var_def;
         result.non_html_response = if_ctx.non_html_response && else_ctx.non_html_response;
         result.non_array_params = if_ctx.non_array_params & else_ctx.non_array_params;
+        result.truthy_params = if_ctx.truthy_params & else_ctx.truthy_params;
+        result.falsy_params = if_ctx.falsy_params & else_ctx.falsy_params;
         result.redirect_pending = if_ctx.redirect_pending.or(else_ctx.redirect_pending);
         result.redirect_fallthrough = if_ctx
             .redirect_fallthrough
@@ -3855,6 +3935,8 @@ impl FlowState {
             byref_out_slots,
             param_slots,
             non_array_params,
+            truthy_params,
+            falsy_params,
             tainted_static_props,
             param_names,
             byref_param_names,
@@ -3949,6 +4031,17 @@ impl FlowState {
                 if b.get(name) != Some(target) {
                     names.insert(*name);
                     names.insert(*target);
+                }
+            }
+        }
+        for (a, b) in [
+            (&self.element_refs, &other.element_refs),
+            (&other.element_refs, &self.element_refs),
+        ] {
+            for (name, target) in a.iter() {
+                if b.get(name) != Some(target) {
+                    names.insert(*name);
+                    names.insert(target.0);
                 }
             }
         }

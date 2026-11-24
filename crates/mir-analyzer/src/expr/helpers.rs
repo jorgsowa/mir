@@ -897,6 +897,48 @@ pub fn widen_array_with_value_and_key(
 /// index — except when the current type is a still-growable list shape and
 /// we're not inside a loop, in which case the shape simply gains one more
 /// property (see [`try_push_new_shape_key`]).
+/// `current` after a write of `new_value` to one of its existing elements, not knowing which.
+pub fn widen_existing_elements(current: &Type, new_value: &Type) -> Type {
+    let mut result = Type::empty();
+    result.possibly_undefined = current.possibly_undefined;
+    result.from_docblock = current.from_docblock;
+    for atomic in &current.types {
+        result.add_type(match atomic {
+            Atomic::TKeyedArray {
+                properties,
+                is_open,
+                is_list,
+            } => {
+                let mut widened = mir_types::KeyedProperties::clone(properties);
+                for property in widened.values_mut() {
+                    property.ty = Type::merge(&property.ty, new_value);
+                }
+                Atomic::TKeyedArray {
+                    properties: std::sync::Arc::new(widened),
+                    is_open: *is_open,
+                    is_list: *is_list,
+                }
+            }
+            Atomic::TArray { key, value } => Atomic::TArray {
+                key: key.clone(),
+                value: Box::new(Type::merge(value, new_value)),
+            },
+            Atomic::TNonEmptyArray { key, value } => Atomic::TNonEmptyArray {
+                key: key.clone(),
+                value: Box::new(Type::merge(value, new_value)),
+            },
+            Atomic::TList { value } => Atomic::TList {
+                value: Box::new(Type::merge(value, new_value)),
+            },
+            Atomic::TNonEmptyList { value } => Atomic::TNonEmptyList {
+                value: Box::new(Type::merge(value, new_value)),
+            },
+            other => other.clone(),
+        });
+    }
+    result
+}
+
 pub fn widen_array_as_list(
     current: &Type,
     new_value: &Type,

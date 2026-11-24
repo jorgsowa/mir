@@ -811,6 +811,11 @@ impl<'a> ExpressionAnalyzer<'a> {
         // parent's type rather than replacing it. A bare `null` becomes `mixed`,
         // matching the capture side (`widen_byref_capture`).
         for (name, captured_ty, opened_shape) in byref_captures {
+            // The closure may run, so what it writes through the reference reaches the caller.
+            let written = closure_ctx.var_taint(name).concrete();
+            if !written.is_empty() {
+                ctx.taint_var(name, written);
+            }
             let written_ty = closure_ctx.get_var(name);
             let (written_ty, captured_ty) = if opened_shape {
                 (

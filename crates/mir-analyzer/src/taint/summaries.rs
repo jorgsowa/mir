@@ -256,7 +256,7 @@ impl TaintSummary {
     /// Record a `return` of a value with `taint`, `parts` of whose label slots
     /// are (part of) an argument itself.
     pub fn record_return(&mut self, taint: Taint, parts: Taint) {
-        self.returned_unflagged |= taint.difference(taint.concrete());
+        self.returned_unflagged |= taint;
         self.returned_source |= taint.concrete();
         self.returns |= taint;
         self.return_parts |= parts;
@@ -283,8 +283,7 @@ impl TaintSummary {
         let unflagged = self.returned_unflagged;
         self.record_return(taint, parts);
         self.returned_unflagged = unflagged;
-        self.returns_if_flag
-            .push((param, value, taint.difference(taint.concrete())));
+        self.returns_if_flag.push((param, value, taint));
     }
 
     /// Label taint a call doesn't get back because its arguments rule out the flag they need.
@@ -1189,7 +1188,10 @@ pub fn flag_on_path(ctx: &FlowState) -> Option<(usize, bool)> {
             if ctx.written_after_declaration(name.as_str()) {
                 return None;
             }
-            let value = super::propagation::known_bool(&ctx.get_var(name.as_str()))?;
+            let bit = 1u32.checked_shl(param as u32).unwrap_or(0);
+            let value = super::propagation::known_bool(&ctx.get_var(name.as_str()))
+                .or_else(|| (ctx.truthy_params & bit != 0).then_some(true))
+                .or_else(|| (ctx.falsy_params & bit != 0).then_some(false))?;
             Some((param, value))
         })
 }

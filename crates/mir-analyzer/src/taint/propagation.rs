@@ -283,7 +283,7 @@ pub(super) fn user_call_taint(
     taint.without(escaped).restore(unescaped)
 }
 
-/// The bool a call passes for parameter `param`, its default when the call leaves it out.
+/// Whether what a call passes for parameter `param` is truthy, its default when left out.
 fn arg_flag(
     params: &[mir_codebase::DeclaredParam],
     args: &[php_ast::owned::Arg],
@@ -294,14 +294,30 @@ fn arg_flag(
     match bound.as_slice() {
         [] => match params.get(param)?.default_text.as_deref()? {
             d if d.eq_ignore_ascii_case("true") => Some(true),
-            d if d.eq_ignore_ascii_case("false") => Some(false),
+            d if d.eq_ignore_ascii_case("false") || d.eq_ignore_ascii_case("null") => Some(false),
             _ => None,
         },
         [arg] => match &unwrap_parens(arg).kind {
             ExprKind::Bool(value) => Some(*value),
-            ExprKind::Variable(name) => known_bool(&ctx.get_var(name)),
+            ExprKind::Null => Some(false),
+            ExprKind::Int(value) => Some(*value != 0),
+            ExprKind::String(value) => Some(!value.is_empty() && value.as_str() != "0"),
+            ExprKind::Array(elements) => Some(!elements.is_empty()),
+            ExprKind::Variable(name) => known_truthiness(&ctx.get_var(name)),
             _ => None,
         },
+        _ => None,
+    }
+}
+
+/// Whether every value of a type is truthy, or every one falsy.
+fn known_truthiness(ty: &mir_types::Type) -> Option<bool> {
+    if ty.types.is_empty() || ty.possibly_undefined {
+        return None;
+    }
+    match (ty.can_be_truthy(), ty.can_be_falsy()) {
+        (true, false) => Some(true),
+        (false, true) => Some(false),
         _ => None,
     }
 }

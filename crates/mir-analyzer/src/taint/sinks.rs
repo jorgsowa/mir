@@ -1549,6 +1549,27 @@ pub fn note_non_array_param(cond: &Expr, holds: bool, ctx: &mut FlowState) {
     }
 }
 
+/// Record a parameter still holding its argument as truthy or falsy where `$param` is `holds`.
+pub fn note_param_truthiness(cond: &Expr, holds: bool, ctx: &mut FlowState) {
+    if !ctx.summarizing_taint {
+        return;
+    }
+    let ExprKind::Variable(var) = &unwrap_parens(cond).kind else {
+        return;
+    };
+    if ctx.written_after_declaration(var) {
+        return;
+    }
+    let var = var.trim_start_matches('$');
+    if let Some(slot) = ctx.param_slots.iter().position(|p| p.as_str() == var) {
+        if holds {
+            ctx.truthy_params |= 1 << slot;
+        } else {
+            ctx.falsy_params |= 1 << slot;
+        }
+    }
+}
+
 /// Record that a variable can't start with `-` where `cond` evaluating to `holds` proves it:
 /// `!str_starts_with($x, '-')`, `$x[0] !== '-'`, `str_starts_with($x, 'https://')`.
 pub fn mark_dash_checked(cond: &Expr, holds: bool, ctx: &mut FlowState) {

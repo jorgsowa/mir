@@ -904,6 +904,13 @@ impl<'a> ExpressionAnalyzer<'a> {
                                 ));
                                 ctx.bind_ref(name, source);
                             }
+                            (true, ExprKind::ArrayAccess(aa)) => {
+                                ctx.unbind_ref(name);
+                                if let ExprKind::Variable(array) = &aa.array.kind {
+                                    let key = literal_key_name(aa.index.as_ref());
+                                    ctx.bind_element_ref(name, array, key);
+                                }
+                            }
                             (true, _) => ctx.unbind_ref(name),
                             (false, _) => {}
                         }
@@ -2085,6 +2092,30 @@ impl<'a> ExpressionAnalyzer<'a> {
                     crate::symbol::ReferenceKind::Variable(std::sync::Arc::from(name_str.as_str())),
                     ty.clone(),
                 );
+                if let Some((array, key)) = ctx
+                    .element_ref(&name_str)
+                    .filter(|(array, _)| ctx.var_is_defined(array.as_str()))
+                {
+                    let current = ctx.get_var(array.as_str());
+                    let updated = match key {
+                        Some(key) => {
+                            let key = key.as_str().parse::<i64>().map_or_else(
+                                |_| mir_types::ArrayKey::String(std::sync::Arc::from(key.as_str())),
+                                mir_types::ArrayKey::Int,
+                            );
+                            super::helpers::widen_array_with_value_and_key(
+                                &current,
+                                &ty,
+                                &Type::array_key(),
+                                Some(&key),
+                                ctx.inside_loop,
+                                None,
+                            )
+                        }
+                        None => super::helpers::widen_existing_elements(&current, &ty),
+                    };
+                    ctx.set_var(array.as_str(), updated);
+                }
                 ctx.set_var(&name_str, ty);
                 let (line, col_start) = self.offset_to_line_col(target.span.start);
                 let (line_end, col_end) = self.offset_to_line_col(target.span.end);
