@@ -152,7 +152,7 @@
 //! - A fixture with no file section at all fails immediately.
 //! - `===config===` must appear **at most once** per fixture.
 //! - The `===config===` body must be a `<mir>` document using only supported options:
-//!   root attribute `memoizeMethodCallResults`, and the children `<phpVersion>` (also
+//!   root attributes `memoizeMethodCallResults` and `taintPublicApi`, and the children `<phpVersion>` (also
 //!   accepted as a root attribute), `<findUnusedCode>`, `<findUnusedVariables>`, `<fileExtensions>`, `<issueHandlers>`,
 //!   `<stubs>` and `<projectFiles>`. Anything else fails the test.
 //! - `<phpVersion>` is parsed via [`std::str::FromStr`] on [`PhpVersion`] (same parser as the
@@ -220,6 +220,7 @@ struct FixtureConfig {
     /// Paths (relative to temp dir) to pass as `analyzer.stub_dirs`.
     stub_dirs: Vec<String>,
     memoize_method_call_results: bool,
+    taint_public_api: bool,
     /// `<forbiddenFunctions><function name="..."/>` entries.
     forbidden_functions: Vec<String>,
     /// Raw `<fileExtensions>` entries; normalized by `PhpFileExtensions::new`.
@@ -763,9 +764,10 @@ fn parse_config_section(text: &str, path: &str) -> FixtureConfig {
                             "memoizeMethodCallResults" => {
                                 config.memoize_method_call_results = value == "true";
                             }
+                            "taintPublicApi" => config.taint_public_api = value == "true",
                             k if k.starts_with("xmlns") => {}
                             other => panic!(
-                                "fixture {path}: unsupported <mir> attribute {other:?} — supported: phpVersion, memoizeMethodCallResults"
+                                "fixture {path}: unsupported <mir> attribute {other:?} — supported: phpVersion, memoizeMethodCallResults, taintPublicApi"
                             ),
                         }
                     }
@@ -1627,6 +1629,7 @@ fn with_fixture_session<R>(
         && stub_dirs.is_empty()
         && !has_composer
         && !config.memoize_method_call_results
+        && !config.taint_public_api
         && config.forbidden_functions.is_empty()
         && session_pool_enabled();
 
@@ -1641,6 +1644,7 @@ fn with_fixture_session<R>(
     } else {
         let mut session = AnalysisSession::new(version)
             .with_memoize_method_call_results(config.memoize_method_call_results)
+            .with_public_api_taint(config.taint_public_api)
             .with_forbidden_functions(config.forbidden_functions.clone());
         if std::env::var_os("MIR_TEST_NO_STUB_CACHE").is_none() {
             session = session.with_cache_dir(&fixture_stub_cache_dir());

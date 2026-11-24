@@ -51,6 +51,7 @@ You can also point to a config file explicitly with `-c`. An existing
 | `<findUnusedCode>` | Enable dead-code detection (`true`/`false`). Default: `false`. |
 | `<findUnusedVariables>` | Enable unused-variable checking (`true`/`false`). Default: `false`. |
 | `memoizeMethodCallResults` attribute | Assume repeated zero-argument method calls on the same object return the same value, so narrowing `$a->b()` holds for later calls. Default: `false`. |
+| `taintPublicApi` attribute | Treat the string, array and untyped parameters of public functions and methods as taint sources, to audit a library that has no request entry points of its own. Same as `--taint-public-api`. Default: `false`. |
 | `<stubs>` | Extra stub files (`<file name="..."/>`) or directories (`<directory name="..."/>`) to load. Stubs take precedence over vendor definitions. |
 | `<forbiddenFunctions>` | `<function name="..."/>` entries reported as `ForbiddenCode` when called. |
 | `<plugins>` | Plugins to load. See [Plugins](#plugins). |
@@ -110,6 +111,7 @@ CLI flags always override values from the config file.
 | `--error-level <1-8>` | from config | Strictness, 1 (strictest) to 8 (most lenient). |
 | `--find-dead-code` | from config | Report unused code, like `<findUnusedCode>true</findUnusedCode>`. |
 | `--no-taint` | off | Skip taint analysis. |
+| `--taint-public-api` | off | Treat parameters of public functions and methods as taint sources. |
 | `--audit <PROFILE>` | none | Report an audit profile's opt-in issue kinds, such as `deserialization`. See [Deserialization review](#deserialization-review). |
 | `--baseline <FILE>` | auto | Suppress known issues from a baseline XML. Auto-discovers `mir-baseline.xml`. |
 | `--set-baseline [FILE]` | `mir-baseline.xml` | Write all current issues to a baseline file and exit. |

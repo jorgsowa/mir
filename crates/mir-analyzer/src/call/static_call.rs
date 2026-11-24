@@ -309,6 +309,30 @@ impl CallAnalyzer {
         ctx: &mut FlowState,
         span: Span,
     ) -> Type {
+        let registers_route = match (
+            &call.method.kind,
+            call.class.kind.resolve_name_ref(ea.db, &ea.file),
+        ) {
+            (ExprKind::Identifier(method), Some(class)) => {
+                crate::taint::is_route_registration(class.as_str(), &method.to_ascii_lowercase())
+            }
+            _ => false,
+        };
+        if !registers_route {
+            return Self::analyze_static_method_call_inner(ea, call, ctx, span);
+        }
+        let outer = std::mem::replace(&mut ea.route_action_args, true);
+        let ty = Self::analyze_static_method_call_inner(ea, call, ctx, span);
+        ea.route_action_args = outer;
+        ty
+    }
+
+    fn analyze_static_method_call_inner<'a>(
+        ea: &mut ExpressionAnalyzer<'a>,
+        call: &StaticMethodCallExpr,
+        ctx: &mut FlowState,
+        span: Span,
+    ) -> Type {
         // `$obj::m()` dispatches on the object's class, which input cannot name.
         let object_receiver = match &call.class.kind {
             ExprKind::Variable(var) => {

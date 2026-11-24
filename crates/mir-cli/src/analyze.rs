@@ -54,7 +54,7 @@ pub fn run_composer_flow(
     let mut session = build_session(
         version,
         config.memoize_method_call_results,
-        !cli.no_taint,
+        TaintMode::of(cli, config),
         config.forbidden_functions.clone(),
         cache_dir,
         stub_files,
@@ -223,7 +223,7 @@ pub fn run_plain_flow(
     let mut session = build_session(
         version,
         config.memoize_method_call_results,
-        !cli.no_taint,
+        TaintMode::of(cli, config),
         config.forbidden_functions.clone(),
         cache_dir,
         stub_files,
@@ -339,10 +339,25 @@ fn resolve_php_version(config: &Config) -> PhpVersion {
         .unwrap_or(PhpVersion::LATEST)
 }
 
+#[derive(Clone, Copy)]
+struct TaintMode {
+    enabled: bool,
+    public_api: bool,
+}
+
+impl TaintMode {
+    fn of(cli: &Cli, config: &Config) -> Self {
+        TaintMode {
+            enabled: !cli.no_taint,
+            public_api: cli.taint_public_api || config.taint_public_api,
+        }
+    }
+}
+
 fn build_session(
     version: PhpVersion,
     memoize_method_call_results: bool,
-    taint_analysis: bool,
+    taint: TaintMode,
     forbidden_functions: Vec<String>,
     cache_dir: Option<PathBuf>,
     stub_files: Vec<PathBuf>,
@@ -350,7 +365,8 @@ fn build_session(
 ) -> AnalysisSession {
     let mut session = AnalysisSession::new(version)
         .with_memoize_method_call_results(memoize_method_call_results)
-        .with_taint_analysis(taint_analysis)
+        .with_taint_analysis(taint.enabled)
+        .with_public_api_taint(taint.public_api)
         .with_forbidden_functions(forbidden_functions);
     // User stubs must be configured BEFORE the cache is opened: the cache epoch
     // folds in the user-stub fingerprint, so it has to see them at open time.

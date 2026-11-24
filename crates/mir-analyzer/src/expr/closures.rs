@@ -550,6 +550,7 @@ impl<'a> ExpressionAnalyzer<'a> {
             c.is_static,
         );
         closure_ctx.is_generator = crate::body_analysis::body_has_yield(&c.body.stmts);
+        let route_action = std::mem::take(&mut self.route_action_args) && self.db.taint_analysis();
         // A non-static closure declared outside any class body doesn't get `$this`
         // injected by `for_function` (no `self_fqcn`), but it's still valid PHP for
         // it to reference `$this` if the closure is later rebound to an object via
@@ -776,6 +777,9 @@ impl<'a> ExpressionAnalyzer<'a> {
         sa.collect_resolved_navigation_facts = self.collect_resolved_navigation_facts;
         closure_ctx.summarizing_taint = ctx.summarizing_taint;
         crate::taint::label_params(&mut closure_ctx, params.iter().map(|p| p.name.as_ref()));
+        if route_action {
+            seed_route_action_params(&c.params, &mut closure_ctx);
+        }
         closure_ctx.byref_out_slots = crate::taint::byref_out_slots(&params);
         closure_ctx.param_slots = std::sync::Arc::default();
         sa.analyze_stmts(&c.body.stmts, &mut closure_ctx);
@@ -964,6 +968,7 @@ impl<'a> ExpressionAnalyzer<'a> {
         // See analyze_closure: propagate the enclosing scope's template params
         // so captured template-typed variables aren't misjudged as concrete.
         arrow_ctx.template_param_names = Arc::clone(&ctx.template_param_names);
+        let route_action = std::mem::take(&mut self.route_action_args) && self.db.taint_analysis();
         arrow_ctx.inherit_template_scope(ctx);
         // See analyze_closure: an arrow function invoked from inside a
         // @pure/@psalm-immutable/@psalm-external-mutation-free body can still
@@ -1063,6 +1068,9 @@ impl<'a> ExpressionAnalyzer<'a> {
             }
         }
 
+        if route_action {
+            seed_route_action_params(&af.params, &mut arrow_ctx);
+        }
         let outer_yields = self.yielded_types.len();
         let inferred_return = self.analyze(&af.body, &mut arrow_ctx);
         // The body shares the enclosing analyzer, so its yields belong to the arrow function.
@@ -1183,5 +1191,16 @@ impl<'a> ExpressionAnalyzer<'a> {
                 is_impure: crate::collector::expr_has_visible_side_effect(&af.body),
             }),
         })
+    }
+}
+
+/// Marks a route closure's text parameters as the URL segments the router fills them from.
+fn seed_route_action_params(
+    params: &[php_ast::owned::Param],
+    closure_ctx: &mut crate::flow_state::FlowState,
+) {
+    for name in crate::taint::route_text_params(params) {
+        closure_ctx.taint_var(name, crate::taint::ROUTE_PARAM_TAINT);
+        closure_ctx.mark_value_origin(name, crate::flow_state::ValueOrigin::RequestInput);
     }
 }

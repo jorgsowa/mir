@@ -143,6 +143,8 @@ pub struct MirDbStorage {
     memoize_method_call_results: Arc<std::sync::atomic::AtomicBool>,
     /// Read untracked: set once while building the session, before any analysis.
     taint_analysis: Arc<std::sync::atomic::AtomicBool>,
+    /// Read untracked, like `taint_analysis`.
+    public_api_taint: Arc<std::sync::atomic::AtomicBool>,
     /// Whether source texts stored from here on are LZ4-compressed; see [`SourceText::compressed`].
     compress_sources: Arc<std::sync::atomic::AtomicBool>,
     /// Seed for [`crate::db::AnalyzeFileInput::forbidden_functions`].
@@ -370,6 +372,7 @@ impl Default for MirDbStorage {
             php_version: Arc::new(parking_lot::RwLock::new(Arc::from("8.2"))),
             memoize_method_call_results: Arc::default(),
             taint_analysis: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            public_api_taint: Arc::default(),
             compress_sources: Arc::default(),
             forbidden_functions: Arc::new(parking_lot::RwLock::new(Arc::from([]))),
             analyze_config_input: Arc::default(),
@@ -418,6 +421,11 @@ impl MirDatabase for MirDbStorage {
 
     fn taint_analysis(&self) -> bool {
         self.taint_analysis
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn public_api_taint(&self) -> bool {
+        self.public_api_taint
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
@@ -1547,6 +1555,12 @@ impl MirDbStorage {
     /// Takes effect for analyses started afterwards, not for memoized results.
     pub fn set_taint_analysis(&mut self, enabled: bool) {
         self.taint_analysis
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Treat public API parameters as tainted; see [`MirDatabase::public_api_taint`].
+    pub fn set_public_api_taint(&mut self, enabled: bool) {
+        self.public_api_taint
             .store(enabled, std::sync::atomic::Ordering::Relaxed);
     }
 

@@ -102,6 +102,8 @@ pub struct ExpressionAnalyzer<'a> {
     vivifying_reference: bool,
     /// Param types the callee passes to the closure literal about to be analyzed.
     pub(crate) callback_param_hints: Option<Vec<Option<Type>>>,
+    /// The closure literal about to be analyzed is a route action: `Route::get('/u/{id}', fn ...)`.
+    pub(crate) route_action_args: bool,
     /// The password argument of the `password_hash()` call being analyzed, where a fast
     /// digest is a pre-hash, not the stored hash.
     pub(crate) password_prehash: Option<php_ast::Span>,
@@ -419,6 +421,7 @@ impl<'a> ExpressionAnalyzer<'a> {
             in_existence_check: false,
             vivifying_reference: false,
             callback_param_hints: None,
+            route_action_args: false,
             password_prehash: None,
             in_array_access_base: false,
             discarded_call: None,

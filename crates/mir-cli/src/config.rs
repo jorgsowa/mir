@@ -78,6 +78,8 @@ pub struct Config {
     pub find_unused_variables: bool,
     /// Psalm's `memoizeMethodCallResults` root attribute.
     pub memoize_method_call_results: bool,
+    /// The `taintPublicApi` root attribute: public API parameters are taint sources.
+    pub taint_public_api: bool,
     /// External stub files to load (from `<stubs><file name="..."/>`).
     pub stub_files: Vec<String>,
     /// External stub directories to load (from `<stubs><directory name="..."/>`).
@@ -181,6 +183,10 @@ fn parse_xml(xml: &str) -> Result<Config, ConfigError> {
                     }
                     config.memoize_method_call_results = matches!(
                         attr_value(&e, "memoizeMethodCallResults").as_deref(),
+                        Some("true" | "1")
+                    );
+                    config.taint_public_api = matches!(
+                        attr_value(&e, "taintPublicApi").as_deref(),
                         Some("true" | "1")
                     );
                     // As in Psalm, findUnusedCode also sets unused-variable checks and
@@ -801,6 +807,16 @@ mod tests {
             .unwrap()
             .find_unused_variables
         );
+    }
+
+    #[test]
+    fn parses_taint_public_api_root_attribute() {
+        assert!(
+            Config::parse(r#"<mir taintPublicApi="true"></mir>"#)
+                .unwrap()
+                .taint_public_api
+        );
+        assert!(!Config::parse("<mir></mir>").unwrap().taint_public_api);
     }
 
     #[test]

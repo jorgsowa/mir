@@ -70,12 +70,52 @@ pub fn route_params<'m>(
     if !routed || framework_method {
         return Vec::new();
     }
-    method
-        .params
+    route_text_params(&method.params)
+}
+
+/// The string or untyped parameters of a route action, which the router fills from the URL.
+pub fn route_text_params(params: &[Param]) -> Vec<&str> {
+    params
         .iter()
         .filter(|p| !p.variadic && takes_text(p))
         .filter_map(|p| p.name.as_str())
         .collect()
+}
+
+/// The parameters of a public function or method a library's caller fills: strings, arrays and
+/// untyped ones.
+pub fn public_api_params(params: &[Param]) -> Vec<&str> {
+    fn input(hint: &TypeHint) -> bool {
+        match &hint.kind {
+            TypeHintKind::Keyword(
+                BuiltinType::String
+                | BuiltinType::Mixed
+                | BuiltinType::Array
+                | BuiltinType::Iterable,
+                _,
+            ) => true,
+            TypeHintKind::Nullable(inner) => input(inner),
+            TypeHintKind::Union(types) => types.iter().any(input),
+            _ => false,
+        }
+    }
+    params
+        .iter()
+        .filter(|p| p.type_hint.as_ref().is_none_or(input))
+        .filter_map(|p| p.name.as_str())
+        .collect()
+}
+
+const ROUTE_FACADES: &[&str] = &["Illuminate\\Support\\Facades\\Route", "Route"];
+
+/// Whether `Class::method` registers a Laravel route whose closure takes URL parameters.
+pub fn is_route_registration(class: &str, method_lower: &str) -> bool {
+    matches!(
+        method_lower,
+        "get" | "post" | "put" | "patch" | "delete" | "options" | "any" | "match"
+    ) && ROUTE_FACADES
+        .iter()
+        .any(|facade| class.trim_start_matches('\\').eq_ignore_ascii_case(facade))
 }
 
 /// `class` extends or implements `base`, which must be a known class: an unknown one would

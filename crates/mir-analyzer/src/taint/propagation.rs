@@ -786,7 +786,7 @@ pub fn expr_taint(
                 crate::db::global_var_taint(db, file, var)
             } else if matches!(&aa.array.kind, ExprKind::Variable(name)
                 if ctx.get_var(name).types.iter().any(|atom| matches!(atom,
-                    mir_types::Atomic::TNamedObject { fqcn, .. } if is_laravel_request(db, fqcn.as_ref()))))
+                    mir_types::Atomic::TNamedObject { fqcn, .. } if reads_input_by_offset(db, fqcn.as_ref()))))
             {
                 Taint::ALL.without(validated_input_safe_kinds(ctx, aa.index.as_ref()))
             } else if let (ExprKind::Variable(name), Some(key)) = (

@@ -39,6 +39,7 @@ pub struct AnalysisSession {
     pub(crate) php_version: PhpVersion,
     memoize_method_call_results: bool,
     taint_analysis: bool,
+    public_api_taint: bool,
     forbidden_functions: Vec<String>,
     pub(crate) user_stub_files: Vec<PathBuf>,
     pub(crate) user_stub_dirs: Vec<PathBuf>,
@@ -211,6 +212,7 @@ impl AnalysisSession {
             php_version,
             memoize_method_call_results: false,
             taint_analysis: true,
+            public_api_taint: false,
             forbidden_functions: Vec::new(),
             user_stub_files: Vec::new(),
             user_stub_dirs: Vec::new(),
@@ -448,6 +450,9 @@ impl AnalysisSession {
         if !self.taint_analysis {
             user_stub_fp ^= 0x7461_696e_7469_6e67;
         }
+        if self.public_api_taint {
+            user_stub_fp ^= 0x7075_626c_6963_6170;
+        }
         for name in &self.forbidden_functions {
             user_stub_fp = user_stub_fp.rotate_left(5)
                 ^ name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
@@ -530,6 +535,14 @@ impl AnalysisSession {
     pub fn with_taint_analysis(mut self, enabled: bool) -> Self {
         self.taint_analysis = enabled;
         self.db.salsa.set_taint_analysis(enabled);
+        self
+    }
+
+    /// Treat the text and array parameters of analyzed public functions and methods as taint
+    /// sources (off by default). Call before [`Self::with_cache_dir`].
+    pub fn with_public_api_taint(mut self, enabled: bool) -> Self {
+        self.public_api_taint = enabled;
+        self.db.salsa.set_public_api_taint(enabled);
         self
     }
 

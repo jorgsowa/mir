@@ -336,6 +336,21 @@ const OTHER_FRAMEWORK_REQUESTS: &[(&str, &[&str])] = &[
     ),
     ("Illuminate\\Session\\Store", &["getoldinput"]),
     (
+        "WP_REST_Request",
+        &[
+            "get_param",
+            "get_params",
+            "get_query_params",
+            "get_body_params",
+            "get_json_params",
+            "get_url_params",
+            "get_file_params",
+            "get_body",
+            "get_header",
+            "get_headers",
+        ],
+    ),
+    (
         "Joomla\\Input\\Input",
         &[
             "getstring",
@@ -607,6 +622,14 @@ fn populated_from_filtered_read(db: &dyn crate::db::MirDatabase, fqcn: &str, key
     crate::db::model_state::file_filtered_model_state(db, file)
         .get(&mir_types::Name::new(&owner))
         .is_some_and(|keys| keys.iter().any(|k| k.as_ref() == key))
+}
+
+/// `$request['name']` reads input through `offsetGet` on a Laravel or WordPress REST request.
+pub(super) fn reads_input_by_offset(db: &dyn crate::db::MirDatabase, fqcn: &str) -> bool {
+    const WP_REST_REQUEST: &str = "WP_REST_Request";
+    is_laravel_request(db, fqcn)
+        || fqcn.eq_ignore_ascii_case(WP_REST_REQUEST)
+        || crate::db::extends_or_implements(db, fqcn, WP_REST_REQUEST)
 }
 
 /// `$request->name` and `$request['name']` read input through Laravel's `__get` and `offsetGet`.

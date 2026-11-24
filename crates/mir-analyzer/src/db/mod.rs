@@ -32,6 +32,11 @@ pub trait MirDatabase: salsa::Database {
     /// the life of a session; reads are not tracked by salsa.
     fn taint_analysis(&self) -> bool;
 
+    /// Whether the text and array parameters of analyzed public functions and methods are taint
+    /// sources, for auditing a library that has no request entry points. Fixed for the life of a
+    /// session; reads are not tracked by salsa.
+    fn public_api_taint(&self) -> bool;
+
     /// Whether `name` (case-insensitive, no leading `\`) is in the configured forbidden-functions list.
     fn is_forbidden_function(&self, name: &str) -> bool;
 

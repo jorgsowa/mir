@@ -192,6 +192,11 @@ impl<'a> BodyAnalyzer<'a> {
         seed_param_locations(&mut ctx, &decl.params, source, source_map);
         crate::taint::seed_param_labels(&mut ctx, &params, self.summarize_taint);
         crate::taint::seed_object_guards(&mut ctx, &params, &[], &decl.body.stmts, self.db, file);
+        if self.db.taint_analysis() && self.db.public_api_taint() && !self.summarize_taint {
+            for name in crate::taint::public_api_params(&decl.params) {
+                ctx.taint_var(name, crate::taint::Taint::ALL);
+            }
+        }
         record_param_symbols(
             all_symbols.as_deref_mut(),
             file,
@@ -984,6 +989,11 @@ impl<'a> BodyAnalyzer<'a> {
         seed_param_locations(&mut ctx, &decl.params, source, source_map);
         crate::taint::seed_param_labels(&mut ctx, &params, self.summarize_taint);
         crate::taint::seed_object_guards(&mut ctx, &params, &[], &decl.body.stmts, self.db, file);
+        if self.db.taint_analysis() && self.db.public_api_taint() && !self.summarize_taint {
+            for name in crate::taint::public_api_params(&decl.params) {
+                ctx.taint_var(name, crate::taint::Taint::ALL);
+            }
+        }
         record_param_symbols(
             Some(all_symbols),
             file,

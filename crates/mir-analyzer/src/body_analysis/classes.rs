@@ -1397,6 +1397,15 @@ impl<'a> BodyAnalyzer<'a> {
                 ctx.taint_var(name, crate::taint::ROUTE_PARAM_TAINT);
                 ctx.mark_value_origin(name, crate::flow_state::ValueOrigin::RequestInput);
             }
+            let public = matches!(
+                method.modifiers.visibility,
+                None | Some(php_ast::ast::Visibility::Public)
+            );
+            if self.db.public_api_taint() && public {
+                for name in crate::taint::public_api_params(&method.params) {
+                    ctx.taint_var(name, crate::taint::Taint::ALL);
+                }
+            }
         }
         let prop_labels = if method.modifiers.is_static {
             Vec::new()

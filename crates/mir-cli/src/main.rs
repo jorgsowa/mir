@@ -114,6 +114,10 @@ struct Cli {
     #[arg(long)]
     no_taint: bool,
 
+    /// Treat parameters of public functions and methods as tainted, to audit a library
+    #[arg(long)]
+    taint_public_api: bool,
+
     /// Report the opt-in issue kinds of an audit profile, such as `deserialization`
     #[arg(long, value_enum)]
     audit: Vec<AuditProfile>,
