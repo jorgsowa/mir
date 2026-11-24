@@ -269,6 +269,7 @@ pub use self::inferred_types::{
     inferred_method_return_type_demand, inferred_property_type_demand, method_param_sinks,
     method_taint_summary,
 };
+pub(crate) use self::inferred_types::{included_file_vars, IncludedVar};
 pub(crate) use self::mirdb::BatchAst;
 pub use self::mirdb::MirDbStorage;
 pub use self::nodes::*;

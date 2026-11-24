@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- An `include` or `require` of a workspace file defines the variables that file's top-level code assigns, with their types and source taint, in the including scope. A variable assigned on only some paths, or by only some of the files the include may load, is possibly undefined. Include targets also resolve through `define()`d string constants and top-level variables that only ever hold string literals (`require ROOT . "source/{$file}"` with `$file` set by a `switch`), each value giving one target. Top-level variables of an included file aren't reported as unused. DVWA's reflected XSS and file-inclusion pages are reported, and their `UndefinedVariable` reports are gone.
 - `array_intersect()` and `array_intersect_assoc()` with an array of literals, written out or held in a variable, are an allowlist: the result holds only those values. WordPress's `WP_User_Query` search columns are no longer reported.
 - WordPress's `sanitize_title()` and `sanitize_title_for_query()` leave a slug safe for every sink but callables. `sanitize_title()` returns its fallback argument unchanged when the title sanitizes to `''`, so the fallback's taint still reaches the result. Request data saved through `wp_insert_post()` and looked up again by its `post_name` is no longer reported.
 - The key names of `array_merge()`, `array_replace()` and `$a + $b` are the key names of their operands, so `array_keys()` of arrays merged from literal-keyed arrays isn't tainted by their values.

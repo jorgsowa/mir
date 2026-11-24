@@ -131,6 +131,8 @@ pub(crate) struct InferredTypes {
     pub(crate) method_taint: Vec<(Arc<str>, Arc<str>, crate::taint::TaintSummary)>,
     /// Source taint of each global variable after a file's top-level code.
     pub(crate) global_taint: Vec<(mir_types::Name, crate::taint::Taint)>,
+    /// Variables a file's top-level code leaves defined: type, and whether every path assigns it.
+    pub(crate) top_level_vars: Vec<(mir_types::Name, Arc<Type>, bool)>,
 }
 
 /// Nearest ancestor `@param` docblock type for parameter `index` that refines
@@ -1090,13 +1092,26 @@ impl<'a> BodyAnalyzer<'a> {
         }
     }
 
-    fn record_global_taint(&self, ctx: &crate::flow_state::FlowState) {
-        self.inferred_types.lock().global_taint = ctx
+    fn record_top_level_state(&self, ctx: &crate::flow_state::FlowState) {
+        let mut types = self.inferred_types.lock();
+        types.global_taint = ctx
             .tainted_vars
             .iter()
             .map(|(name, taint)| (*name, taint.concrete()))
             .filter(|(_, taint)| !taint.is_empty())
             .collect();
+        let mut vars: Vec<_> = ctx
+            .vars
+            .iter()
+            .filter(|(name, _)| {
+                ctx.var_possibly_defined_sym(**name)
+                    && name.as_str() != "this"
+                    && !crate::util::is_superglobal_name(name.as_str())
+            })
+            .map(|(name, ty)| (*name, ty.clone(), ctx.var_is_defined_sym(*name)))
+            .collect();
+        vars.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
+        types.top_level_vars = vars;
     }
 
     fn record_method_taint(&self, fqcn: &str, name: &str, summary: crate::taint::TaintSummary) {

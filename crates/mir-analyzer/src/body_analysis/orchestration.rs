@@ -152,10 +152,18 @@ impl<'a> BodyAnalyzer<'a> {
         exec_stmts(&mut sa, &mut ctx, &program.stmts, file);
         drop(sa);
         if self.collect_global_taint {
-            self.record_global_taint(&ctx);
+            self.record_top_level_state(&ctx);
         }
         if self.mode == AnalysisMode::Full {
-            crate::diagnostics::emit_unused_variables(&ctx, file, all_issues);
+            // The file including this one reads what its top-level code leaves behind.
+            let included = !ctx.last_write_locs.is_empty()
+                && self
+                    .db
+                    .lookup_source_file(file)
+                    .is_some_and(|sf| crate::db::taint_sources::is_included(self.db, sf));
+            if !included {
+                crate::diagnostics::emit_unused_variables(&ctx, file, all_issues);
+            }
             all_issues.extend(buf.into_all_issues());
         }
     }

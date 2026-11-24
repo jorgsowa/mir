@@ -2847,6 +2847,26 @@ impl FlowState {
         });
     }
 
+    /// Defines the variables an included file's top-level code leaves behind. One assigned on
+    /// only some paths there keeps the value it had here as an alternative.
+    pub(crate) fn import_included_vars(&mut self, vars: Vec<crate::db::IncludedVar>) {
+        for var in vars {
+            let name = var.name.as_str();
+            let was_defined = self.var_is_defined_sym(var.name);
+            let (mut ty, mut taint) = (var.ty, var.taint);
+            if !var.definite && self.var_possibly_defined_sym(var.name) {
+                ty.merge_with(&self.get_var_sym(var.name));
+                taint |= self.var_taint(name);
+            }
+            self.set_var(name, ty);
+            if !var.definite && !was_defined {
+                Arc::make_mut(&mut self.assigned_vars).remove(&var.name);
+                Arc::make_mut(&mut self.possibly_assigned_vars).insert(var.name);
+            }
+            self.set_var_taint(name, taint);
+        }
+    }
+
     /// Remove a variable from the context (after `unset`).
     pub fn unset_var(&mut self, name: &str) {
         let sym = Name::from(name.trim_start_matches('$'));

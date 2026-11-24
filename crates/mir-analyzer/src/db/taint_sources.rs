@@ -304,9 +304,13 @@ fn scan_top_level(scan: &mut Scan<'_>, stmts: &[php_ast::owned::Stmt]) {
     }
 }
 
-/// Files the static `require`/`include` targets of `file` name.
+/// Workspace files each statically resolvable `require`/`include` of `file` may load, keyed by
+/// the include expression's start offset.
 #[salsa::tracked]
-fn included_files(db: &dyn MirDatabase, file: SourceFile) -> Arc<[SourceFile]> {
+pub(crate) fn include_site_files(
+    db: &dyn MirDatabase,
+    file: SourceFile,
+) -> Arc<[(u32, SourceFile)]> {
     let text = &file.text(db);
     if !crate::include_graph::may_include(text) {
         return Arc::from([]);
@@ -316,11 +320,25 @@ fn included_files(db: &dyn MirDatabase, file: SourceFile) -> Arc<[SourceFile]> {
         .batch_parse(file.path(db), text, version)
         .unwrap_or_else(|| Arc::new(crate::recursion::parse(text.as_ref())));
     let path = std::path::Path::new(file.path(db).as_ref());
-    crate::include_graph::static_include_paths(&parsed.program, path)
+    crate::include_graph::include_sites(&parsed.program, path)
         .iter()
-        .filter_map(|target| db.lookup_source_file(&target.to_string_lossy()))
-        .filter(|target| *target != file)
+        .filter_map(|site| {
+            let target = db.lookup_source_file(&site.path.to_string_lossy())?;
+            (target != file).then_some((site.offset, target))
+        })
         .collect()
+}
+
+/// Files the static `require`/`include` targets of `file` name.
+#[salsa::tracked]
+fn included_files(db: &dyn MirDatabase, file: SourceFile) -> Arc<[SourceFile]> {
+    let mut targets: Vec<SourceFile> = Vec::new();
+    for (_, target) in include_site_files(db, file).iter() {
+        if !targets.contains(target) {
+            targets.push(*target);
+        }
+    }
+    Arc::from(targets)
 }
 
 /// Memoizes `file`'s include targets ahead of the first [`include_group`] demand.
@@ -349,6 +367,11 @@ fn workspace_include_links(db: &dyn MirDatabase) -> Arc<IncludeLinks> {
         }
     }
     Arc::new(links)
+}
+
+/// Whether another workspace file includes `file` through a static include.
+pub(crate) fn is_included(db: &dyn MirDatabase, file: SourceFile) -> bool {
+    workspace_include_links(db).includers.contains_key(&file)
 }
 
 /// Adds everything reachable from `group` through `edges` to `group`.

@@ -104,9 +104,9 @@ fn has_keyword(text: &str, keyword: &str) -> bool {
 /// Paths the statically resolvable `require`/`include` targets in `program`
 /// name, a relative one taken from `file`'s directory.
 pub(crate) fn static_include_paths(program: &php_ast::owned::Program, file: &Path) -> Vec<PathBuf> {
-    guarded_include_paths(program, file)
+    include_sites(program, file)
         .into_iter()
-        .map(|(path, _)| path)
+        .map(|site| site.path)
         .collect()
 }
 
@@ -116,25 +116,50 @@ pub(crate) fn guarded_include_paths(
     program: &php_ast::owned::Program,
     file: &Path,
 ) -> Vec<(PathBuf, u32)> {
+    include_sites(program, file)
+        .into_iter()
+        .map(|site| (site.path, site.min_version_id))
+        .collect()
+}
+
+/// One file an include expression may load.
+pub(crate) struct IncludeSite {
+    /// Start offset of the `include`/`require` expression.
+    pub(crate) offset: u32,
+    pub(crate) path: PathBuf,
+    pub(crate) min_version_id: u32,
+}
+
+/// Every file each statically resolvable include in `program` may load. A target built from a
+/// top-level variable or a `define()`d constant yields one site per literal value it can hold.
+pub(crate) fn include_sites(program: &php_ast::owned::Program, file: &Path) -> Vec<IncludeSite> {
     let Some(dir) = file.parent() else {
         return Vec::new();
     };
+    let mut strings = TopLevelStrings::default();
+    strings.collect(&program.stmts);
     let mut scanner = IncludeTargetScanner {
         file,
         min_version_id: 0,
+        strings: &strings,
+        nested: 0,
         targets: Vec::new(),
     };
     let _ = scanner.visit_program(program);
     scanner
         .targets
         .into_iter()
-        .map(|(target, min_version_id)| {
+        .map(|(offset, target, min_version_id)| {
             let resolved = if target.from_file || Path::new(&target.path).is_absolute() {
                 PathBuf::from(target.path)
             } else {
                 dir.join(target.path)
             };
-            (lexically_normalize(&resolved), min_version_id)
+            IncludeSite {
+                offset,
+                path: lexically_normalize(&resolved),
+                min_version_id,
+            }
         })
         .collect()
 }
@@ -208,7 +233,152 @@ struct IncludeTargetScanner<'a> {
     file: &'a Path,
     /// The lowest `PHP_VERSION_ID` the enclosing `if` branches guarantee.
     min_version_id: u32,
-    targets: Vec<(IncludeTarget, u32)>,
+    strings: &'a TopLevelStrings,
+    /// Depth of function, class and closure bodies around the current node.
+    nested: u32,
+    targets: Vec<(u32, IncludeTarget, u32)>,
+}
+
+/// Most literal values one include target is expanded to.
+const MAX_TARGET_CANDIDATES: usize = 16;
+
+/// String literals the top-level code of a file stores in variables and `define()`s, so an
+/// include target built from them resolves: `require ROOT . "source/{$file}";`.
+#[derive(Default)]
+struct TopLevelStrings {
+    /// `None` once a constant is defined twice with different values.
+    constants: rustc_hash::FxHashMap<String, Option<String>>,
+    /// `None` once a variable is written anything but a string literal.
+    vars: rustc_hash::FxHashMap<String, Option<Vec<String>>>,
+}
+
+impl TopLevelStrings {
+    fn collect(&mut self, stmts: &[Stmt]) {
+        for stmt in stmts {
+            let _ = self.visit_stmt(stmt);
+        }
+    }
+
+    fn constant(&self, name: &str) -> Option<&str> {
+        self.constants.get(name)?.as_deref()
+    }
+
+    fn var(&self, name: &str) -> Option<&[String]> {
+        self.vars.get(name)?.as_deref()
+    }
+
+    fn write(&mut self, target: &Expr, value: Option<String>) {
+        match &target.kind {
+            ExprKind::Variable(name) => {
+                let entry = self
+                    .vars
+                    .entry(name.to_string())
+                    .or_insert_with(|| Some(Vec::new()));
+                match (entry.as_mut(), value) {
+                    (Some(values), Some(value)) => {
+                        if !values.contains(&value) {
+                            values.push(value);
+                        }
+                    }
+                    _ => *entry = None,
+                }
+            }
+            ExprKind::Array(items) => {
+                for item in items.iter() {
+                    self.write(item.value(), None);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+impl OwnedVisitor for TopLevelStrings {
+    type Break = ();
+
+    fn visit_stmt(&mut self, stmt: &Stmt) -> ControlFlow<()> {
+        match &stmt.kind {
+            StmtKind::Function(_)
+            | StmtKind::Class(_)
+            | StmtKind::Interface(_)
+            | StmtKind::Trait(_)
+            | StmtKind::Enum(_) => ControlFlow::Continue(()),
+            StmtKind::Foreach(foreach) => {
+                if let Some(key) = &foreach.key {
+                    self.write(key, None);
+                }
+                self.write(&foreach.value, None);
+                crate::recursion::walk_stmt(self, stmt)
+            }
+            StmtKind::Global(vars) | StmtKind::Unset(vars) => {
+                for var in vars.iter() {
+                    self.write(var, None);
+                }
+                ControlFlow::Continue(())
+            }
+            StmtKind::StaticVar(_) => ControlFlow::Continue(()),
+            _ => crate::recursion::walk_stmt(self, stmt),
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+        match &expr.kind {
+            ExprKind::Closure(_) | ExprKind::ArrowFunction(_) | ExprKind::AnonymousClass(_) => {
+                return ControlFlow::Continue(());
+            }
+            ExprKind::Assign(assign) => {
+                let value = match (&assign.op, &assign.value.kind, assign.by_ref) {
+                    (php_ast::ast::AssignOp::Assign, ExprKind::String(s), false) => {
+                        Some(s.as_str().to_string())
+                    }
+                    _ => None,
+                };
+                self.write(&assign.target, value);
+            }
+            ExprKind::UnaryPrefix(php_ast::owned::UnaryPrefixExpr { operand, .. })
+            | ExprKind::UnaryPostfix(php_ast::owned::UnaryPostfixExpr { operand, .. }) => {
+                self.write(operand, None);
+            }
+            ExprKind::FunctionCall(call) => {
+                let name = call.name.kind.name_bare();
+                if name.is_some_and(|n| n.eq_ignore_ascii_case("define")) {
+                    let arg = |i: usize| call.args.get(i).and_then(|a| a.value());
+                    if let (Some(ExprKind::String(name)), value) =
+                        (arg(0).map(|e| &e.kind), arg(1).map(|e| &e.kind))
+                    {
+                        let value = match value {
+                            Some(ExprKind::String(v)) => Some(v.as_str().to_string()),
+                            _ => None,
+                        };
+                        let name = name.as_str().trim_start_matches('\\').to_string();
+                        match self.constants.get(&name) {
+                            Some(old) if *old != value => {
+                                self.constants.insert(name, None);
+                            }
+                            _ => {
+                                self.constants.insert(name, value);
+                            }
+                        }
+                    }
+                } else if name.is_some_and(|n| {
+                    n.eq_ignore_ascii_case("extract") || n.eq_ignore_ascii_case("parse_str")
+                }) {
+                    // Writes variables the program can't name statically.
+                    self.vars.values_mut().for_each(|v| *v = None);
+                }
+                // A by-reference parameter may write any variable argument.
+                for arg in call.args.iter() {
+                    if let Some(value) = arg.value() {
+                        if matches!(value.kind, ExprKind::Variable(_)) {
+                            self.write(value, None);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        crate::recursion::walk_expr(self, expr)
+    }
 }
 
 impl IncludeTargetScanner<'_> {
@@ -229,6 +399,19 @@ impl OwnedVisitor for IncludeTargetScanner<'_> {
     type Break = ();
 
     fn visit_stmt(&mut self, stmt: &Stmt) -> ControlFlow<()> {
+        if matches!(
+            stmt.kind,
+            StmtKind::Function(_)
+                | StmtKind::Class(_)
+                | StmtKind::Interface(_)
+                | StmtKind::Trait(_)
+                | StmtKind::Enum(_)
+        ) {
+            self.nested += 1;
+            let flow = crate::recursion::walk_stmt(self, stmt);
+            self.nested -= 1;
+            return flow;
+        }
         let StmtKind::If(if_stmt) = &stmt.kind else {
             return crate::recursion::walk_stmt(self, stmt);
         };
@@ -251,9 +434,25 @@ impl OwnedVisitor for IncludeTargetScanner<'_> {
     }
 
     fn visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+        if matches!(
+            expr.kind,
+            ExprKind::Closure(_) | ExprKind::ArrowFunction(_) | ExprKind::AnonymousClass(_)
+        ) {
+            self.nested += 1;
+            let flow = crate::recursion::walk_expr(self, expr);
+            self.nested -= 1;
+            return flow;
+        }
         if let ExprKind::Include(_, inner) = &expr.kind {
-            if let Some(target) = resolve_static_include_target(inner, self.file) {
-                self.targets.push((target, self.min_version_id));
+            let vars = (self.nested == 0).then_some(self.strings);
+            let env = TargetEnv {
+                file: self.file,
+                constants: self.strings,
+                vars,
+            };
+            for target in env.resolve(inner).unwrap_or_default() {
+                self.targets
+                    .push((expr.span.start, target, self.min_version_id));
             }
         }
         crate::recursion::walk_expr(self, expr)
@@ -333,71 +532,129 @@ fn version_comparison_min(op: BinaryOp, left: &Expr, right: &Expr, is_true: bool
     }
 }
 
-/// Statically evaluates the include-target expression shapes real code
-/// actually uses: a literal string, `__DIR__`, `__FILE__`, `dirname()` of those
-/// (with an optional literal level), and `.` concatenations. Anything else (a
-/// variable, another call) can't be resolved without running the program, so
-/// is left alone.
+#[derive(Clone)]
 struct IncludeTarget {
     path: String,
     /// Built from `__DIR__`/`__FILE__`, so already relative to where `file` is, not to its directory.
     from_file: bool,
 }
 
-fn resolve_static_include_target(expr: &Expr, file: &Path) -> Option<IncludeTarget> {
-    let anchored = |path: String| {
-        Some(IncludeTarget {
-            path,
-            from_file: true,
-        })
-    };
-    match &expr.kind {
-        ExprKind::String(s) => Some(IncludeTarget {
-            path: s.as_str().to_string(),
-            from_file: false,
-        }),
-        ExprKind::MagicConst(MagicConstKind::File) => anchored(file.to_string_lossy().into_owned()),
-        ExprKind::MagicConst(MagicConstKind::Dir) => {
-            anchored(file.parent()?.to_string_lossy().into_owned())
-        }
-        ExprKind::Parenthesized(inner) => resolve_static_include_target(inner, file),
-        ExprKind::Binary(b) if b.op == BinaryOp::Concat => {
-            let left = resolve_static_include_target(&b.left, file)?;
-            let right = resolve_static_include_target(&b.right, file)?;
-            Some(IncludeTarget {
-                path: format!("{}{}", left.path, right.path),
-                from_file: left.from_file,
-            })
-        }
-        ExprKind::FunctionCall(call) => {
-            let name = call.name.kind.name_bare()?;
-            if !name.eq_ignore_ascii_case("dirname") || call.args.len() > 2 {
-                return None;
-            }
-            let target = resolve_static_include_target(call.args.first()?.value()?, file)?;
-            let levels = match call.args.get(1) {
-                None => 1,
-                Some(arg) => match arg.value()?.kind {
-                    ExprKind::Int(n) if n >= 1 => n,
-                    _ => return None,
-                },
-            };
-            let mut path = Path::new(&target.path);
-            for _ in 0..levels {
-                path = path.parent()?;
-            }
-            // `dirname('pkg')` is `.` in PHP.
-            let path = match path.to_string_lossy() {
-                dir if dir.is_empty() => ".".to_string(),
-                dir => dir.into_owned(),
-            };
-            Some(IncludeTarget {
+/// Statically evaluates the include-target shapes real code uses: a literal string, `__DIR__`,
+/// `__FILE__`, `dirname()` of those, `.` concatenations and interpolation, and the
+/// `define()`d constants and top-level variables [`TopLevelStrings`] resolves.
+struct TargetEnv<'a> {
+    file: &'a Path,
+    constants: &'a TopLevelStrings,
+    /// Top-level variables, when the include runs in top-level code.
+    vars: Option<&'a TopLevelStrings>,
+}
+
+impl TargetEnv<'_> {
+    fn resolve(&self, expr: &Expr) -> Option<Vec<IncludeTarget>> {
+        let literal = |path: &str| {
+            Some(vec![IncludeTarget {
+                path: path.to_string(),
+                from_file: false,
+            }])
+        };
+        let anchored = |path: String| {
+            Some(vec![IncludeTarget {
                 path,
-                from_file: target.from_file,
-            })
+                from_file: true,
+            }])
+        };
+        match &expr.kind {
+            ExprKind::String(s) => literal(s.as_str()),
+            ExprKind::MagicConst(MagicConstKind::File) => {
+                anchored(self.file.to_string_lossy().into_owned())
+            }
+            ExprKind::MagicConst(MagicConstKind::Dir) => {
+                anchored(self.file.parent()?.to_string_lossy().into_owned())
+            }
+            ExprKind::Parenthesized(inner) => self.resolve(inner),
+            ExprKind::Name(_) => literal(self.constants.constant(expr.kind.name_bare()?)?),
+            ExprKind::Variable(name) => {
+                let values = self.vars?.var(name)?;
+                (!values.is_empty() && values.len() <= MAX_TARGET_CANDIDATES).then(|| {
+                    values
+                        .iter()
+                        .map(|path| IncludeTarget {
+                            path: path.clone(),
+                            from_file: false,
+                        })
+                        .collect()
+                })
+            }
+            ExprKind::Binary(b) if b.op == BinaryOp::Concat => {
+                concat(self.resolve(&b.left)?, &self.resolve(&b.right)?)
+            }
+            ExprKind::InterpolatedString(parts) => {
+                let mut out = vec![IncludeTarget {
+                    path: String::new(),
+                    from_file: false,
+                }];
+                for part in parts.iter() {
+                    let next = match part {
+                        php_ast::owned::StringPart::Literal(l) => literal(l.as_str())?,
+                        php_ast::owned::StringPart::Expr(e) => self.resolve(e)?,
+                        _ => return None,
+                    };
+                    out = concat(out, &next)?;
+                }
+                Some(out)
+            }
+            ExprKind::FunctionCall(call) => {
+                let name = call.name.kind.name_bare()?;
+                if !name.eq_ignore_ascii_case("dirname") || call.args.len() > 2 {
+                    return None;
+                }
+                let targets = self.resolve(call.args.first()?.value()?)?;
+                let levels = match call.args.get(1) {
+                    None => 1,
+                    Some(arg) => match arg.value()?.kind {
+                        ExprKind::Int(n) if n >= 1 => n,
+                        _ => return None,
+                    },
+                };
+                targets
+                    .into_iter()
+                    .map(|target| {
+                        let mut path = Path::new(&target.path);
+                        for _ in 0..levels {
+                            path = path.parent()?;
+                        }
+                        // `dirname('pkg')` is `.` in PHP.
+                        let path = match path.to_string_lossy() {
+                            dir if dir.is_empty() => ".".to_string(),
+                            dir => dir.into_owned(),
+                        };
+                        Some(IncludeTarget {
+                            path,
+                            from_file: target.from_file,
+                        })
+                    })
+                    .collect()
+            }
+            _ => None,
         }
-        _ => None,
     }
+}
+
+/// Every `left` value followed by every `right` value, or `None` past [`MAX_TARGET_CANDIDATES`].
+fn concat(left: Vec<IncludeTarget>, right: &[IncludeTarget]) -> Option<Vec<IncludeTarget>> {
+    if left.len() * right.len() > MAX_TARGET_CANDIDATES {
+        return None;
+    }
+    Some(
+        left.iter()
+            .flat_map(|l| {
+                right.iter().map(move |r| IncludeTarget {
+                    path: format!("{}{}", l.path, r.path),
+                    from_file: l.from_file,
+                })
+            })
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -476,6 +733,36 @@ mod tests {
                 (PathBuf::from("./pkg/sibling.php"), 0),
             ]
         );
+    }
+
+    #[test]
+    fn targets_from_literal_variables_and_constants() {
+        let found = includes(
+            "app/index.php",
+            "<?php define('ROOT', '../');
+            switch ($level) { case 'a': $f = 'a.php'; break; default: $f = 'b.php'; }
+            require ROOT . \"src/{$f}\";
+            $g = 'g.php'; $g .= '.bak'; require $g;
+            $h = 'h.php'; foo($h); require $h;
+            function f() { $f = 'x.php'; require $f; require ROOT . 'lib.php'; }",
+        );
+        assert_eq!(
+            found,
+            vec![
+                (PathBuf::from("src/a.php"), 0),
+                (PathBuf::from("src/b.php"), 0),
+                (PathBuf::from("lib.php"), 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_constant_defined_twice_differently_is_unresolved() {
+        let found = includes(
+            "a.php",
+            "<?php define('D', 'x/'); define('D', 'y/'); require D . 'f.php';",
+        );
+        assert!(found.is_empty());
     }
 
     #[test]

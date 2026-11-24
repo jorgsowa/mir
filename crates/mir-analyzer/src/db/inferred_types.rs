@@ -323,3 +323,64 @@ pub fn global_var_taint(db: &dyn MirDatabase, file: &str, var: &str) -> crate::t
     }
     taint
 }
+
+/// A variable the top-level code of an included file leaves defined.
+pub(crate) struct IncludedVar {
+    pub(crate) name: mir_types::Name,
+    pub(crate) ty: Type,
+    /// Every file the include may load assigns it on every path.
+    pub(crate) definite: bool,
+    pub(crate) taint: crate::taint::Taint,
+}
+
+/// Variables the include expression starting at `offset` in `file` defines in the including
+/// scope, merged over every file it may load. Empty when no target is a workspace file.
+pub(crate) fn included_file_vars(
+    db: &dyn MirDatabase,
+    file: &str,
+    offset: u32,
+) -> Vec<IncludedVar> {
+    let Some(sf) = db.lookup_source_file(file) else {
+        return Vec::new();
+    };
+    let sites = super::taint_sources::include_site_files(db, sf);
+    let targets: Vec<SourceFile> = sites
+        .iter()
+        .filter(|(at, _)| *at == offset)
+        .map(|(_, target)| *target)
+        .collect();
+    let mut out: Vec<IncludedVar> = Vec::new();
+    for (index, target) in targets.iter().enumerate() {
+        let state = crate::db::infer_member(db, *target, ScopeKey::FileExec, None, false);
+        for var in out.iter_mut() {
+            if !state
+                .top_level_vars
+                .iter()
+                .any(|(name, _, _)| *name == var.name)
+            {
+                var.definite = false;
+            }
+        }
+        for (name, ty, definite) in &state.top_level_vars {
+            let taint = state
+                .global_taint
+                .iter()
+                .filter(|(n, _)| n == name)
+                .fold(crate::taint::Taint::NONE, |acc, (_, t)| acc | *t);
+            match out.iter_mut().find(|var| var.name == *name) {
+                Some(var) => {
+                    var.ty.merge_with(ty);
+                    var.definite &= *definite;
+                    var.taint |= taint;
+                }
+                None => out.push(IncludedVar {
+                    name: *name,
+                    ty: (**ty).clone(),
+                    definite: *definite && index == 0,
+                    taint,
+                }),
+            }
+        }
+    }
+    out
+}

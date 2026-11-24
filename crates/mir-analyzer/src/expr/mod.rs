@@ -1102,6 +1102,11 @@ impl<'a> ExpressionAnalyzer<'a> {
                         ctx,
                     );
                 }
+                ctx.import_included_vars(crate::db::included_file_vars(
+                    self.db,
+                    &self.file,
+                    expr.span.start,
+                ));
                 // A require/include can read any variable currently in scope, so
                 // mark all pending writes as consumed and mark the names as read.
                 // This covers both the last_write_locs path and the assigned_vars
