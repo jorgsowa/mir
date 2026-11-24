@@ -218,22 +218,32 @@ pub(crate) fn file_guard_helpers(db: &dyn MirDatabase, file: SourceFile) -> Guar
     crate::body_analysis::for_each_file_scope_decl(&parsed.program.stmts, &mut |stmt| {
         let _scope = crate::db::ns_scope::enter(db, &path, stmt.span.start);
         let resolve = |name: &str| Name::new(&crate::db::prefix_file_namespace(db, &path, name));
-        let mut add = |key: DeclKey, class: Option<Name>, params, stmts| {
+        let mut add = |key: DeclKey,
+                       class: Option<Name>,
+                       members: &[php_ast::owned::ClassMember],
+                       params,
+                       stmts| {
             let mut ctx = crate::flow_state::FlowState::new();
             ctx.self_fqcn = class.map(|c| Arc::from(c.as_str()));
+            let (lists, list_params) = crate::taint_guard::program_lists(params, stmts, members);
+            for (var, ty) in lists {
+                ctx.set_var(&var, ty);
+            }
             let scope = crate::taint_guard::GuardScope {
                 ctx: &ctx,
                 db,
                 file: &path,
             };
-            if let Some(guard) = crate::taint_guard::helper_body_guard(params, stmts, scope) {
+            if let Some(guard) =
+                crate::taint_guard::helper_body_guard(params, stmts, list_params, scope)
+            {
                 helpers.insert(key, guard);
             }
         };
         match &stmt.kind {
             StmtKind::Function(decl) => {
                 let fqn = resolve(decl.name.as_str().unwrap_or(""));
-                add((fqn, None), None, &decl.params, &decl.body.stmts);
+                add((fqn, None), None, &[], &decl.params, &decl.body.stmts);
             }
             StmtKind::Class(decl) => {
                 let Some(name) = decl.name.as_ref().and_then(|n| n.as_str()) else {
@@ -247,7 +257,7 @@ pub(crate) fn file_guard_helpers(db: &dyn MirDatabase, file: SourceFile) -> Guar
                                 m.name.as_str().unwrap_or_default(),
                             );
                             let key = (fqcn, Some(Name::new(&method)));
-                            add(key, Some(fqcn), &m.params, &body.stmts);
+                            add(key, Some(fqcn), &decl.body.members, &m.params, &body.stmts);
                         }
                     }
                 }

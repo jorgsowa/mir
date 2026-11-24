@@ -728,12 +728,20 @@ fn guarded_by_list<'e>(call: &'e Expr, scope: GuardScope<'_>) -> Option<(Guarded
                 comparison_safe = comparison_safe.intersection(case_safe_kinds(item.value())?);
             }
         }
-    } else if !strict
-        || (crate::narrowing::extract_haystack_type(haystack, scope.ctx, scope.db, scope.file)
-            .is_none()
-            && !is_fixed_literal_list(haystack, scope))
-    {
-        return None;
+    } else {
+        let haystack_ty =
+            crate::narrowing::extract_haystack_type(haystack, scope.ctx, scope.db, scope.file);
+        // `==` between non-numeric strings compares them exactly.
+        let exact_strings = haystack_ty.as_ref().is_some_and(|ty| {
+            !ty.types.is_empty()
+                && ty.types.iter().all(|atom| {
+                    matches!(atom, mir_types::Atomic::TLiteralString(s) if !looks_numeric(s))
+                })
+        });
+        let known = haystack_ty.is_some() || is_fixed_literal_list(haystack, scope);
+        if !(exact_strings || strict && known) {
+            return None;
+        }
     }
     let (guarded, safe) = compared_subject(fc.args.first()?.value()?, scope)?;
     Some((guarded, safe.intersection(comparison_safe)))
@@ -974,7 +982,7 @@ fn guard_of_call<'e>(call: &'e Expr, scope: GuardScope<'_>) -> Option<(Guarded<'
                 let function = fc.name.kind.function_ref(scope.db, scope.file)?;
                 let (fqn, f) = function.find(scope.db, scope.file)?;
                 let guard = helper_guard(f.location.as_ref()?, (Name::new(fqn), None), scope)
-                    .filter(|g| !g.on_return)?;
+                    .filter(|g| !g.on_return && g.holds_for(&fc.args))?;
                 (guard.safe, guard.param)
             }
         },
@@ -1020,7 +1028,8 @@ fn static_helper_guard<'e>(
         &method,
     )?;
     let key = (Name::new(&owner), Some(Name::new(&method)));
-    let guard = helper_guard(m.location.as_ref()?, key, scope).filter(|g| !g.on_return)?;
+    let guard = helper_guard(m.location.as_ref()?, key, scope)
+        .filter(|g| !g.on_return && g.holds_for(&smc.args))?;
     Some((
         guarded_subject(positional_arg(&smc.args, guard.param)?)?,
         guard.safe,
@@ -1085,7 +1094,8 @@ fn this_helper_guard<'e>(
     scope: GuardScope<'_>,
 ) -> Option<(Guarded<'e>, Taint, bool)> {
     let (location, key) = this_method(&mc.object, &mc.method, scope.ctx, scope.db)?;
-    let guard = helper_guard(&location, key, scope).filter(|g| !g.on_return)?;
+    let guard =
+        helper_guard(&location, key, scope).filter(|g| !g.on_return && g.holds_for(&mc.args))?;
     Some((
         guarded_subject(positional_arg(&mc.args, guard.param)?)?,
         guard.safe,
@@ -1151,57 +1161,337 @@ pub(crate) struct HelperGuard {
     pub param: usize,
     pub safe: Taint,
     pub on_return: bool,
+    /// A parameter the call must pass a truthy literal for: `if ($strict) { return false; }`
+    /// cuts off the looser checks after it.
+    pub flag: Option<usize>,
+    /// Parameters, by bit, whose list the guard compares against: the call must pass a literal
+    /// list of non-numeric strings or leave them out.
+    pub lists: u32,
+}
+
+impl HelperGuard {
+    /// Whether the guard holds for a call passing `args`.
+    pub(crate) fn holds_for(&self, args: &[Arg]) -> bool {
+        let flag_set = self.flag.is_none_or(|index| {
+            positional_arg(args, index).is_some_and(|flag| match &flag.kind {
+                ExprKind::Bool(b) => *b,
+                ExprKind::Int(i) => *i != 0,
+                _ => false,
+            })
+        });
+        let lists_literal = (0..u32::BITS as usize)
+            .filter(|i| self.lists & (1 << i) != 0)
+            .all(|index| {
+                if args.len() <= index && !args.iter().any(|a| a.name.is_some() || a.unpack()) {
+                    return true;
+                }
+                positional_arg(args, index).is_some_and(|list| match &list.kind {
+                    ExprKind::Array(items) => items.iter().all(|item| {
+                        !item.is_spread()
+                            && !item.is_by_ref()
+                            && matches!(&item.value().kind, ExprKind::String(s) if !looks_numeric(s.as_str()))
+                    }),
+                    _ => false,
+                })
+            });
+        flag_set && lists_literal
+    }
 }
 
 pub(crate) fn helper_body_guard(
     params: &[php_ast::owned::Param],
     stmts: &[php_ast::owned::Stmt],
+    lists: u32,
     scope: GuardScope<'_>,
 ) -> Option<HelperGuard> {
-    let (checks, on_return) = match stmts.last()?.kind {
-        php_ast::owned::StmtKind::Return(Some(_)) => (truthy_result_checks(stmts, scope)?, false),
-        _ => (asserted_checks(stmts, scope), true),
+    let truthy_form = matches!(
+        stmts.last()?.kind,
+        php_ast::owned::StmtKind::Return(Some(_))
+    ) || stmts.iter().any(returns_truthy_under_check);
+    let (outcomes, flag, on_return) = if truthy_form {
+        let (outcomes, flag) = truthy_result_outcomes(params, stmts, scope)?;
+        (outcomes, flag, false)
+    } else {
+        (vec![asserted_checks(stmts, scope)], None, true)
     };
-    let (var, _) = *checks.first()?;
-    let safe = checks
+    let (var, _) = *outcomes.first()?.first()?;
+    // Each way to a truthy result passes its own checks; the guard is what all of them prove.
+    let safe = outcomes
         .iter()
-        .filter(|(v, _)| *v == var)
-        .fold(Taint::NONE, |acc, (_, safe)| acc | *safe);
+        .map(|checks| {
+            checks
+                .iter()
+                .filter(|(v, _)| *v == var)
+                .fold(Taint::NONE, |acc, (_, safe)| acc | *safe)
+        })
+        .reduce(Taint::intersection)?;
     let param = params
         .iter()
         .position(|p| p.name.as_str() == Some(var.trim_start_matches('$')))?;
     let p = &params[param];
-    (!p.by_ref && !p.variadic && !writes_variable(stmts, var)).then_some(HelperGuard {
+    (!safe.is_empty() && !p.variadic && !writes_variable(stmts, var)).then_some(HelperGuard {
         param,
         safe,
         on_return,
+        flag,
+        lists,
     })
 }
 
-/// Checks a body passed once it returns a truthy value: each early `return` is a falsy literal
-/// (or a `throw`) under a failed check, and the final `return` may be a check itself.
-fn truthy_result_checks<'e>(
-    stmts: &'e [php_ast::owned::Stmt],
-    scope: GuardScope<'_>,
-) -> Option<Vec<(&'e str, Taint)>> {
-    use php_ast::owned::StmtKind;
-    let (last, init) = stmts.split_last()?;
-    let StmtKind::Return(Some(result)) = &last.kind else {
+/// `if (<cond>) { return <truthy literal>; }`.
+fn returns_truthy_under_check(stmt: &php_ast::owned::Stmt) -> bool {
+    if_without_else(stmt).is_some_and(|(_, then)| returns_truthy_literal(then))
+}
+
+fn if_without_else(stmt: &php_ast::owned::Stmt) -> Option<(&Expr, &php_ast::owned::Stmt)> {
+    let php_ast::owned::StmtKind::If(i) = &stmt.kind else {
         return None;
     };
-    if is_falsy_literal(result) {
-        return None;
+    (i.elseif_branches.is_empty() && i.else_branch.is_none())
+        .then_some((&i.condition, &*i.then_branch))
+}
+
+fn returns_truthy_literal(stmt: &php_ast::owned::Stmt) -> bool {
+    use php_ast::owned::StmtKind;
+    match &stmt.kind {
+        StmtKind::Block(b) => matches!(&b.stmts[..], [only] if returns_truthy_literal(only)),
+        StmtKind::Return(Some(value)) => match &value.kind {
+            ExprKind::Bool(b) => *b,
+            ExprKind::Int(i) => *i != 0,
+            _ => false,
+        },
+        _ => false,
     }
-    let mut checks = Vec::new();
-    for stmt in init {
-        match early_exit_condition(stmt, true) {
-            Some(cond) => checks.extend(var_guard(cond, false, scope)),
-            None if contains_return(stmt) => return None,
-            None => {}
+}
+
+/// Checks a value passed: the variable and the kinds each check left it safe for.
+type Checks<'e> = Vec<(&'e str, Taint)>;
+
+/// The checks passed on each way a body returns a truthy value: a `return <check>`, or an
+/// `if (<check>) { return true; }`, after the failed checks that return a falsy literal or throw
+/// before it. An `if ($flag) { return false; }` on a parameter ends the walk: with the flag set
+/// nothing after it returns truthy.
+fn truthy_result_outcomes<'e>(
+    params: &[php_ast::owned::Param],
+    stmts: &'e [php_ast::owned::Stmt],
+    scope: GuardScope<'_>,
+) -> Option<(Vec<Checks<'e>>, Option<usize>)> {
+    use php_ast::owned::StmtKind;
+    let mut passed = Vec::new();
+    let mut outcomes = Vec::new();
+    let mut flag = None;
+    for stmt in stmts {
+        if let StmtKind::Return(Some(result)) = &stmt.kind {
+            if !is_falsy_literal(result) {
+                let mut checks = passed.clone();
+                checks.extend(var_guard(result, true, scope));
+                outcomes.push(checks);
+            }
+            break;
+        }
+        if let Some((cond, then)) = if_without_else(stmt) {
+            if returns_truthy_literal(then) {
+                let mut checks = passed.clone();
+                checks.extend(var_guard(cond, true, scope));
+                outcomes.push(checks);
+                continue;
+            }
+            if returns_falsy_literal(then) {
+                if let Some(index) = flag_param(cond, params) {
+                    flag = Some(index);
+                    break;
+                }
+            }
+            if always_leaves(then) || returns_falsy_literal(then) {
+                passed.extend(var_guard(cond, false, scope));
+                continue;
+            }
+        }
+        if contains_return(stmt) {
+            return None;
         }
     }
-    checks.extend(var_guard(result, true, scope));
-    Some(checks)
+    (!outcomes.is_empty()).then_some((outcomes, flag))
+}
+
+/// The parameter a bare `$flag` condition reads.
+fn flag_param(cond: &Expr, params: &[php_ast::owned::Param]) -> Option<usize> {
+    let ExprKind::Variable(var) = &cond.kind else {
+        return None;
+    };
+    let var = var.trim_start_matches('$');
+    params
+        .iter()
+        .position(|p| p.name.as_str() == Some(var) && !p.by_ref && !p.variadic)
+}
+
+/// Variables a helper only fills with literal lists of strings, typed as such so `in_array()`
+/// against them is an allowlist: a parameter defaulting to a literal list, assigned nothing but
+/// literal lists or a static property of the class whose literal-list default the class never
+/// changes. Also the bits of those parameters, whose arguments the call must give as literals.
+pub(crate) fn program_lists(
+    params: &[php_ast::owned::Param],
+    stmts: &[php_ast::owned::Stmt],
+    members: &[php_ast::owned::ClassMember],
+) -> (Vec<(String, mir_types::Type)>, u32) {
+    use php_ast::owned::visitor::{walk_owned_expr, OwnedVisitor};
+    use std::ops::ControlFlow;
+
+    /// The strings each assignment to `var` stores, or `ok = false` once one isn't a literal list.
+    struct Assigns<'a> {
+        var: &'a str,
+        members: &'a [php_ast::owned::ClassMember],
+        strings: Vec<String>,
+        ok: bool,
+    }
+    fn root(expr: &Expr) -> Option<&str> {
+        match &expr.kind {
+            ExprKind::Variable(v) => Some(v.trim_start_matches('$')),
+            ExprKind::ArrayAccess(aa) => root(&aa.array),
+            _ => None,
+        }
+    }
+    impl OwnedVisitor for Assigns<'_> {
+        type Break = ();
+        fn visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            if let ExprKind::Assign(a) = &expr.kind {
+                if root(&a.target) == Some(self.var) {
+                    let plain = a.op == php_ast::ast::AssignOp::Assign
+                        && !a.by_ref
+                        && matches!(&a.target.kind, ExprKind::Variable(_));
+                    match plain
+                        .then(|| {
+                            literal_strings(&a.value)
+                                .or_else(|| static_list_default(&a.value, self.members))
+                        })
+                        .flatten()
+                    {
+                        Some(strings) => self.strings.extend(strings),
+                        None => self.ok = false,
+                    }
+                }
+                if a.by_ref && root(&a.value) == Some(self.var) {
+                    self.ok = false;
+                }
+            }
+            walk_owned_expr(self, expr)
+        }
+    }
+    let mut out = Vec::new();
+    let mut bits = 0u32;
+    for (index, param) in params.iter().enumerate().take(u32::BITS as usize) {
+        let (Some(name), Some(default)) = (param.name.as_str(), param.default.as_ref()) else {
+            continue;
+        };
+        if param.by_ref || param.variadic {
+            continue;
+        }
+        let Some(mut strings) = literal_strings(default) else {
+            continue;
+        };
+        let mut assigns = Assigns {
+            var: name,
+            members,
+            strings: Vec::new(),
+            ok: true,
+        };
+        for stmt in stmts {
+            let _ = assigns.visit_stmt(stmt);
+        }
+        if !assigns.ok {
+            continue;
+        }
+        strings.extend(assigns.strings);
+        if strings.is_empty() || strings.iter().any(|s| looks_numeric(s)) {
+            continue;
+        }
+        let mut value = mir_types::Type::empty();
+        for s in strings {
+            value.add_type(mir_types::Atomic::TLiteralString(std::sync::Arc::from(s)));
+        }
+        out.push((
+            name.to_string(),
+            mir_types::Type::single(mir_types::Atomic::TList {
+                value: Box::new(value),
+            }),
+        ));
+        bits |= 1 << index;
+    }
+    (out, bits)
+}
+
+/// The strings of a literal list.
+fn literal_strings(expr: &Expr) -> Option<Vec<String>> {
+    let ExprKind::Array(items) = &expr.kind else {
+        return None;
+    };
+    items
+        .iter()
+        .map(|item| match &item.value().kind {
+            ExprKind::String(s) if !item.is_spread() && !item.is_by_ref() => {
+                Some(s.as_str().to_string())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// The literal-list default of `self::$prop` or `static::$prop`, a static property of the class
+/// that no assignment in it targets.
+fn static_list_default(
+    expr: &Expr,
+    members: &[php_ast::owned::ClassMember],
+) -> Option<Vec<String>> {
+    use php_ast::owned::visitor::{walk_owned_expr, OwnedVisitor};
+    use php_ast::owned::ClassMemberKind;
+    use std::ops::ControlFlow;
+
+    let ExprKind::StaticPropertyAccess(spa) = &expr.kind else {
+        return None;
+    };
+    let class = spa.class.kind.name_bare()?;
+    if !(class.eq_ignore_ascii_case("self") || class.eq_ignore_ascii_case("static")) {
+        return None;
+    }
+    let (ExprKind::Variable(prop) | ExprKind::Identifier(prop)) = &spa.member.kind else {
+        return None;
+    };
+    let prop = prop.trim_start_matches('$');
+    let default = members.iter().find_map(|member| match &member.kind {
+        ClassMemberKind::Property(p)
+            if p.modifiers.is_static && p.name.as_str() == Some(prop) && p.hooks.is_empty() =>
+        {
+            p.default.as_ref()
+        }
+        _ => None,
+    })?;
+    struct Written<'a>(&'a str, bool);
+    impl OwnedVisitor for Written<'_> {
+        type Break = ();
+        fn visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            if let ExprKind::Assign(a) = &expr.kind {
+                let mut target = &a.target;
+                while let ExprKind::ArrayAccess(aa) = &target.kind {
+                    target = &aa.array;
+                }
+                if let ExprKind::StaticPropertyAccess(spa) = &target.kind {
+                    if matches!(&spa.member.kind, ExprKind::Variable(p) | ExprKind::Identifier(p) if p.trim_start_matches('$') == self.0)
+                    {
+                        self.1 = true;
+                    }
+                }
+            }
+            walk_owned_expr(self, expr)
+        }
+    }
+    let mut written = Written(prop, false);
+    for member in members {
+        let _ = written.visit_class_member(member);
+    }
+    if written.1 {
+        return None;
+    }
+    literal_strings(default)
 }
 
 /// Checks a body passed once it returns normally: each `if (<failed check>) throw` reached
@@ -1431,7 +1721,9 @@ pub fn apply_asserting_helper(
         db,
         file,
     };
-    let Some(guard) = helper_guard(&location, key, scope).filter(|g| g.on_return) else {
+    let Some(guard) =
+        helper_guard(&location, key, scope).filter(|g| g.on_return && g.holds_for(args))
+    else {
         return;
     };
     if let Some(guarded) = positional_arg(args, guard.param).and_then(guarded_subject) {

@@ -1,6 +1,8 @@
 ===description===
 A strict check against an allow-list or a scalar held in a class or global constant clears the
-value. A `static::` constant can be overridden and a list holding a non-literal proves nothing.
+value, and so does a loose one against non-numeric strings, which `==` compares exactly. A
+`static::` constant can be overridden, a list holding a non-literal proves nothing, and `==`
+matches a numeric string in other spellings.
 ===config===
 <mir>
   <issueHandlers>
@@ -13,6 +15,7 @@ value. A `static::` constant can be overridden and a list holding a non-literal 
 <?php
 const ALLOWED = ['a', 'b'];
 const ONE = 'a';
+const NUMBERS = ['1', '2'];
 
 class Q {
     const ALLOWED = ['a', 'b'];
@@ -73,6 +76,12 @@ function failingPath(): void {
 function loose(): void {
     if (in_array($_GET['x'], ALLOWED)) {
         echo $_GET['x'];
-//      ^^^^^^^^^^^^^^^^ TaintedHtml: Tainted HTML output — possible XSS
+    }
+}
+
+function looseNumeric(): void {
+    if (in_array($_GET['x'], NUMBERS)) {
+        include $_GET['x'];
+//      ^^^^^^^^^^^^^^^^^^ TaintedInclude: Tainted include path — possible file inclusion
     }
 }
