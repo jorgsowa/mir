@@ -16,6 +16,10 @@ final class TempFile {
         unlink($this->path);
     }
 }
+function save_settings(): void {
+    update_option('settings', $_POST['settings']);
+}
+add_action('wp_ajax_save_settings', 'save_settings');
 ";
 
 fn fixture(config: &str) -> TempDir {
@@ -84,4 +88,13 @@ fn audit_keeps_a_kind_the_config_suppresses() {
     let out = run_with(dir.path(), &["--audit", "deserialization"]);
     assert!(!out.contains("UnserializeGadget"), "{out}");
     assert!(out.contains("UnsafeUnserialize"), "{out}");
+}
+
+#[test]
+fn access_control_audit_reports_unchecked_handlers() {
+    let dir = fixture("<mir></mir>");
+    let out = run_with(dir.path(), &["--audit", "access-control"]);
+    assert!(out.contains("MissingAuthorizationCheck"), "{out}");
+    assert!(!out.contains("UnsafeUnserialize"), "{out}");
+    assert!(!run(dir.path()).contains("MissingAuthorizationCheck"));
 }

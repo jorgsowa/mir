@@ -112,7 +112,7 @@ CLI flags always override values from the config file.
 | `--find-dead-code` | from config | Report unused code, like `<findUnusedCode>true</findUnusedCode>`. |
 | `--no-taint` | off | Skip taint analysis. |
 | `--taint-public-api` | off | Treat parameters of public functions and methods as taint sources. |
-| `--audit <PROFILE>` | none | Report an audit profile's opt-in issue kinds, such as `deserialization`. See [Deserialization review](#deserialization-review). |
+| `--audit <PROFILE>` | none | Report an audit profile's opt-in issue kinds: `deserialization` (see [Deserialization review](#deserialization-review)) or `access-control` (WordPress handlers without capability or nonce checks, `MissingAuthorizationCheck`). |
 | `--baseline <FILE>` | auto | Suppress known issues from a baseline XML. Auto-discovers `mir-baseline.xml`. |
 | `--set-baseline [FILE]` | `mir-baseline.xml` | Write all current issues to a baseline file and exit. |
 | `--update-baseline` | off | Remove resolved issues from the baseline. |

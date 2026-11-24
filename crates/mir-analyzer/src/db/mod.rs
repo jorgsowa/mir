@@ -313,6 +313,7 @@ pub use self::workspace::{
 };
 
 // Sub-modules
+pub(crate) mod access_facts;
 pub(crate) mod class_mention_index;
 mod deps;
 mod file_slab;

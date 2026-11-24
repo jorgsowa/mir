@@ -132,12 +132,15 @@ struct Cli {
 enum AuditProfile {
     /// Every `unserialize()` without `allowed_classes`, and the magic methods a payload can chain.
     Deserialization,
+    /// WordPress AJAX, admin-post and REST handlers that change state without checking who asks.
+    AccessControl,
 }
 
 impl AuditProfile {
     fn issue_kinds(self) -> &'static [&'static str] {
         match self {
             AuditProfile::Deserialization => &["UnsafeUnserialize", "UnserializeGadget"],
+            AuditProfile::AccessControl => &["MissingAuthorizationCheck"],
         }
     }
 }

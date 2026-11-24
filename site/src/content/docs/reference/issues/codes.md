@@ -204,6 +204,7 @@ issues keep their code.
 | MIR0845  | UnescapedLikeWildcard         | [security/unescaped-like-wildcard](../security/unescaped-like-wildcard/) |
 | MIR0846  | UnquotedSqlEscape             | [security/unquoted-sql-escape](../security/unquoted-sql-escape/) |
 | MIR0847  | InsufficientHtmlEscape        | [security/insufficient-html-escape](../security/insufficient-html-escape/) |
+| MIR0848  | MissingAuthorizationCheck     | [security/missing-authorization-check](../security/missing-authorization-check/) |
 | MIR0900  | InvalidTemplateParam          | [generics/invalid-template-param](../generics/invalid-template-param/) |
 | MIR0901  | ShadowedTemplateParam         | [generics/shadowed-template-param](../generics/shadowed-template-param/) |
 | MIR0902  | IfThisIsMismatch              | [generics/if-this-is-mismatch](../generics/if-this-is-mismatch/) |
