@@ -1320,6 +1320,9 @@ pub fn assigned_value_origin(value: &Expr) -> Option<ValueOrigin> {
     if crate::security::is_sql_quote_escape_call(value) {
         return Some(ValueOrigin::SqlQuoteEscaped);
     }
+    if let Some(quotes) = crate::security::html_escape_call_quotes(value) {
+        return Some(quotes.origin());
+    }
     let ExprKind::FunctionCall(fc) = &value.kind else {
         return None;
     };

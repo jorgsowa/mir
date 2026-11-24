@@ -1,4 +1,5 @@
 use super::*;
+use crate::ast_ext::ArgExt as _;
 use crate::ast_ext::ByteStringExt as _;
 use crate::ast_ext::NameBareExt as _;
 
@@ -417,6 +418,87 @@ pub(super) fn unescaped_kinds(fn_name_lower: &str) -> Option<Taint> {
         | "json_decode" => Taint::ALL,
         _ => return None,
     })
+}
+
+/// Taint kinds a literal replacement restores by decoding what an escaper encoded:
+/// `str_replace('&lt;', '<', $s)` undoes `htmlspecialchars()`, and `str_replace("\\'", "'", $s)`
+/// undoes `addslashes()`.
+pub(super) fn replacement_restored_kinds(
+    fn_name_lower: &str,
+    args: &[php_ast::owned::Arg],
+) -> Option<Taint> {
+    if args.iter().any(|a| a.unpack() || a.name.is_some()) {
+        return None;
+    }
+    let value = |i: usize| args.get(i).and_then(|a| a.value()).map(unwrap_parens);
+    let literal = |e: &Expr| match &e.kind {
+        ExprKind::String(s) => Some(s.as_str().to_string()),
+        _ => None,
+    };
+    let literals = |e: &Expr| -> Option<Vec<String>> {
+        match &e.kind {
+            ExprKind::Array(items) => items
+                .iter()
+                .map(|item| literal(unwrap_parens(item.value())))
+                .collect(),
+            _ => literal(e).map(|s| vec![s]),
+        }
+    };
+    let pairs: Vec<(String, String)> = match fn_name_lower {
+        "str_replace" | "str_ireplace" | "preg_replace" => {
+            let search = literals(value(0)?)?;
+            let replace = literals(value(1)?)?;
+            let single = matches!(value(1)?.kind, ExprKind::String(_));
+            search
+                .into_iter()
+                .enumerate()
+                .map(|(i, s)| {
+                    let r = if single {
+                        replace[0].clone()
+                    } else {
+                        replace.get(i).cloned().unwrap_or_default()
+                    };
+                    (s, r)
+                })
+                .collect()
+        }
+        "strtr" if args.len() == 3 => {
+            let from = literal(value(1)?)?;
+            let to = literal(value(2)?)?;
+            from.chars()
+                .zip(to.chars())
+                .map(|(f, t)| (f.to_string(), t.to_string()))
+                .collect()
+        }
+        "strtr" if args.len() == 2 => {
+            let ExprKind::Array(items) = &value(1)?.kind else {
+                return None;
+            };
+            items
+                .iter()
+                .map(|item| {
+                    let key = literal(unwrap_parens(item.key.as_ref()?))?;
+                    Some((key, literal(unwrap_parens(item.value()))?))
+                })
+                .collect::<Option<_>>()?
+        }
+        _ => return None,
+    };
+    let mut restored = Taint::NONE;
+    for (search, replace) in &pairs {
+        if search.contains('&') && replace.contains(['<', '>', '"', '\'']) {
+            restored |= Taint::HTML;
+        }
+        // A backslash in a regex pattern is syntax, not an escape.
+        let regex = fn_name_lower == "preg_replace";
+        if !regex
+            && ((search.contains('\\') && !replace.contains('\\'))
+                || (search.contains("''") && replace == "'"))
+        {
+            restored |= Taint::SQL;
+        }
+    }
+    (!restored.is_empty()).then_some(restored)
 }
 
 /// Methods whose result comes from server-side state or the arguments, never from the receiver's tainted data.

@@ -1103,12 +1103,19 @@ pub fn expr_taint(
                         .without(removed)
                         | fallback;
                 }
+                let restored = replacement_restored_kinds(&lower_name, &fc.args);
                 if lower_name == "preg_replace" {
                     if let Some(safe) = crate::taint_guard::replace_safe_kinds(&fc.args) {
                         return builtin_args_taint(&lower_name, &fc.args, ctx, db, file)
+                            .restore(restored.unwrap_or(Taint::NONE))
                             .without(safe)
                             | builtin_key_names_taint(&lower_name, &fc.args, ctx);
                     }
+                }
+                if let Some(restored) = restored {
+                    return builtin_args_taint(&lower_name, &fc.args, ctx, db, file)
+                        .restore(restored)
+                        | builtin_key_names_taint(&lower_name, &fc.args, ctx);
                 }
                 if crate::taint_guard::removes_line_breaks(&lower_name, &fc.args) {
                     return builtin_args_taint(&lower_name, &fc.args, ctx, db, file)

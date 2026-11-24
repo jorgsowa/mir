@@ -136,6 +136,12 @@ pub enum ValueOrigin {
     NoDotSegments,
     /// An `addslashes()` or `mysqli_real_escape_string()` result, safe only inside SQL quotes.
     SqlQuoteEscaped,
+    /// HTML-escaped text that still holds raw `"` and `'`: `strip_tags()`, `ENT_NOQUOTES`.
+    HtmlEscapedNoQuotes,
+    /// HTML-escaped text that still holds raw `'`: `ENT_COMPAT`.
+    HtmlEscapedDoubleQuotes,
+    /// HTML-escaped text with both quotes encoded.
+    HtmlEscaped,
 }
 
 impl ValueOrigin {

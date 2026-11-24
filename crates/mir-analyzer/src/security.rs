@@ -1425,6 +1425,225 @@ fn opens_unquoted_sql_value(before: &str) -> bool {
 }
 
 // ---------------------------------------------------------------------------
+// HTML escaping context
+// ---------------------------------------------------------------------------
+
+/// Which quotes an HTML escaper encodes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum EscapedQuotes {
+    None,
+    Double,
+    Both,
+}
+
+impl EscapedQuotes {
+    pub(crate) fn origin(self) -> ValueOrigin {
+        match self {
+            EscapedQuotes::None => ValueOrigin::HtmlEscapedNoQuotes,
+            EscapedQuotes::Double => ValueOrigin::HtmlEscapedDoubleQuotes,
+            EscapedQuotes::Both => ValueOrigin::HtmlEscaped,
+        }
+    }
+
+    fn encodes(self, quote: char) -> bool {
+        match self {
+            EscapedQuotes::None => false,
+            EscapedQuotes::Double => quote == '"',
+            EscapedQuotes::Both => true,
+        }
+    }
+}
+
+/// The quotes an `htmlspecialchars()`, `htmlentities()` or `strip_tags()` call encodes, when its
+/// flags are absent or spelled with `ENT_*` constants.
+pub(crate) fn html_escape_call_quotes(expr: &Expr) -> Option<EscapedQuotes> {
+    let ExprKind::FunctionCall(fc) = &expr.kind else {
+        return None;
+    };
+    if named_one_of(&fc.name, &["strip_tags"]) {
+        return Some(EscapedQuotes::None);
+    }
+    if !named_one_of(&fc.name, &["htmlspecialchars", "htmlentities"]) {
+        return None;
+    }
+    let Some(flags) = arg(&fc.args, 1, "flags") else {
+        return Some(EscapedQuotes::Both);
+    };
+    let mut names = Vec::new();
+    if !ent_flag_names(flags, &mut names) {
+        return None;
+    }
+    let has = |flag: &str| names.iter().any(|n| n.eq_ignore_ascii_case(flag));
+    Some(if has("ENT_QUOTES") {
+        EscapedQuotes::Both
+    } else if has("ENT_COMPAT") {
+        EscapedQuotes::Double
+    } else {
+        EscapedQuotes::None
+    })
+}
+
+/// Collects the constant names of an `ENT_A | ENT_B` flags value; false for anything else.
+fn ent_flag_names<'e>(expr: &'e Expr, out: &mut Vec<&'e str>) -> bool {
+    match &expr.kind {
+        ExprKind::Name(_) => match expr.kind.name_bare() {
+            Some(name) if name.len() > 4 && name[..4].eq_ignore_ascii_case("ENT_") => {
+                out.push(name);
+                true
+            }
+            _ => false,
+        },
+        ExprKind::Binary(op) if op.op == php_ast::ast::BinaryOp::BitwiseOr => {
+            ent_flag_names(&op.left, out) && ent_flag_names(&op.right, out)
+        }
+        ExprKind::Parenthesized(inner) => ent_flag_names(inner, out),
+        _ => false,
+    }
+}
+
+fn html_escaped_quotes(value: &Expr, ctx: &FlowState) -> Option<EscapedQuotes> {
+    match &value.kind {
+        ExprKind::Variable(name) => [
+            EscapedQuotes::None,
+            EscapedQuotes::Double,
+            EscapedQuotes::Both,
+        ]
+        .into_iter()
+        .find(|quotes| ctx.has_value_origin(name, quotes.origin())),
+        ExprKind::Parenthesized(inner) => html_escaped_quotes(inner, ctx),
+        _ => html_escape_call_quotes(value),
+    }
+}
+
+/// Where in HTML markup the text written so far leaves the next value.
+#[derive(Debug, PartialEq, Eq)]
+enum HtmlSpot {
+    /// Element text, or a place no attribute value starts.
+    Other,
+    /// Inside an attribute value.
+    Attribute { name: String, quote: Option<char> },
+}
+
+/// Follows tags and attributes through `text` to its end.
+fn html_spot(text: &str) -> HtmlSpot {
+    enum State {
+        Text,
+        TagName,
+        Tag,
+        Name(String),
+        AfterName(String),
+        AfterEq(String),
+        Value(String, Option<char>),
+    }
+    let mut state = State::Text;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        state = match state {
+            State::Text if c == '<' && chars.peek().is_some_and(|n| n.is_ascii_alphabetic()) => {
+                State::TagName
+            }
+            State::Text => State::Text,
+            State::TagName if c == '>' => State::Text,
+            State::TagName if c.is_whitespace() || c == '/' => State::Tag,
+            State::TagName => State::TagName,
+            State::Tag | State::AfterName(_) if c == '>' => State::Text,
+            State::Tag if c.is_whitespace() || c == '/' => State::Tag,
+            State::Tag => State::Name(c.to_string()),
+            State::Name(name) if c == '=' => State::AfterEq(name),
+            State::Name(_) if c == '>' => State::Text,
+            State::Name(name) if c.is_whitespace() => State::AfterName(name),
+            State::Name(mut name) => {
+                name.push(c);
+                State::Name(name)
+            }
+            State::AfterName(name) if c == '=' => State::AfterEq(name),
+            State::AfterName(name) if c.is_whitespace() => State::AfterName(name),
+            State::AfterName(_) if c == '/' => State::Tag,
+            State::AfterName(_) => State::Name(c.to_string()),
+            State::AfterEq(name) if c == '"' || c == '\'' => State::Value(name, Some(c)),
+            State::AfterEq(name) if c.is_whitespace() => State::AfterEq(name),
+            State::AfterEq(_) if c == '>' => State::Text,
+            State::AfterEq(name) => State::Value(name, None),
+            State::Value(_, Some(q)) if c == q => State::Tag,
+            State::Value(_, None) if c.is_whitespace() => State::Tag,
+            State::Value(_, None) if c == '>' => State::Text,
+            value @ State::Value(..) => value,
+        };
+    }
+    match state {
+        State::AfterEq(name) => HtmlSpot::Attribute { name, quote: None },
+        State::Value(name, quote) => HtmlSpot::Attribute { name, quote },
+        _ => HtmlSpot::Other,
+    }
+}
+
+/// Whether HTML escaping with `quotes` leaves a value unsafe at `spot`.
+fn escape_insufficient_at(spot: &HtmlSpot, quotes: EscapedQuotes) -> bool {
+    let HtmlSpot::Attribute { name, quote } = spot else {
+        return false;
+    };
+    // The browser decodes an event handler's entities before running it as script.
+    let handler = name.len() > 2 && name[..2].eq_ignore_ascii_case("on");
+    quote.is_none_or(|q| !quotes.encodes(q)) || handler
+}
+
+/// Report HTML-escaped request data placed in markup where the escaping doesn't hold:
+/// `'<input value="' . htmlspecialchars($_GET['v'], ENT_NOQUOTES) . '">'`.
+pub(crate) fn check_insufficient_html_escape(
+    ea: &mut crate::expr::ExpressionAnalyzer<'_>,
+    expr: &Expr,
+    ctx: &FlowState,
+) {
+    let mut parts = Vec::new();
+    let candidates = match &expr.kind {
+        // Each operand of a concatenation chain is checked once, at the node it's the right side of.
+        ExprKind::Binary(b) if b.op == php_ast::ast::BinaryOp::Concat => {
+            command_parts(&b.left, &mut parts);
+            parts.push(CommandPart::Value(&b.right));
+            parts.len() - 1..parts.len()
+        }
+        ExprKind::InterpolatedString(_) | ExprKind::Heredoc(_) => {
+            command_parts(expr, &mut parts);
+            0..parts.len()
+        }
+        _ => return,
+    };
+    if !parts
+        .iter()
+        .any(|p| matches!(p, CommandPart::Text(t) if t.contains('<') || t.contains('=')))
+    {
+        return;
+    }
+    for i in candidates {
+        let CommandPart::Value(value) = parts[i] else {
+            continue;
+        };
+        let Some(quotes) = html_escaped_quotes(value, ctx) else {
+            continue;
+        };
+        // Values before this one stand for text without quotes, spaces or markup.
+        let before: String = parts[..i]
+            .iter()
+            .map(|p| match p {
+                CommandPart::Text(t) => *t,
+                CommandPart::Value(_) => "x",
+            })
+            .collect();
+        if escape_insufficient_at(&html_spot(&before), quotes)
+            && !crate::taint::expr_taint(value, ctx, ea.db, &ea.file)
+                .concrete()
+                .is_empty()
+        {
+            ea.emit(
+                mir_issues::IssueKind::InsufficientHtmlEscape,
+                mir_issues::Severity::Warning,
+                value.span,
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // File uploads
 // ---------------------------------------------------------------------------
 
