@@ -119,7 +119,7 @@ pub fn keyed_builtin_value_taints(
     };
     Some(crate::flow_state::KeyTaint {
         rest,
-        keys: Vec::new(),
+        ..Default::default()
     })
 }
 
@@ -188,9 +188,16 @@ pub fn call_return_elements(
     file: &str,
 ) -> Option<crate::flow_state::KeyTaint> {
     let elements = call_returned_part(call, ReturnedPart::Elements, ctx, db, file)?;
-    // What the arguments rule out of the result holds for each element too.
+    // Elements keep what the whole result rules out; their own element label slots stay.
     let whole = expr_taint(call, ctx, db, file);
-    Some(map_key_taint(elements, |t| t.intersection(whole)))
+    let kinds =
+        (0..MAX_TRACKED_PARAMS).fold(whole.concrete(), |k, slot| k | whole.param_kinds(slot));
+    Some(map_key_taint(elements, |t| {
+        t.intersection(whole)
+            | t.labels()
+                .difference(whole.label_slots())
+                .restrict_to(kinds)
+    }))
 }
 
 fn map_key_taint(
@@ -200,6 +207,7 @@ fn map_key_taint(
     crate::flow_state::KeyTaint {
         rest: f(keys.rest),
         keys: keys.keys.into_iter().map(|(k, t)| (k, f(t))).collect(),
+        spread: keys.spread,
     }
 }
 
@@ -226,11 +234,16 @@ fn call_returned_part(
             })?;
             let summary = crate::db::function_taint_summary(db, file, func.fqn.as_ref())?;
             let found = summary_part(&summary, part)?;
-            Some(map_key_taint(found, |t| {
-                resolve_labels(t, |slot| {
-                    summary.slot_taint(slot, None, &func.params, &fc.args, ctx, db, file)
-                })
-            }))
+            Some(resolve_part(
+                found,
+                &summary,
+                None,
+                &func.params,
+                &fc.args,
+                ctx,
+                db,
+                file,
+            ))
         }
         ExprKind::MethodCall(mc) | ExprKind::NullsafeMethodCall(mc) => {
             let ExprKind::Identifier(method_name) = &mc.method.kind else {
@@ -313,9 +326,97 @@ fn summary_part(summary: &TaintSummary, part: ReturnedPart) -> Option<crate::flo
     match keys {
         ReturnKeys::Exact(keys) => Some(crate::flow_state::KeyTaint {
             rest: keys,
-            keys: Vec::new(),
+            ..Default::default()
         }),
         _ => None,
+    }
+}
+
+/// [`summary_part`] at a call, a spread slot read by key from an argument with tracked keys.
+#[allow(clippy::too_many_arguments)]
+fn resolve_part(
+    found: crate::flow_state::KeyTaint,
+    summary: &TaintSummary,
+    receiver: Option<&Expr>,
+    params: &[mir_codebase::DeclaredParam],
+    args: &[php_ast::owned::Arg],
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> crate::flow_state::KeyTaint {
+    let resolve = |taint: Taint| {
+        resolve_labels(taint, |slot| {
+            summary.slot_taint(slot, receiver, params, args, ctx, db, file)
+        })
+    };
+    type SpreadArg<'e> = (usize, Option<&'e Expr>, Option<crate::flow_state::KeyTaint>);
+    let spread_args: Vec<SpreadArg> = (0..MAX_TRACKED_PARAMS)
+        .filter(|slot| !found.spread.param_kinds(*slot).is_empty())
+        .map(|slot| {
+            let exprs = param_arg_exprs(params, args, slot);
+            let arg = match exprs.as_slice() {
+                [arg]
+                    if params.get(slot).is_some_and(|p| !p.is_variadic)
+                        && !args.iter().any(|a| a.unpack()) =>
+                {
+                    Some(*arg)
+                }
+                _ => None,
+            };
+            let keys =
+                arg.and_then(|arg| crate::expr::assignment::value_key_taints(arg, ctx, db, file));
+            (slot, arg, keys)
+        })
+        .collect();
+    let element = |value: Taint, key: Option<mir_types::Name>| {
+        let held = resolve(value.difference(found.spread));
+        spread_args.iter().fold(held, |acc, (slot, arg, keys)| {
+            let kinds = value.param_kinds(*slot);
+            if kinds.is_empty() {
+                return acc;
+            }
+            let part = match (arg, key, keys) {
+                // A spread label the argument holds stays one in the result, read by key later.
+                (Some(_), Some(key), Some(keys)) if !keys.spread.is_empty() => keys.get(key),
+                (Some(arg), Some(key), Some(_)) => {
+                    super::summaries::arg_element_taint(arg, key, ctx, db, file)
+                }
+                (Some(_), None, Some(keys)) => keys.rest,
+                (Some(arg), _, None) => value_taint(arg, ctx, db, file),
+                (None, ..) => resolve(Taint::label(*slot, kinds)),
+            };
+            acc | part.restrict_to(kinds)
+        })
+    };
+    // An argument the caller holds whole, or whose array spreads one, stays spread in the result.
+    let spread = spread_args
+        .iter()
+        .fold(Taint::NONE, |acc, (_, arg, keys)| match (arg, keys) {
+            (_, Some(keys)) => acc | keys.spread,
+            (Some(arg), None) => match &unwrap_parens(arg).kind {
+                ExprKind::Variable(name) => acc | ctx.param_wholes(name),
+                _ => acc,
+            },
+            (None, None) => acc,
+        });
+    let mut names: Vec<mir_types::Name> = found.keys.iter().map(|(k, _)| *k).collect();
+    for (_, _, keys) in &spread_args {
+        for (key, _) in keys.iter().flat_map(|keys| &keys.keys) {
+            if !names.contains(key) {
+                names.push(*key);
+            }
+        }
+    }
+    let keys: Vec<(mir_types::Name, Taint)> = names
+        .into_iter()
+        .map(|key| (key, element(found.get(key), Some(key))))
+        .collect();
+    let rest = element(found.rest, None);
+    let held = keys.iter().fold(rest, |acc, (_, t)| acc | *t).label_slots();
+    crate::flow_state::KeyTaint {
+        rest,
+        keys,
+        spread: spread.intersection(held),
     }
 }
 
@@ -358,11 +459,9 @@ fn method_part(
     }
     let summary = crate::db::method_taint_summary(db, file, owner.as_ref(), method_lower)?;
     let found = summary_part(&summary, part)?;
-    Some(map_key_taint(found, |t| {
-        resolve_labels(t, |slot| {
-            summary.slot_taint(slot, receiver, &m.params, args, ctx, db, file)
-        })
-    }))
+    Some(resolve_part(
+        found, &summary, receiver, &m.params, args, ctx, db, file,
+    ))
 }
 
 /// Per-key taint of `compact('a', 'b')`: each named variable under its own name, nothing else.

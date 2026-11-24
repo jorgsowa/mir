@@ -578,6 +578,9 @@ impl<'a> StatementsAnalyzer<'a> {
         }
         if let Some(vname) = value_var {
             let intentionally_unused = is_intentionally_unused_foreach_value(vname, &fe.body);
+            if value_is_by_ref {
+                entry.unbind_ref(vname);
+            }
             entry.set_var(vname, value_ty.clone());
             entry.clear_prop_taints(vname);
             entry.taint_var_with_parts(vname, iterable_taint, value_parts);
@@ -588,7 +591,6 @@ impl<'a> StatementsAnalyzer<'a> {
                 );
             }
             if value_is_by_ref {
-                entry.unbind_ref(vname);
                 // By-reference iteration: writes to this variable always mutate
                 // the source array through the reference, so they are never dead.
                 entry.foreach_byref_var_names.insert(Name::from(vname));
@@ -679,6 +681,9 @@ impl<'a> StatementsAnalyzer<'a> {
                     }
                 }
                 if let Some(vname) = value_var {
+                    if fe.by_ref {
+                        iter.unbind_ref(vname);
+                    }
                     iter.set_var(vname, value_ty.clone());
                     iter.clear_prop_taints(vname);
                     iter.taint_var_with_parts(vname, iterable_taint, value_parts);

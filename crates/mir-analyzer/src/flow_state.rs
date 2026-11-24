@@ -488,6 +488,8 @@ pub struct FlowState {
     /// Label slots each variable carries as (part of) that argument's own
     /// value rather than something computed from it; see `taint::param_parts`.
     pub param_parts: Arc<FxHashMap<Name, Taint>>,
+    /// Label slots of the arguments each variable holds whole and unchanged.
+    pub param_wholes: Arc<FxHashMap<Name, Taint>>,
 
     /// Variables last assigned data no object can be part of; see `taint::value_may_hold_object`.
     pub plain_vars: Arc<FxHashSet<Name>>,
@@ -993,6 +995,7 @@ impl FlowState {
             param_slots: Arc::default(),
             non_array_params: 0,
             param_parts: Arc::default(),
+            param_wholes: Arc::default(),
             plain_vars: Arc::default(),
             value_origins: Arc::default(),
             object_guard_slots: None,
@@ -1317,8 +1320,23 @@ impl FlowState {
 
     /// Set the type of a variable and mark it as assigned.
     pub fn set_var(&mut self, name: &str, ty: Type) {
-        self.narrow_var(name, ty);
         let sym = Name::from(name.trim_start_matches('$'));
+        if let Some(root) = self.var_refs.get(&sym).copied() {
+            let peers: Vec<Name> = self
+                .var_refs
+                .iter()
+                .filter(|(var, group)| **group == root && **var != sym)
+                .map(|(var, _)| *var)
+                .collect();
+            for peer in peers {
+                self.write_var_type(peer, ty.clone());
+            }
+        }
+        self.write_var_type(sym, ty);
+    }
+
+    fn write_var_type(&mut self, sym: Name, ty: Type) {
+        self.narrow_var(sym.as_str(), ty);
         self.unbind_closure(sym);
         self.drop_guards_on(sym);
         self.drop_element_refinements(sym.as_str(), true);
@@ -1838,6 +1856,7 @@ impl FlowState {
     pub fn taint_var(&mut self, name: &str, taint: Taint) {
         self.revoke_exact_keys(Name::from(name.trim_start_matches('$')));
         self.add_var_taint(name, taint);
+        self.copy_taint_to_refs(name);
     }
 
     /// [`Self::taint_var`] for a value stored under a key, which adds no key to the array.
@@ -1850,6 +1869,7 @@ impl FlowState {
         }
         add_taint(&mut self.tainted_vars, sym, taint);
         self.drop_param_parts(sym, taint);
+        remove_entry(&mut self.param_wholes, &sym);
         self.clear_value_marks(sym);
     }
 
@@ -1971,6 +1991,23 @@ impl FlowState {
         );
     }
 
+    pub fn param_wholes(&self, name: &str) -> Taint {
+        self.param_wholes
+            .get(&Name::from(name.trim_start_matches('$')))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// Record which arguments the variable holds whole, as it holds them.
+    pub fn set_param_wholes(&mut self, name: &str, wholes: Taint) {
+        let wholes = wholes.intersection(self.var_taint(name).label_slots());
+        set_taint(
+            &mut self.param_wholes,
+            Name::from(name.trim_start_matches('$')),
+            wholes,
+        );
+    }
+
     fn drop_param_parts(&mut self, sym: Name, taint: Taint) {
         let Some(&parts) = self.param_parts.get(&sym) else {
             return;
@@ -2005,6 +2042,7 @@ impl FlowState {
     pub fn set_var_taint(&mut self, name: &str, taint: Taint) {
         let sym = Name::from(name.trim_start_matches('$'));
         remove_entry(&mut self.param_parts, &sym);
+        remove_entry(&mut self.param_wholes, &sym);
         remove_entry(&mut self.tainted_keys, &sym);
         remove_entry(&mut self.key_names, &sym);
         self.revoke_exact_keys(sym);
@@ -2138,6 +2176,7 @@ impl FlowState {
     pub fn set_key_taints(&mut self, name: &str, keys: KeyTaint) {
         let sym = Name::from(name.trim_start_matches('$'));
         remove_entry(&mut self.param_parts, &sym);
+        remove_entry(&mut self.param_wholes, &sym);
         remove_entry(&mut self.key_names, &sym);
         self.revoke_exact_keys(sym);
         self.clear_value_marks(sym);
@@ -2164,6 +2203,7 @@ impl FlowState {
         let sym = Name::from(name.trim_start_matches('$'));
         let Some(key) = key else {
             self.add_var_taint(name, taint);
+            self.copy_taint_to_refs(name);
             return;
         };
         self.seed_superglobal_keys(name);
@@ -2181,14 +2221,18 @@ impl FlowState {
             .or_insert_with(|| KeyTaint {
                 rest: whole,
                 keys: Vec::new(),
+                spread: self.param_wholes.get(&sym).copied().unwrap_or_default(),
             });
         let added = taint;
         let taint = if replace { taint } else { held | taint };
         keys.set(key, taint);
+        keys.spread = keys.spread.difference(added.label_slots());
         let whole = keys.whole();
         set_taint(&mut self.tainted_vars, sym, whole);
         self.drop_param_parts(sym, added);
+        remove_entry(&mut self.param_wholes, &sym);
         self.clear_value_marks(sym);
+        self.copy_taint_to_refs(name);
     }
 
     /// Record that `$name` was written under a key carrying `taint`.
@@ -2323,7 +2367,7 @@ impl FlowState {
                 name,
                 KeyTaint {
                     rest: Taint::ALL,
-                    keys: Vec::new(),
+                    ..KeyTaint::default()
                 },
             );
         }
@@ -2455,9 +2499,13 @@ impl FlowState {
             .map(|(var, _)| *var)
             .collect();
         let taint = self.var_taint(name);
+        let keys = self.tainted_keys.get(&sym).cloned();
         let trail = self.taint_trails.get(&sym).cloned();
         for peer in peers {
-            self.set_var_taint(peer.as_str(), taint);
+            match &keys {
+                Some(keys) => self.set_key_taints(peer.as_str(), keys.clone()),
+                None => self.set_var_taint(peer.as_str(), taint),
+            }
             if let Some(trail) = &trail {
                 Arc::make_mut(&mut self.taint_trails).insert(peer, trail.clone());
             }
@@ -3225,6 +3273,7 @@ impl FlowState {
             }
         }
         result.param_parts = merge_param_parts(&if_ctx, &else_ctx);
+        result.param_wholes = merge_param_wholes(&if_ctx, &else_ctx);
         if !(if_ctx.plain_vars.is_empty() && else_ctx.plain_vars.is_empty()) {
             result.plain_vars = Arc::new(
                 if_ctx
@@ -3577,6 +3626,8 @@ fn merge_key_tracking(a: &Arc<KeyTracking>, b: &Arc<KeyTracking>) -> Arc<KeyTrac
 pub struct KeyTaint {
     pub rest: Taint,
     pub keys: Vec<(Name, Taint)>,
+    /// Argument label slots that, under any key, stand for that argument's element there.
+    pub spread: Taint,
 }
 
 impl KeyTaint {
@@ -3599,9 +3650,15 @@ impl KeyTaint {
     }
 
     pub fn union(&self, other: &KeyTaint) -> KeyTaint {
+        // A slot stays spread where each side holding it has it spread.
+        let held = |keys: &KeyTaint| keys.whole().label_slots();
+        let spread = self.spread.intersection(other.spread)
+            | self.spread.difference(held(other))
+            | other.spread.difference(held(self));
         let mut merged = KeyTaint {
             rest: self.rest | other.rest,
             keys: Vec::new(),
+            spread,
         };
         for (key, _) in self.keys.iter().chain(other.keys.iter()) {
             merged.set(*key, self.get(*key) | other.get(*key));
@@ -3633,6 +3690,28 @@ fn merge_param_parts(a: &FlowState, b: &FlowState) -> Arc<FxHashMap<Name, Taint>
     Arc::new(merged)
 }
 
+/// An argument stays whole in a variable where no branch holds anything else of it.
+fn merge_param_wholes(a: &FlowState, b: &FlowState) -> Arc<FxHashMap<Name, Taint>> {
+    if a.param_wholes.is_empty() && b.param_wholes.is_empty() {
+        return a.param_wholes.clone();
+    }
+    // A path that proved the argument isn't an array passes no elements to match by key.
+    let other = |ctx: &FlowState, name: &Name| {
+        ctx.var_taint(name.as_str())
+            .label_slots()
+            .difference(ctx.param_wholes(name.as_str()))
+            .difference(ctx.non_array_param_slots())
+    };
+    let mut merged = FxHashMap::default();
+    for (name, wholes) in a.param_wholes.iter().chain(b.param_wholes.iter()) {
+        let wholes = wholes.difference(other(a, name) | other(b, name));
+        if !wholes.is_empty() {
+            *merged.entry(*name).or_default() |= wholes;
+        }
+    }
+    Arc::new(merged)
+}
+
 /// Per-key taint after two branches meet: kept where both sides know it, or
 /// where the side that doesn't holds no taint for the variable at all.
 fn merge_key_taints(a: &FlowState, b: &FlowState) -> Arc<FxHashMap<Name, KeyTaint>> {
@@ -3648,13 +3727,14 @@ fn merge_key_taints(a: &FlowState, b: &FlowState) -> Arc<FxHashMap<Name, KeyTain
             Some(keys) => Some(keys.clone()),
             None if crate::taint::is_superglobal(name.as_str()) => Some(KeyTaint {
                 rest: Taint::ALL,
-                keys: Vec::new(),
+                ..KeyTaint::default()
             }),
             None if !ctx.tainted_vars.contains_key(name) => Some(KeyTaint::default()),
             // Untracked keys each hold the whole value.
             None => Some(KeyTaint {
                 rest: ctx.var_taint(name.as_str()),
                 keys: Vec::new(),
+                spread: ctx.param_wholes(name.as_str()),
             }),
         };
         if let (Some(mut left), Some(mut right)) = (side(a), side(b)) {
@@ -3819,6 +3899,7 @@ impl FlowState {
         diff_map_keys(&self.key_names, &other.key_names, &mut names);
         diff_map_keys(&self.taint_trails, &other.taint_trails, &mut names);
         diff_map_keys(&self.param_parts, &other.param_parts, &mut names);
+        diff_map_keys(&self.param_wholes, &other.param_wholes, &mut names);
         diff_set(&self.plain_vars, &other.plain_vars, &mut names);
         diff_map_keys(&self.value_origins, &other.value_origins, &mut names);
         diff_map_keys(&self.escaped_vars, &other.escaped_vars, &mut names);

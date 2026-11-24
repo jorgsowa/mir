@@ -287,6 +287,57 @@ pub(crate) fn value_key_taints(
     assigned_key_taints(value, exact_keys, ctx, db, file)
 }
 
+/// [`value_key_taints`] of a returned array, an argument the body holds whole spread by key.
+pub(crate) fn returned_key_taints(
+    value: &Expr,
+    ctx: &FlowState,
+    db: &dyn MirDatabase,
+    file: &str,
+) -> Option<crate::flow_state::KeyTaint> {
+    let union = |operands: &[&Expr]| {
+        operands
+            .iter()
+            .try_fold(crate::flow_state::KeyTaint::default(), |keys, operand| {
+                Some(keys.union(&returned_key_taints(operand, ctx, db, file)?))
+            })
+    };
+    match &value.kind {
+        ExprKind::Parenthesized(inner) => returned_key_taints(inner, ctx, db, file),
+        ExprKind::Variable(name) if ctx.key_taints(name).is_none() => {
+            let rest = ctx.var_taint(name);
+            let spread = rest.label_slots().intersection(ctx.param_wholes(name));
+            (!spread.is_empty()).then(|| crate::flow_state::KeyTaint {
+                rest,
+                keys: Vec::new(),
+                spread,
+            })
+        }
+        ExprKind::FunctionCall(fc) if merge_operands(fc, db, file).is_some() => {
+            union(&merge_operands(fc, db, file)?)
+        }
+        ExprKind::Binary(op) if op.op == BinaryOp::Add => union(&[&op.left, &op.right]),
+        _ => value_key_taints(value, ctx, db, file),
+    }
+}
+
+/// The arrays an `array_merge()` or `array_replace()` call combines.
+fn merge_operands<'e>(
+    fc: &'e php_ast::owned::FunctionCallExpr,
+    db: &dyn MirDatabase,
+    file: &str,
+) -> Option<Vec<&'e Expr>> {
+    use crate::ast_ext::{ArgExt as _, FunctionRefExt as _};
+    let function = fc.name.kind.function_ref(db, file)?;
+    let name = function.global_name(db, file)?;
+    if !name.eq_ignore_ascii_case("array_merge") && !name.eq_ignore_ascii_case("array_replace") {
+        return None;
+    }
+    if fc.args.iter().any(|a| a.unpack() || a.name.is_some()) {
+        return None;
+    }
+    Some(fc.args.iter().filter_map(|a| a.value()).collect())
+}
+
 /// Per-key taint of the array an assignment stores, when its values are known apart from its keys.
 /// With `exact_keys`, the key names are tracked apart, so computed keys may stay out of the values.
 fn assigned_key_taints(
@@ -300,6 +351,12 @@ fn assigned_key_taints(
         ExprKind::Parenthesized(inner) => assigned_key_taints(inner, exact_keys, ctx, db, file),
         ExprKind::Array(elements) => array_literal_key_taints(elements, exact_keys, ctx, db, file),
         ExprKind::Variable(source) => ctx.key_taints(source).cloned(),
+        // `$args + $defaults`: each key from either side.
+        ExprKind::Binary(op) if op.op == BinaryOp::Add => {
+            let left = assigned_key_taints(&op.left, false, ctx, db, file)?;
+            let right = assigned_key_taints(&op.right, false, ctx, db, file)?;
+            Some(left.union(&right))
+        }
         ExprKind::FunctionCall(fc) => merged_key_taints(fc, ctx, db, file)
             .or_else(|| crate::taint::compact_key_taints(fc, ctx, db, file))
             .or_else(|| {
@@ -343,19 +400,8 @@ fn merged_key_taints(
     db: &dyn MirDatabase,
     file: &str,
 ) -> Option<crate::flow_state::KeyTaint> {
-    use crate::ast_ext::{ArgExt as _, FunctionRefExt as _};
-    let function = fc.name.kind.function_ref(db, file)?;
-    let name = function.global_name(db, file)?;
-    if !name.eq_ignore_ascii_case("array_merge") && !name.eq_ignore_ascii_case("array_replace") {
-        return None;
-    }
-    if fc.args.iter().any(|a| a.unpack() || a.name.is_some()) {
-        return None;
-    }
-    let tracked: Vec<(&Expr, Option<crate::flow_state::KeyTaint>)> = fc
-        .args
-        .iter()
-        .filter_map(|a| a.value())
+    let tracked: Vec<(&Expr, Option<crate::flow_state::KeyTaint>)> = merge_operands(fc, db, file)?
+        .into_iter()
         .map(|value| {
             let keys = match &value.kind {
                 ExprKind::Array(elements) => {
@@ -761,6 +807,10 @@ impl<'a> ExpressionAnalyzer<'a> {
                     if fc.name.kind.name_bare().is_some_and(|n| {
                         n.trim_start_matches('\\').eq_ignore_ascii_case("str_repeat")
                     }));
+                // `$a = &$b` rebinds `$a`, leaving the variables it shared a value with alone.
+                if let (true, ExprKind::Variable(name)) = (a.by_ref, &a.target.kind) {
+                    ctx.unbind_ref(name);
+                }
                 self.assign_to_target(&a.target, rhs_ty.clone(), ctx, expr_span);
                 self.pure_write_target = false;
                 // A PLAIN (non-`=&`) write to a variable already ref-aliased
@@ -831,6 +881,9 @@ impl<'a> ExpressionAnalyzer<'a> {
                             _ => ctx.set_var_taint(name.as_ref(), rhs_taint),
                         }
                         ctx.set_param_parts(name.as_ref(), rhs_parts);
+                        if let ExprKind::Variable(source) = &a.value.kind {
+                            ctx.set_param_wholes(name.as_ref(), ctx.param_wholes(source));
+                        }
                         if rhs_plain {
                             ctx.mark_plain(name.as_ref());
                         }

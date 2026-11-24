@@ -367,7 +367,7 @@ impl<'a> StatementsAnalyzer<'a> {
                     crate::taint::exact_element_key_names(expr, ctx, self.db, &self.file),
                 );
                 self.taint_summary.record_return_elements(
-                    crate::expr::assignment::value_key_taints(expr, ctx, self.db, &self.file),
+                    crate::expr::assignment::returned_key_taints(expr, ctx, self.db, &self.file),
                 );
             }
 

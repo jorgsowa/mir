@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A function that returns its array argument unchanged, merged with `array_merge()`, `array_replace()` or `+`, or through `$copy =& $param`, keeps each of the argument's elements under its key in callers, and `$a + $b` keeps the per-key taint of both sides. A tainted default merged under one key (`wp_parse_args($args, ['base' => $url])`) no longer reaches the others. An argument stored whole as an element, iterated or read by a computed key still carries all of its taint. WordPress's `paginate_links()` callers no longer report the request URI in their page links.
 - Taint summaries keep the taint of each element of a returned array literal or key-tracked array, so destructuring a call (`[$names, $raw] = $this->split($input)`) or reading one element of its result gives that element's taint only. phpMyAdmin's monitor charting data and user privilege queries are no longer reported for request data in a sibling element.
 - `preg_match('/[^a-z_]/', $x) !== 1` and `=== 0` count as a failed match, like `!preg_match(...)`: no character outside the class occurs in `$x`. phpMyAdmin's `SET GLOBAL` of a logging variable is no longer reported.
 - A dynamic function or class name with fixed text at its start or end that no builtin name shares (`$type . '_last_viewed'`, `'my_hook_' . $x`) isn't reported as a tainted callable: input only picks among the program's own hook functions. Text a builtin shares (`'shell_' . $x`, `$x . '_exec'`) and `::` still are.
@@ -117,6 +118,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A write through a `=&` reference to one key or an appended element (`$b['x'] = $_GET['x']`) taints the variable it is bound to, as a write to the whole value already did. Assigning through a reference also changes the bound variable's type, so one that held a literal before is no longer treated as that literal. `$a = &$b` and `foreach ($rows as &$row)` no longer send the new binding's value to the variables the old one shared it with.
 - Key names written into an array (`$r[$_GET['k']] = 1`) reach a callee that iterates the array's keys.
 - Taint guards in helpers with several statements count: a function or method whose every early `return false` or `throw` sits under a failed check of an unchanged parameter, ending in a `return`, guards that argument once its result is truthy (or once it returns, for a helper that only throws). Instance helpers called as `$this->isValid($x)` count like static ones. A check combined with a flag of the program's own, `$allowUnsigned || hash_equals(…)` or `!$config->get('insecure') && !hash_equals(…)`, also directly or through a variable holding the condition, guards the value too; a flag read from the request doesn't.
 - The keys of a generator carry only the taint of the keys it yields, so an int-cast or implicit key under a tainted value isn't reported when iterated.

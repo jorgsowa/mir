@@ -105,6 +105,7 @@ impl ReturnElements {
             for (_, taint) in &mut keys.keys {
                 *taint = f(*taint);
             }
+            keys.spread = f(keys.spread).label_slots();
         }
     }
 }
@@ -1213,7 +1214,7 @@ pub(super) fn arg_is_non_null(expr: &Expr, ctx: &FlowState) -> bool {
 
 /// Taint an argument passes as the value under `key`: that element of a literal array or of a
 /// variable whose keys are tracked (nothing when the array lacks it), else the whole value.
-fn arg_element_taint(
+pub(super) fn arg_element_taint(
     arg: &Expr,
     key: mir_types::Name,
     ctx: &FlowState,

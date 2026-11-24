@@ -77,10 +77,14 @@ pub fn label_params<'p>(ctx: &mut FlowState, names: impl Iterator<Item = &'p str
     if !ctx.param_parts.is_empty() {
         ctx.param_parts = Default::default();
     }
+    if !ctx.param_wholes.is_empty() {
+        ctx.param_wholes = Default::default();
+    }
     ctx.object_guard_slots = None;
     for (index, name) in names.take(MAX_TRACKED_PARAMS).enumerate() {
         ctx.set_var_taint(name, Taint::param(index));
         ctx.set_param_parts(name, Taint::param(index));
+        ctx.set_param_wholes(name, Taint::param(index));
     }
 }
 
@@ -112,14 +116,16 @@ pub fn param_element_labels(
     taint: Taint,
     ctx: &FlowState,
 ) -> Taint {
-    if !ctx.summarizing_taint
-        || ctx
-            .key_taints(var)
-            .is_some_and(|keys| keys.keys.iter().any(|(k, _)| *k == key))
-    {
+    if !ctx.summarizing_taint {
         return taint;
     }
-    let parts = ctx.param_parts(var);
+    // A listed key holds what was stored there: only a spread label in it is the element.
+    let parts = match ctx.key_taints(var) {
+        Some(keys) if keys.keys.iter().any(|(k, _)| *k == key) => {
+            ctx.param_parts(var).intersection(keys.spread)
+        }
+        _ => ctx.param_parts(var),
+    };
     (0..MAX_TRACKED_PARAMS)
         .filter(|param| {
             parts.intersects(Taint::param(*param)) && !taint.param_kinds(*param).is_empty()
