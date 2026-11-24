@@ -321,7 +321,7 @@ pub(crate) fn returned_key_taints(
 }
 
 /// The arrays an `array_merge()` or `array_replace()` call combines.
-fn merge_operands<'e>(
+pub(crate) fn merge_operands<'e>(
     fc: &'e php_ast::owned::FunctionCallExpr,
     db: &dyn MirDatabase,
     file: &str,

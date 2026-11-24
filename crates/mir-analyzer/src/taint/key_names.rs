@@ -54,7 +54,16 @@ pub fn exact_key_names(
             }
             Some(keys)
         }
+        // The result holds each operand's keys; `array_merge()` renumbers integer ones.
+        ExprKind::Binary(op) if op.op == php_ast::ast::BinaryOp::Add => Some(
+            exact_key_names(&op.left, ctx, db, file)? | exact_key_names(&op.right, ctx, db, file)?,
+        ),
         ExprKind::FunctionCall(fc) => match keyed_builtin(fc, db, file) {
+            None if let Some(operands) = crate::expr::assignment::merge_operands(fc, db, file) => {
+                operands.into_iter().try_fold(Taint::NONE, |keys, operand| {
+                    Some(keys | exact_key_names(operand, ctx, db, file)?)
+                })
+            }
             Some((keys, _)) => Some(value_taint(keys, ctx, db, file)),
             None if compact_key_taints(fc, ctx, db, file).is_some() => Some(Taint::NONE),
             None => match key_subset_of(fc, db, file) {

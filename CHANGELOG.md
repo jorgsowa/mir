@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `array_intersect()` and `array_intersect_assoc()` with an array of literals, written out or held in a variable, are an allowlist: the result holds only those values. WordPress's `WP_User_Query` search columns are no longer reported.
+- WordPress's `sanitize_title()` and `sanitize_title_for_query()` leave a slug safe for every sink but callables. `sanitize_title()` returns its fallback argument unchanged when the title sanitizes to `''`, so the fallback's taint still reaches the result. Request data saved through `wp_insert_post()` and looked up again by its `post_name` is no longer reported.
+- The key names of `array_merge()`, `array_replace()` and `$a + $b` are the key names of their operands, so `array_keys()` of arrays merged from literal-keyed arrays isn't tainted by their values.
 - `@global Type $name` in a function or method docblock types the global it imports, so `global $wpdb` is a `wpdb` wherever WordPress documents it.
 - WordPress's `wpdb` is modelled rather than summarized. `query()`, `get_var()`, `get_row()`, `get_col()` and `get_results()` are SQL sinks for their statement and return database rows, not their arguments. `prepare()` reports a tainted statement (`$wpdb->prepare("... '$x' ...")`) and binds its placeholder values. `insert()`, `update()`, `replace()` and `delete()` take the table first and bind their values. `_escape()` escapes quotes only, like `esc_sql()`.
 - `array_diff()`, `array_intersect()` and their `_assoc`/`u` variants return elements of their first array, so only its taint reaches the result.

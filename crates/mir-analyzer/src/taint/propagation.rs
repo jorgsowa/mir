@@ -557,6 +557,17 @@ fn builtin_args_taint(
     if lower_name == "str_word_count" && positional && args.len() == 1 {
         return Taint::NONE;
     }
+    // Every value kept equals a value of each other array: an allowlist of literals.
+    if matches!(lower_name, "array_intersect" | "array_intersect_assoc")
+        && positional
+        && args
+            .iter()
+            .skip(1)
+            .filter_map(|a| a.value())
+            .any(|v| holds_only_literal_values(v, ctx))
+    {
+        return Taint::NONE;
+    }
     match carrying_positions(lower_name) {
         Some(positions) if positional => positions
             .iter()
@@ -571,6 +582,53 @@ fn builtin_args_taint(
                 acc | stringified_taint(v, ctx, db, file)
             }),
     }
+}
+
+fn holds_only_literal_values(expr: &Expr, ctx: &FlowState) -> bool {
+    match &unwrap_parens(expr).kind {
+        ExprKind::Array(items) => items.iter().all(|item| {
+            !item.is_spread()
+                && matches!(
+                    unwrap_parens(item.value()).kind,
+                    ExprKind::String(_) | ExprKind::Int(_) | ExprKind::Float(_)
+                )
+        }),
+        ExprKind::Variable(name) => {
+            let ty = ctx.get_var(name.trim_start_matches('$'));
+            !ty.types.is_empty()
+                && ty.types.iter().all(|atom| match atom {
+                    mir_types::Atomic::TKeyedArray {
+                        properties,
+                        is_open,
+                        ..
+                    } => {
+                        properties.values().all(|p| is_literal_scalar_type(&p.ty))
+                            && match &properties.remainder {
+                                Some(rest) => is_literal_scalar_type(rest),
+                                None => !is_open,
+                            }
+                    }
+                    mir_types::Atomic::TList { value }
+                    | mir_types::Atomic::TNonEmptyList { value }
+                    | mir_types::Atomic::TArray { value, .. }
+                    | mir_types::Atomic::TNonEmptyArray { value, .. } => {
+                        is_literal_scalar_type(value)
+                    }
+                    _ => false,
+                })
+        }
+        _ => false,
+    }
+}
+
+fn is_literal_scalar_type(ty: &mir_types::Type) -> bool {
+    !ty.types.is_empty()
+        && ty.types.iter().all(|atom| {
+            matches!(
+                atom,
+                mir_types::Atomic::TLiteralString(_) | mir_types::Atomic::TLiteralInt(_)
+            )
+        })
 }
 
 /// Taint of `expr` converted to a string: an object also yields what its `__toString()` returns.
@@ -1031,12 +1089,19 @@ pub fn expr_taint(
                     return args_taint(&fc.args, ctx, db, file);
                 }
                 if let Some(removed) = wordpress_sanitized_kinds(&lower_name) {
+                    // `sanitize_title()` returns its fallback as given when the title sanitizes to ''.
+                    let fallback = match lower_name.as_str() {
+                        "sanitize_title" => crate::taint_guard::positional_arg(&fc.args, 1)
+                            .map_or(Taint::NONE, |value| expr_taint(value, ctx, db, file)),
+                        _ => Taint::NONE,
+                    };
                     return fc
                         .args
                         .first()
                         .and_then(|arg| arg.value())
                         .map_or(Taint::NONE, |value| expr_taint(value, ctx, db, file))
-                        .without(removed);
+                        .without(removed)
+                        | fallback;
                 }
                 if lower_name == "preg_replace" {
                     if let Some(safe) = crate::taint_guard::replace_safe_kinds(&fc.args) {

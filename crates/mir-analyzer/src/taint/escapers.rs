@@ -293,8 +293,11 @@ pub fn wordpress_sanitized_kinds(fn_name_lower: &str) -> Option<Taint> {
         "esc_sql" => Taint::SQL,
         // Keeps URL characters only, and only http(s) URLs to hosts the site allows.
         "wp_validate_redirect" => Taint::HTML | Taint::HEADER | Taint::COOKIE | Taint::SSRF,
+        // Core hooks `sanitize_title_with_dashes` onto the `sanitize_title` filter.
         "sanitize_key"
         | "sanitize_html_class"
+        | "sanitize_title"
+        | "sanitize_title_for_query"
         | "sanitize_title_with_dashes"
         | "tag_escape"
         | "sanitize_file_name" => identifier,
