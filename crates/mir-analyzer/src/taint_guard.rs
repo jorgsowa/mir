@@ -1680,7 +1680,7 @@ mod tests {
         }));
         assert!(removed.non_ascii);
         assert!(survivors("/[^0-9]{2}/").is_none());
-        assert!(survivors("/[^0-9]|x/").is_none());
+        assert_eq!(survivors("/[^0-9]|x/").unwrap().ascii, digits().ascii);
         assert!(survivors("/ [^0-9]/x").is_none());
         assert!(survivors("/[^0-9]/e").is_none());
         assert!(survivors("/^[^0-9]/").is_none());
