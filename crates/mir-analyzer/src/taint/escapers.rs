@@ -228,7 +228,7 @@ fn named_filter_taint(
 /// Taint kinds a sanitizing builtin removes from its arguments' taint.
 pub(super) fn sanitized_kinds(fn_name_lower: &str) -> Option<Taint> {
     Some(match fn_name_lower {
-        "htmlspecialchars" | "htmlentities" | "strip_tags" | "e" => Taint::HTML,
+        "htmlspecialchars" | "htmlentities" | "strip_tags" => Taint::HTML,
         "addslashes"
         | "mysqli_real_escape_string"
         | "mysqli_escape_string"
@@ -264,44 +264,6 @@ pub(super) fn sanitized_kinds(fn_name_lower: &str) -> Option<Taint> {
         "bin2hex" => Taint::ALL.without(Taint::LLM_PROMPT),
         "md5" | "sha1" | "crc32" | "hash" | "hash_hmac" | "password_hash" | "dechex" | "decbin"
         | "decoct" | "number_format" | "uniqid" | "abs" | "round" | "floor" | "ceil" => Taint::ALL,
-        _ => return None,
-    })
-}
-
-/// Taint kinds a WordPress escaping or sanitizing function removes from its first argument.
-pub fn wordpress_sanitized_kinds(fn_name_lower: &str) -> Option<Taint> {
-    // Output limited to `[A-Za-z0-9_-]`, which can still name a function.
-    let identifier = Taint::ALL.without(Taint::CALLABLE);
-    Some(match fn_name_lower {
-        "esc_html"
-        | "esc_attr"
-        | "esc_textarea"
-        | "esc_xml"
-        | "esc_js"
-        | "wp_kses"
-        | "wp_kses_post"
-        | "wp_kses_data"
-        | "wp_filter_kses"
-        | "wp_filter_post_kses"
-        | "wp_filter_nohtml_kses"
-        | "wp_strip_all_tags"
-        | "sanitize_textarea_field" => Taint::HTML,
-        // Drops characters outside the URL set, line breaks included, and unsafe protocols.
-        "esc_url" => Taint::HTML | Taint::HEADER | Taint::COOKIE,
-        "esc_url_raw" | "sanitize_url" => Taint::HEADER | Taint::COOKIE,
-        "sanitize_text_field" | "sanitize_user" => Taint::HTML | Taint::HEADER | Taint::COOKIE,
-        "sanitize_email" => Taint::HEADER | Taint::COOKIE,
-        "esc_sql" => Taint::SQL,
-        // Keeps URL characters only, and only http(s) URLs to hosts the site allows.
-        "wp_validate_redirect" => Taint::HTML | Taint::HEADER | Taint::COOKIE | Taint::SSRF,
-        // Core hooks `sanitize_title_with_dashes` onto the `sanitize_title` filter.
-        "sanitize_key"
-        | "sanitize_html_class"
-        | "sanitize_title"
-        | "sanitize_title_for_query"
-        | "sanitize_title_with_dashes"
-        | "tag_escape"
-        | "sanitize_file_name" => identifier,
         _ => return None,
     })
 }
@@ -567,25 +529,8 @@ pub(super) fn sanitized_method_kinds(
         }
         _ => {}
     }
-    if is_a("wpdb") {
-        match method_lower {
-            // The statement's own taint is reported at the call; values become quoted literals.
-            "prepare" | "_escape" | "escape" | "_real_escape" => return Some(Taint::SQL),
-            // Rows come from the database, not from the statement.
-            "query"
-            | "get_var"
-            | "get_row"
-            | "get_col"
-            | "get_results"
-            | "insert"
-            | "replace"
-            | "update"
-            | "delete"
-            | "_insert_replace_helper" => return Some(Taint::ALL),
-            // Removing invalid characters keeps the value's taint.
-            "strip_invalid_text_for_column" => return Some(Taint::NONE),
-            _ => {}
-        }
+    if let Some(kinds) = crate::frameworks::wordpress::wpdb_method_kinds(db, fqcn, method_lower) {
+        return Some(kinds);
     }
     let escapes_sql = match method_lower {
         "quote" => is_a("PDO") || is_joomla_database_driver(db, fqcn),

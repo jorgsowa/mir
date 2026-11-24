@@ -539,7 +539,7 @@ impl<'a> StatementsAnalyzer<'a> {
         );
         // An array's keys are ints or strings, unlike a Traversable's.
         let key_is_plain = !arr_ty.types.is_empty() && arr_ty.types.iter().all(Atomic::is_array);
-        let from_request = crate::security::is_request_input(&fe.expr, ctx);
+        let from_request = crate::security::is_request_input(&fe.expr, ctx, self.db);
 
         if let Some(key_expr) = &fe.key {
             if let Some(var_name) = extract_simple_var(key_expr) {

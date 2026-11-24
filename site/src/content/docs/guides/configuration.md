@@ -53,6 +53,7 @@ You can also point to a config file explicitly with `-c`. An existing
 | `memoizeMethodCallResults` attribute | Assume repeated zero-argument method calls on the same object return the same value, so narrowing `$a->b()` holds for later calls. Default: `false`. |
 | `taintPublicApi` attribute | Treat the string, array and untyped parameters of public functions and methods as taint sources, to audit a library that has no request entry points of its own. Same as `--taint-public-api`. Default: `false`. |
 | `<stubs>` | Extra stub files (`<file name="..."/>`) or directories (`<directory name="..."/>`) to load. Stubs take precedence over vendor definitions. |
+| `<frameworks>` | `<framework name="..."/>` entries (`wordpress`, `laravel`) whose function rules apply, such as WordPress's escaping functions, `apply_filters()`, hook handlers and `wpdb`, or Laravel's `e()`, `request()` and route closures. Without the element, a framework is detected from code written for it: WordPress from `add_action(`, `add_filter(`, `ABSPATH` or a plugin or theme header, Laravel from `Illuminate\` names. An empty `<frameworks/>` applies none. Rules keyed on a framework class (`Request`, `wpdb` objects) apply wherever the class is used. |
 | `<forbiddenFunctions>` | `<function name="..."/>` entries reported as `ForbiddenCode` when called. |
 | `<plugins>` | Plugins to load. See [Plugins](#plugins). |
 

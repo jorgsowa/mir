@@ -167,12 +167,12 @@ impl AccessFacts {
 type DeclKey = (Name, Option<Name>);
 
 #[salsa::tracked]
-pub(crate) fn file_access_facts(
+fn file_access_facts(
     db: &dyn MirDatabase,
     file: SourceFile,
 ) -> Arc<FxHashMap<DeclKey, AccessFacts>> {
     let path = Arc::clone(file.path(db));
-    let version = crate::db::queries::db_php_version(db);
+    let version = crate::db::db_php_version(db);
     let text = &file.text(db);
     let parsed = db.batch_parse(&path, text, version).unwrap_or_else(|| {
         Arc::new(crate::recursion::parse_for_file(

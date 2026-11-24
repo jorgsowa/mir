@@ -54,7 +54,7 @@ pub fn run_composer_flow(
     let mut session = build_session(
         version,
         config.memoize_method_call_results,
-        TaintMode::of(cli, config),
+        RuleOptions::of(cli, config),
         config.forbidden_functions.clone(),
         cache_dir,
         stub_files,
@@ -223,7 +223,7 @@ pub fn run_plain_flow(
     let mut session = build_session(
         version,
         config.memoize_method_call_results,
-        TaintMode::of(cli, config),
+        RuleOptions::of(cli, config),
         config.forbidden_functions.clone(),
         cache_dir,
         stub_files,
@@ -339,17 +339,32 @@ fn resolve_php_version(config: &Config) -> PhpVersion {
         .unwrap_or(PhpVersion::LATEST)
 }
 
+/// Which rules a run applies: taint analysis, and the frameworks whose functions it knows.
 #[derive(Clone, Copy)]
-struct TaintMode {
-    enabled: bool,
-    public_api: bool,
+struct RuleOptions {
+    taint: bool,
+    public_api_taint: bool,
+    frameworks: Option<mir_analyzer::frameworks::FrameworkSet>,
 }
 
-impl TaintMode {
+impl RuleOptions {
     fn of(cli: &Cli, config: &Config) -> Self {
-        TaintMode {
-            enabled: !cli.no_taint,
-            public_api: cli.taint_public_api || config.taint_public_api,
+        let frameworks = config.frameworks.as_ref().map(|names| {
+            names
+                .iter()
+                .filter_map(|name| {
+                    let framework = mir_analyzer::frameworks::Framework::from_name(name);
+                    if framework.is_none() {
+                        eprintln!("mir: unknown framework {name:?} in <frameworks>; ignoring it");
+                    }
+                    framework
+                })
+                .collect()
+        });
+        RuleOptions {
+            taint: !cli.no_taint,
+            public_api_taint: cli.taint_public_api || config.taint_public_api,
+            frameworks,
         }
     }
 }
@@ -357,7 +372,7 @@ impl TaintMode {
 fn build_session(
     version: PhpVersion,
     memoize_method_call_results: bool,
-    taint: TaintMode,
+    rules: RuleOptions,
     forbidden_functions: Vec<String>,
     cache_dir: Option<PathBuf>,
     stub_files: Vec<PathBuf>,
@@ -365,9 +380,12 @@ fn build_session(
 ) -> AnalysisSession {
     let mut session = AnalysisSession::new(version)
         .with_memoize_method_call_results(memoize_method_call_results)
-        .with_taint_analysis(taint.enabled)
-        .with_public_api_taint(taint.public_api)
+        .with_taint_analysis(rules.taint)
+        .with_public_api_taint(rules.public_api_taint)
         .with_forbidden_functions(forbidden_functions);
+    if let Some(frameworks) = rules.frameworks {
+        session = session.with_frameworks(frameworks);
+    }
     // User stubs must be configured BEFORE the cache is opened: the cache epoch
     // folds in the user-stub fingerprint, so it has to see them at open time.
     if !stub_files.is_empty() || !stub_dirs.is_empty() {

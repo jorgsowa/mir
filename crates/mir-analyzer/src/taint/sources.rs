@@ -238,7 +238,9 @@ pub fn is_framework_request_source(
     );
     let other_framework = OTHER_FRAMEWORK_REQUESTS
         .iter()
-        .any(|(class, methods)| methods.contains(&method_lower) && is_a(class));
+        .any(|(class, methods)| methods.contains(&method_lower) && is_a(class))
+        || (crate::frameworks::wordpress::REST_REQUEST_ACCESSORS.contains(&method_lower)
+            && crate::frameworks::wordpress::is_rest_request(db, fqcn));
     if other_framework {
         return true;
     }
@@ -335,21 +337,6 @@ const OTHER_FRAMEWORK_REQUESTS: &[(&str, &[&str])] = &[
         ],
     ),
     ("Illuminate\\Session\\Store", &["getoldinput"]),
-    (
-        "WP_REST_Request",
-        &[
-            "get_param",
-            "get_params",
-            "get_query_params",
-            "get_body_params",
-            "get_json_params",
-            "get_url_params",
-            "get_file_params",
-            "get_body",
-            "get_header",
-            "get_headers",
-        ],
-    ),
     (
         "Joomla\\Input\\Input",
         &[
@@ -626,10 +613,7 @@ fn populated_from_filtered_read(db: &dyn crate::db::MirDatabase, fqcn: &str, key
 
 /// `$request['name']` reads input through `offsetGet` on a Laravel or WordPress REST request.
 pub(super) fn reads_input_by_offset(db: &dyn crate::db::MirDatabase, fqcn: &str) -> bool {
-    const WP_REST_REQUEST: &str = "WP_REST_Request";
-    is_laravel_request(db, fqcn)
-        || fqcn.eq_ignore_ascii_case(WP_REST_REQUEST)
-        || crate::db::extends_or_implements(db, fqcn, WP_REST_REQUEST)
+    is_laravel_request(db, fqcn) || crate::frameworks::wordpress::is_rest_request(db, fqcn)
 }
 
 /// `$request->name` and `$request['name']` read input through Laravel's `__get` and `offsetGet`.
@@ -637,12 +621,6 @@ pub(super) fn is_laravel_request(db: &dyn crate::db::MirDatabase, fqcn: &str) ->
     const LARAVEL_REQUEST: &str = "Illuminate\\Http\\Request";
     fqcn.eq_ignore_ascii_case(LARAVEL_REQUEST)
         || crate::db::extends_or_implements(db, fqcn, LARAVEL_REQUEST)
-}
-
-/// Laravel's `request('q')` helper reads input; `request()` returns the request object.
-/// `old('q')` reads input flashed to the session by the previous request.
-pub fn is_request_helper_source(fn_name_lower: &str, args: &[php_ast::owned::Arg]) -> bool {
-    (fn_name_lower == "request" && !args.is_empty()) || fn_name_lower == "old"
 }
 
 /// `getenv('HTTP_X')` reads a request header under CGI.

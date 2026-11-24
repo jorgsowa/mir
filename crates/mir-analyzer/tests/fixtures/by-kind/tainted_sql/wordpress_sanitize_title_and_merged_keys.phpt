@@ -5,6 +5,9 @@ but `sanitize_title()` returns its fallback unchanged when the title sanitizes t
 tainted values or tainted keys still are.
 ===config===
 <mir>
+  <frameworks>
+    <framework name="wordpress"/>
+  </frameworks>
   <issueHandlers>
     <MixedArgument errorLevel="suppress"/>
     <MixedArrayAccess errorLevel="suppress"/>

@@ -154,7 +154,7 @@
 //! - The `===config===` body must be a `<mir>` document using only supported options:
 //!   root attributes `memoizeMethodCallResults` and `taintPublicApi`, and the children `<phpVersion>` (also
 //!   accepted as a root attribute), `<findUnusedCode>`, `<findUnusedVariables>`, `<fileExtensions>`, `<issueHandlers>`,
-//!   `<stubs>` and `<projectFiles>`. Anything else fails the test.
+//!   `<stubs>`, `<projectFiles>` and `<frameworks>`. Anything else fails the test.
 //! - `<phpVersion>` is parsed via [`std::str::FromStr`] on [`PhpVersion`] (same parser as the
 //!   real CLI config); invalid values fail the test.
 //! - `<issueHandlers>` entries (`<IssueKind errorLevel="suppress"/>`) drop that [`IssueKind`](mir_issues::IssueKind)
@@ -221,6 +221,9 @@ struct FixtureConfig {
     stub_dirs: Vec<String>,
     memoize_method_call_results: bool,
     taint_public_api: bool,
+    /// `<frameworks><framework name="..."/>`: the frameworks whose rules apply, instead of
+    /// detecting them.
+    frameworks: Option<crate::frameworks::FrameworkSet>,
     /// `<forbiddenFunctions><function name="..."/>` entries.
     forbidden_functions: Vec<String>,
     /// Raw `<fileExtensions>` entries; normalized by `PhpFileExtensions::new`.
@@ -773,9 +776,19 @@ fn parse_config_section(text: &str, path: &str) -> FixtureConfig {
                     }
                 }
                 (None, other) => panic!("fixture {path}: root element must be <mir>, got <{other}>"),
+                (Some("mir"), "frameworks") => {
+                    config.frameworks.get_or_insert(crate::frameworks::FrameworkSet::EMPTY);
+                }
+                (Some("frameworks"), "framework") => {
+                    let name = attr(e, "name").unwrap_or_default();
+                    let framework = crate::frameworks::Framework::from_name(&name)
+                        .unwrap_or_else(|| panic!("fixture {path}: unknown framework {name:?}"));
+                    let set = config.frameworks.get_or_insert(crate::frameworks::FrameworkSet::EMPTY);
+                    *set = set.with(framework);
+                }
                 (Some("mir"), "phpVersion" | "findUnusedCode" | "findUnusedVariables" | "fileExtensions" | "issueHandlers" | "stubs" | "projectFiles" | "forbiddenFunctions") => {}
                 (Some("mir"), other) => panic!(
-                    "fixture {path}: unsupported <{other}> — supported: phpVersion, findUnusedCode, findUnusedVariables, fileExtensions, issueHandlers, stubs, projectFiles, forbiddenFunctions"
+                    "fixture {path}: unsupported <{other}> — supported: phpVersion, findUnusedCode, findUnusedVariables, fileExtensions, issueHandlers, stubs, projectFiles, forbiddenFunctions, frameworks"
                 ),
                 (Some("issueHandlers"), kind)
                     if crate::batch::opt_in_issue_kinds().contains(&kind)
@@ -1630,6 +1643,7 @@ fn with_fixture_session<R>(
         && !has_composer
         && !config.memoize_method_call_results
         && !config.taint_public_api
+        && config.frameworks.is_none()
         && config.forbidden_functions.is_empty()
         && session_pool_enabled();
 
@@ -1644,8 +1658,11 @@ fn with_fixture_session<R>(
     } else {
         let mut session = AnalysisSession::new(version)
             .with_memoize_method_call_results(config.memoize_method_call_results)
-            .with_public_api_taint(config.taint_public_api)
-            .with_forbidden_functions(config.forbidden_functions.clone());
+            .with_public_api_taint(config.taint_public_api);
+        if let Some(frameworks) = config.frameworks {
+            session = session.with_frameworks(frameworks);
+        }
+        session = session.with_forbidden_functions(config.forbidden_functions.clone());
         if std::env::var_os("MIR_TEST_NO_STUB_CACHE").is_none() {
             session = session.with_cache_dir(&fixture_stub_cache_dir());
         }

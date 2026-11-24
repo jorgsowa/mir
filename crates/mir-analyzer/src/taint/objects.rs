@@ -630,7 +630,7 @@ pub(super) fn element_preserving_args<'e>(
         | "array_pop" => Some(values(1)),
         "array_merge" | "array_replace" => Some(values(args.len())),
         // A WordPress filter returns the value its callbacks changed.
-        "apply_filters" | "apply_filters_deprecated" => Some(
+        lower if crate::frameworks::wordpress::returns_filtered_value(db, lower) => Some(
             crate::taint_guard::positional_arg(args, 1)
                 .into_iter()
                 .collect(),

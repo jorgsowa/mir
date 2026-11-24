@@ -205,7 +205,7 @@ pub fn narrow_from_condition(
     if !ctx.ignore_taint_guards {
         crate::security::forget_checked_origins(expr, is_true, ctx);
         crate::security::mark_non_empty(expr, is_true, ctx);
-        crate::security::mark_upload_checked(expr, ctx);
+        crate::security::mark_upload_checked(expr, ctx, db);
         crate::security::mark_tls_opt_out(expr, ctx);
         crate::taint::mark_dash_checked(expr, is_true, ctx);
         if db.taint_analysis() {

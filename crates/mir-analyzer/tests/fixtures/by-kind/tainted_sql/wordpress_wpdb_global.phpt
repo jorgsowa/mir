@@ -5,6 +5,9 @@ tainted statement and binds its placeholder values, `insert()`, `update()`, `rep
 database rather than from the statement. `esc_sql()` and `_escape()` escape quotes only.
 ===config===
 <mir>
+  <frameworks>
+    <framework name="wordpress"/>
+  </frameworks>
   <issueHandlers>
     <MixedMethodCall errorLevel="suppress"/>
     <UnusedParam errorLevel="suppress"/>

@@ -3,6 +3,12 @@ Blade's `{!! … !!}` prints without escaping, so request data in it, read with
 `request()`, a superglobal or a request object, is XSS in a `.blade.php` template.
 Escaped `{{ … }}` echoes, escaped values, view variables and `@{!! … !!}` (printed
 literally) aren't reported, nor is the same text in a plain `.php` file.
+===config===
+<mir>
+  <frameworks>
+    <framework name="laravel"/>
+  </frameworks>
+</mir>
 ===file:resources/views/show.blade.php===
 <h1>{{ request('q') }}</h1>
 <p>{!! $body !!}</p>

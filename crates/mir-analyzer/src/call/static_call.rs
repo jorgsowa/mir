@@ -314,7 +314,11 @@ impl CallAnalyzer {
             call.class.kind.resolve_name_ref(ea.db, &ea.file),
         ) {
             (ExprKind::Identifier(method), Some(class)) => {
-                crate::taint::is_route_registration(class.as_str(), &method.to_ascii_lowercase())
+                crate::frameworks::laravel::is_route_registration(
+                    ea.db,
+                    class.as_str(),
+                    &method.to_ascii_lowercase(),
+                )
             }
             _ => false,
         };

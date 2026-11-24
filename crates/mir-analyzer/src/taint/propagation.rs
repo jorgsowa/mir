@@ -126,7 +126,7 @@ pub fn is_laravel_request_helper_call(
     let lower_name = name
         .global_name(db, file)
         .map_or_else(String::new, crate::util::php_ident_lowercase);
-    is_request_helper_source(&lower_name, &fc.args)
+    crate::frameworks::laravel::is_request_helper_source(db, &lower_name, &fc.args)
         && !name.find(db, file).is_some_and(|(_, func)| {
             CalleeBody::of(func.location.as_ref(), file) == CalleeBody::Summarized
         })
@@ -1059,36 +1059,33 @@ pub fn expr_taint(
                 {
                     return Taint::NONE;
                 }
-                if let Some(removed) = sanitized_kinds(&lower_name)
-                    .filter(|_| lower_name != "e" || !is_project_function())
-                {
+                if let Some(removed) = sanitized_kinds(&lower_name).or_else(|| {
+                    crate::frameworks::laravel::sanitized_kinds(db, &lower_name)
+                        .filter(|_| !is_project_function())
+                }) {
                     return args_taint(&fc.args, ctx, db, file).without(removed)
                         | args_taint(surviving_args(&lower_name, &fc.args), ctx, db, file);
                 }
                 // A WordPress filter returns the value its callbacks changed; the hook's other arguments are context.
-                if matches!(
-                    lower_name.as_str(),
-                    "apply_filters" | "apply_filters_ref_array" | "apply_filters_deprecated"
-                ) {
-                    let mut value = crate::taint_guard::positional_arg(&fc.args, 1);
-                    // `apply_filters_ref_array()` filters the first element of its arguments.
-                    if lower_name == "apply_filters_ref_array" {
-                        if let Some(ExprKind::Array(items)) = value.map(|v| &unwrap_parens(v).kind)
-                        {
-                            if let Some(first) = items.first().filter(|i| !i.is_spread()) {
-                                value = Some(first.value());
-                            }
-                        }
-                    }
+                if let Some(value) =
+                    crate::frameworks::wordpress::filtered_value(db, &lower_name, &fc.args)
+                {
                     return value.map_or_else(
                         || args_taint(&fc.args, ctx, db, file),
                         |value| expr_taint(value, ctx, db, file),
                     );
                 }
-                if passes_query_arg_url(&lower_name, &fc.args, ctx) {
+                if crate::frameworks::wordpress::passes_query_arg_url(
+                    db,
+                    &lower_name,
+                    &fc.args,
+                    ctx,
+                ) {
                     return args_taint(&fc.args, ctx, db, file);
                 }
-                if let Some(removed) = wordpress_sanitized_kinds(&lower_name) {
+                if let Some(removed) =
+                    crate::frameworks::wordpress::sanitized_kinds(db, &lower_name)
+                {
                     // `sanitize_title()` returns its fallback as given when the title sanitizes to ''.
                     let fallback = match lower_name.as_str() {
                         "sanitize_title" => crate::taint_guard::positional_arg(&fc.args, 1)
@@ -1923,32 +1920,6 @@ fn has_taint_guard(condition: &Expr, scope: crate::taint_guard::GuardScope<'_>) 
         ExprKind::Binary(b) => has_taint_guard(&b.left, scope) || has_taint_guard(&b.right, scope),
         _ => false,
     }
-}
-
-/// A WordPress `add_query_arg()` or `remove_query_arg()` given the URL to change, so it doesn't
-/// fall back to the request URI.
-fn passes_query_arg_url(
-    fn_name_lower: &str,
-    args: &[php_ast::owned::Arg],
-    ctx: &FlowState,
-) -> bool {
-    let array_form = || match crate::taint_guard::positional_arg(args, 0).map(|a| &a.kind) {
-        Some(ExprKind::Array(_)) => true,
-        Some(ExprKind::Variable(name)) => {
-            let ty = ctx.get_var(name);
-            !ty.types.is_empty() && ty.types.iter().all(|a| a.is_array())
-        }
-        _ => false,
-    };
-    let url_index = match fn_name_lower {
-        "add_query_arg" if array_form() => 1,
-        "add_query_arg" => 2,
-        "remove_query_arg" => 1,
-        _ => return false,
-    };
-    args.len() == url_index + 1
-        && crate::taint_guard::positional_arg(args, url_index)
-            .is_some_and(|url| !matches!(url.kind, ExprKind::Bool(false)))
 }
 
 /// `[$object, 'method']`: an object, not a class name, and a literal method name.

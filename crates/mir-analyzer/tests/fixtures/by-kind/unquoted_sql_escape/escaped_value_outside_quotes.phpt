@@ -5,6 +5,9 @@ nothing: `1 OR 1=1` has no quote to escape. Not reported between quotes, for val
 request data, or for text that doesn't read as SQL.
 ===config===
 <mir>
+  <frameworks>
+    <framework name="wordpress"/>
+  </frameworks>
   <issueHandlers>
     <MixedArgument errorLevel="suppress"/>
     <MixedArrayAccess errorLevel="suppress"/>

@@ -106,18 +106,6 @@ pub fn public_api_params(params: &[Param]) -> Vec<&str> {
         .collect()
 }
 
-const ROUTE_FACADES: &[&str] = &["Illuminate\\Support\\Facades\\Route", "Route"];
-
-/// Whether `Class::method` registers a Laravel route whose closure takes URL parameters.
-pub fn is_route_registration(class: &str, method_lower: &str) -> bool {
-    matches!(
-        method_lower,
-        "get" | "post" | "put" | "patch" | "delete" | "options" | "any" | "match"
-    ) && ROUTE_FACADES
-        .iter()
-        .any(|facade| class.trim_start_matches('\\').eq_ignore_ascii_case(facade))
-}
-
 /// `class` extends or implements `base`, which must be a known class: an unknown one would
 /// match any class of the same short name.
 fn is_subclass(db: &dyn crate::db::MirDatabase, class: &str, base: &str) -> bool {

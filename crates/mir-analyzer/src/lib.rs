@@ -1,7 +1,6 @@
 use rustc_hash::FxHashMap;
 use std::sync::{Arc, OnceLock};
 
-pub(crate) mod access_control;
 pub(crate) mod analyzer_db;
 pub(crate) mod ast_ext;
 pub(crate) mod attributes;
@@ -22,6 +21,7 @@ pub(crate) mod expr;
 pub mod file_analyzer;
 mod file_extensions;
 pub(crate) mod flow_state;
+pub mod frameworks;
 pub(crate) mod generic;
 pub mod include_graph;
 pub mod indexing;

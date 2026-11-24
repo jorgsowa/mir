@@ -3,6 +3,9 @@ WordPress `add_query_arg()` and `remove_query_arg()` change the request URI only
 argument is given (or it is `false`); with one, the result carries just the arguments' taint.
 ===config===
 <mir>
+  <frameworks>
+    <framework name="wordpress"/>
+  </frameworks>
   <issueHandlers>
     <MixedArgument errorLevel="suppress"/>
     <MixedArrayAccess errorLevel="suppress"/>

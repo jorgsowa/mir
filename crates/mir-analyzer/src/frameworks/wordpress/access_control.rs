@@ -4,9 +4,7 @@ use crate::ast_ext::ByteStringExt as _;
 use crate::ast_ext::NameResolveExt as _;
 use php_ast::owned::{Arg, Expr, ExprKind};
 
-use crate::db::access_facts::{
-    closure_access_facts, handler_access, reachable_access, AccessFacts,
-};
+use super::access_facts::{closure_access_facts, handler_access, reachable_access, AccessFacts};
 use crate::flow_state::FlowState;
 
 /// Report `add_action('wp_ajax_*', ...)` and `admin_post_*` handlers, and `register_rest_route()`

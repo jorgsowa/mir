@@ -862,52 +862,6 @@ const JOOMLA_QUERY_CLASSES: &[&str] = &[
     "JDatabaseQuery",
 ];
 
-/// WordPress's `wpdb` query and escaping API, described here rather than by summaries of its
-/// bodies: the write helpers bind each value through a placeholder, and the column metadata
-/// its internals splice into statements can't be told apart from the values in a summary.
-pub fn is_modelled_sql_method(
-    db: &dyn crate::db::MirDatabase,
-    fqcn: &str,
-    method_lower: &str,
-) -> bool {
-    matches!(
-        method_lower,
-        "insert"
-            | "replace"
-            | "update"
-            | "delete"
-            | "_insert_replace_helper"
-            | "query"
-            | "prepare"
-            | "get_var"
-            | "get_row"
-            | "get_col"
-            | "get_results"
-            | "strip_invalid_text_for_column"
-            | "_escape"
-            | "escape"
-            | "_real_escape"
-    ) && (fqcn.eq_ignore_ascii_case("wpdb") || crate::db::extends_or_implements(db, fqcn, "wpdb"))
-}
-
-/// `wpdb` methods whose statement comes first: the query methods and the write helpers' table.
-fn is_wpdb_statement_method(method_lower: &str) -> bool {
-    matches!(
-        method_lower,
-        "query"
-            | "prepare"
-            | "get_var"
-            | "get_row"
-            | "get_col"
-            | "get_results"
-            | "insert"
-            | "replace"
-            | "update"
-            | "delete"
-            | "_insert_replace_helper"
-    )
-}
-
 /// Joomla query builder clauses taking raw SQL first. `join()` takes its type first.
 const JOOMLA_QUERY_CLAUSES: &[&str] = &[
     "select",
@@ -986,7 +940,7 @@ pub fn classify_method_sink(
     }
     // WordPress: `prepare()` escapes its placeholder values, not the statement around them, and
     // the write helpers take the table first.
-    if is_a("wpdb") && is_wpdb_statement_method(&method) {
+    if crate::frameworks::wordpress::is_sql_statement_method(db, fqcn, &method) {
         return Some(SinkKind::Sql);
     }
     if is_a("mysqli")
@@ -1137,7 +1091,7 @@ fn first_arg(args: &[php_ast::owned::Arg]) -> Option<&Expr> {
 }
 
 fn is_request_value(expr: &Expr, values: &crate::security_value::Values) -> bool {
-    crate::security::is_request_input(expr, values.ctx)
+    crate::security::is_request_input(expr, values.ctx, values.db)
         || crate::security::reads_framework_request(expr, values.ctx, values.db, values.file)
 }
 
@@ -1312,12 +1266,12 @@ pub fn reaches_sink(
 /// The origin a value has, if it is `fopen()` on a literal path naming a file (not an output
 /// stream like `php://output`), a `realpath()`, `escapeshellarg()` or `preg_quote()` result, or a
 /// client socket.
-pub fn assigned_value_origin(value: &Expr) -> Option<ValueOrigin> {
+pub fn assigned_value_origin(value: &Expr, db: &dyn crate::db::MirDatabase) -> Option<ValueOrigin> {
     let mut value = unwrap_parens(value);
     while let ExprKind::ErrorSuppress(inner) = &value.kind {
         value = unwrap_parens(inner);
     }
-    if crate::security::is_sql_quote_escape_call(value) {
+    if crate::security::is_sql_quote_escape_call(value, db) {
         return Some(ValueOrigin::SqlQuoteEscaped);
     }
     if let Some(quotes) = crate::security::html_escape_call_quotes(value) {
@@ -1409,7 +1363,7 @@ pub fn check_mass_assignment(
         }
         _ => return,
     };
-    if has_literal_prefix(name) || !crate::security::is_request_input(name, ctx) {
+    if has_literal_prefix(name) || !crate::security::is_request_input(name, ctx, ea.db) {
         return;
     }
     if expr_taint(name, ctx, ea.db, &ea.file)
@@ -1467,7 +1421,7 @@ pub fn check_named_arg_spread(
     span: php_ast::Span,
 ) {
     if crate::db::db_php_version(ea.db) < crate::php_version::PhpVersion::new(8, 0)
-        || !crate::security::is_request_input(value, ctx)
+        || !crate::security::is_request_input(value, ctx, ea.db)
         || !may_have_string_keys(value, ctx)
     {
         return;
@@ -2213,7 +2167,7 @@ pub fn check_mongo_filter(
         }
         let value = unwrap_parens(element.value());
         let may_be_array = match &value.kind {
-            ExprKind::ArrayAccess(_) => crate::security::is_request_input(value, ctx),
+            ExprKind::ArrayAccess(_) => crate::security::is_request_input(value, ctx, ea.db),
             ExprKind::Variable(name) => ctx
                 .get_var(name)
                 .types

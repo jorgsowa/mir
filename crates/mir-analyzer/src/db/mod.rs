@@ -37,6 +37,10 @@ pub trait MirDatabase: salsa::Database {
     /// session; reads are not tracked by salsa.
     fn public_api_taint(&self) -> bool;
 
+    /// The frameworks whose function rules apply: those the configuration names, or else those
+    /// detected in the files ingested so far. Reads are not tracked by salsa.
+    fn frameworks(&self) -> crate::frameworks::FrameworkSet;
+
     /// Whether `name` (case-insensitive, no leading `\`) is in the configured forbidden-functions list.
     fn is_forbidden_function(&self, name: &str) -> bool;
 
@@ -313,7 +317,6 @@ pub use self::workspace::{
 };
 
 // Sub-modules
-pub(crate) mod access_facts;
 pub(crate) mod class_mention_index;
 mod deps;
 mod file_slab;

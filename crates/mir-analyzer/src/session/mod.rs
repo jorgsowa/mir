@@ -40,6 +40,7 @@ pub struct AnalysisSession {
     memoize_method_call_results: bool,
     taint_analysis: bool,
     public_api_taint: bool,
+    frameworks: Option<crate::frameworks::FrameworkSet>,
     forbidden_functions: Vec<String>,
     pub(crate) user_stub_files: Vec<PathBuf>,
     pub(crate) user_stub_dirs: Vec<PathBuf>,
@@ -213,6 +214,7 @@ impl AnalysisSession {
             memoize_method_call_results: false,
             taint_analysis: true,
             public_api_taint: false,
+            frameworks: None,
             forbidden_functions: Vec::new(),
             user_stub_files: Vec::new(),
             user_stub_dirs: Vec::new(),
@@ -453,6 +455,9 @@ impl AnalysisSession {
         if self.public_api_taint {
             user_stub_fp ^= 0x7075_626c_6963_6170;
         }
+        if let Some(frameworks) = self.frameworks {
+            user_stub_fp ^= 0x6672_616d_0000_0000 | u64::from(frameworks.bits());
+        }
         for name in &self.forbidden_functions {
             user_stub_fp = user_stub_fp.rotate_left(5)
                 ^ name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
@@ -543,6 +548,14 @@ impl AnalysisSession {
     pub fn with_public_api_taint(mut self, enabled: bool) -> Self {
         self.public_api_taint = enabled;
         self.db.salsa.set_public_api_taint(enabled);
+        self
+    }
+
+    /// Apply the rules of exactly these frameworks instead of detecting them from the workspace.
+    /// Call before [`Self::with_cache_dir`].
+    pub fn with_frameworks(mut self, frameworks: crate::frameworks::FrameworkSet) -> Self {
+        self.frameworks = Some(frameworks);
+        self.db.salsa.set_frameworks(Some(frameworks));
         self
     }
 

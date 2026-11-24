@@ -132,11 +132,11 @@ pub(crate) fn check_builtin_call(
     if crate::taint::opens_client_connection(fn_name_lower) {
         ctx.accepts_clients = true;
     }
-    if checks_uploaded_file(fn_name_lower, args, ctx) {
+    if checks_uploaded_file(fn_name_lower, args, ctx, ea.db) {
         ctx.upload_checked = true;
     }
     if fn_name_lower == "move_uploaded_file"
-        && arg(args, 1, "to").is_some_and(|to| is_client_file_name(to, ctx))
+        && arg(args, 1, "to").is_some_and(|to| is_client_file_name(to, ctx, ea.db))
         && !ctx.upload_checked
     {
         ea.emit(
@@ -531,7 +531,7 @@ pub(crate) fn assigned_origins(
             origins = origins.with(ValueOrigin::CookieInput);
         }
     }
-    if let Some(origin) = crate::taint::assigned_value_origin(value) {
+    if let Some(origin) = crate::taint::assigned_value_origin(value, db) {
         origins = origins.with(origin);
     }
     if reads_cookie(value) {
@@ -550,15 +550,19 @@ pub(crate) fn assigned_origins(
     if is_mac_digest_in(value, ctx, db, file) {
         origins = origins.with(ValueOrigin::MacDigest);
     }
-    let checks: [(OriginCheck, ValueOrigin); 8] = [
+    if is_client_file_name(value, ctx, db) {
+        origins = origins.with(ValueOrigin::ClientFileName);
+    }
+    if is_request_input(value, ctx, db) {
+        origins = origins.with(ValueOrigin::RequestInput);
+    }
+    let checks: [(OriginCheck, ValueOrigin); 6] = [
         (is_mac_digest, ValueOrigin::MacDigest),
         (is_weak_random, ValueOrigin::WeakRandom),
         (is_decoded, ValueOrigin::Decoded),
         (is_request_origin, ValueOrigin::OriginHeader),
         (is_spoofable_ip, ValueOrigin::SpoofableIp),
         (is_host_derived, ValueOrigin::HostHeader),
-        (is_client_file_name, ValueOrigin::ClientFileName),
-        (is_request_input, ValueOrigin::RequestInput),
     ];
     for (holds, origin) in checks {
         if holds(value, ctx) {
@@ -570,7 +574,11 @@ pub(crate) fn assigned_origins(
 
 /// A request superglobal or a value read from one, possibly cast, trimmed or with a `??`
 /// fallback, or a variable holding such a value.
-pub(crate) fn is_request_input(expr: &Expr, ctx: &FlowState) -> bool {
+pub(crate) fn is_request_input(
+    expr: &Expr,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+) -> bool {
     match &expr.kind {
         ExprKind::Variable(v) => {
             matches!(
@@ -578,18 +586,26 @@ pub(crate) fn is_request_input(expr: &Expr, ctx: &FlowState) -> bool {
                 "_GET" | "_POST" | "_REQUEST" | "_COOKIE"
             ) || ctx.has_value_origin(v, ValueOrigin::RequestInput)
         }
-        ExprKind::ArrayAccess(aa) => is_request_input(&aa.array, ctx),
-        ExprKind::Parenthesized(inner) | ExprKind::Cast(_, inner) => is_request_input(inner, ctx),
-        ExprKind::NullCoalesce(nc) => is_request_input(&nc.left, ctx),
+        ExprKind::ArrayAccess(aa) => is_request_input(&aa.array, ctx, db),
+        ExprKind::Parenthesized(inner) | ExprKind::Cast(_, inner) => {
+            is_request_input(inner, ctx, db)
+        }
+        ExprKind::NullCoalesce(nc) => is_request_input(&nc.left, ctx, db),
         ExprKind::FunctionCall(fc) => {
-            named_one_of(
-                &fc.name,
-                &["trim", "intval", "strval", "wp_unslash", "stripslashes"],
-            ) && fc
-                .args
-                .first()
-                .and_then(|a| a.value())
-                .is_some_and(|v| is_request_input(v, ctx))
+            let passes_through =
+                named_one_of(&fc.name, &["trim", "intval", "strval", "stripslashes"])
+                    || fc.name.kind.name_bare().is_some_and(|n| {
+                        crate::frameworks::wordpress::passes_value_through(
+                            db,
+                            &n.to_ascii_lowercase(),
+                        )
+                    });
+            passes_through
+                && fc
+                    .args
+                    .first()
+                    .and_then(|a| a.value())
+                    .is_some_and(|v| is_request_input(v, ctx, db))
         }
         _ => false,
     }
@@ -601,7 +617,7 @@ pub(crate) fn is_request_value(
     expr: &Expr,
     ctx: &FlowState,
 ) -> bool {
-    is_request_input(expr, ctx) || reads_framework_request(expr, ctx, ea.db, &ea.file)
+    is_request_input(expr, ctx, ea.db) || reads_framework_request(expr, ctx, ea.db, &ea.file)
 }
 
 /// Request data read through a framework, possibly cast or trimmed: a Symfony `Request` accessor
@@ -1253,13 +1269,17 @@ const SQL_QUOTE_ESCAPERS: &[&str] = &[
     "pg_escape_string",
     "sqlite_escape_string",
     "db2_escape_string",
-    "esc_sql",
 ];
 
 /// An `addslashes()`-like call, or `$mysqli->real_escape_string()`.
-pub(crate) fn is_sql_quote_escape_call(expr: &Expr) -> bool {
+pub(crate) fn is_sql_quote_escape_call(expr: &Expr, db: &dyn crate::db::MirDatabase) -> bool {
     match &expr.kind {
-        ExprKind::FunctionCall(fc) => named_one_of(&fc.name, SQL_QUOTE_ESCAPERS),
+        ExprKind::FunctionCall(fc) => {
+            named_one_of(&fc.name, SQL_QUOTE_ESCAPERS)
+                || fc.name.kind.name_bare().is_some_and(|n| {
+                    crate::frameworks::wordpress::is_quote_escaper(db, &n.to_ascii_lowercase())
+                })
+        }
         ExprKind::MethodCall(mc) => matches!(&mc.method.kind,
             ExprKind::Identifier(m) if m.eq_ignore_ascii_case("real_escape_string")
                 || m.eq_ignore_ascii_case("escape_string")),
@@ -1286,7 +1306,7 @@ fn is_sql_quote_escaped(
                     })
                 })
         }
-        _ => is_sql_quote_escape_call(value),
+        _ => is_sql_quote_escape_call(value, db),
     }
 }
 
@@ -1649,7 +1669,11 @@ pub(crate) fn check_insufficient_html_escape(
 
 /// A path whose last part is the name the client gave an uploaded file:
 /// `'uploads/' . basename($_FILES['f']['name'])`, so the client picks its extension.
-pub(crate) fn is_client_file_name(expr: &Expr, ctx: &FlowState) -> bool {
+pub(crate) fn is_client_file_name(
+    expr: &Expr,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+) -> bool {
     match &expr.kind {
         ExprKind::Variable(name) => ctx.has_value_origin(name, ValueOrigin::ClientFileName),
         ExprKind::ArrayAccess(aa) => {
@@ -1663,16 +1687,16 @@ pub(crate) fn is_client_file_name(expr: &Expr, ctx: &FlowState) -> bool {
                 && !matches!(literal_str(aa.index.as_ref()), Some(k) if k != "name")
                 && matches!(&base.kind, ExprKind::Variable(v) if v.trim_start_matches('$') == "_FILES")
         }
-        ExprKind::Parenthesized(inner) => is_client_file_name(inner, ctx),
+        ExprKind::Parenthesized(inner) => is_client_file_name(inner, ctx, db),
         ExprKind::Binary(b) if b.op == php_ast::ast::BinaryOp::Concat => {
-            is_client_file_name(&b.right, ctx)
+            is_client_file_name(&b.right, ctx, db)
         }
         ExprKind::InterpolatedString(parts) => matches!(
             parts.last(),
-            Some(php_ast::owned::StringPart::Expr(e)) if is_client_file_name(e, ctx)
+            Some(php_ast::owned::StringPart::Expr(e)) if is_client_file_name(e, ctx, db)
         ),
         ExprKind::FunctionCall(fc) => {
-            named_one_of(
+            let keeps_name = named_one_of(
                 &fc.name,
                 &[
                     "basename",
@@ -1680,16 +1704,19 @@ pub(crate) fn is_client_file_name(expr: &Expr, ctx: &FlowState) -> bool {
                     "trim",
                     "str_replace",
                     "preg_replace",
-                    "sanitize_file_name",
                     "stripslashes",
                     "urldecode",
                 ],
-            ) && fc
-                .args
-                .iter()
-                .filter_map(|a| a.value())
-                .next_back()
-                .is_some_and(|v| is_client_file_name(v, ctx))
+            ) || fc.name.kind.name_bare().is_some_and(|n| {
+                crate::frameworks::wordpress::keeps_file_name(db, &n.to_ascii_lowercase())
+            });
+            keeps_name
+                && fc
+                    .args
+                    .iter()
+                    .filter_map(|a| a.value())
+                    .next_back()
+                    .is_some_and(|v| is_client_file_name(v, ctx, db))
         }
         _ => false,
     }
@@ -1697,7 +1724,12 @@ pub(crate) fn is_client_file_name(expr: &Expr, ctx: &FlowState) -> bool {
 
 /// A call that checks an uploaded file's extension or content: a type-detecting builtin, or a
 /// string function applied to the client's file name.
-fn checks_uploaded_file(fn_name_lower: &str, args: &[Arg], ctx: &FlowState) -> bool {
+fn checks_uploaded_file(
+    fn_name_lower: &str,
+    args: &[Arg],
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+) -> bool {
     const DETECTORS: &[&str] = &[
         "pathinfo",
         "getimagesize",
@@ -1706,8 +1738,6 @@ fn checks_uploaded_file(fn_name_lower: &str, args: &[Arg], ctx: &FlowState) -> b
         "finfo_file",
         "finfo_buffer",
         "mime_content_type",
-        "wp_check_filetype",
-        "wp_check_filetype_and_ext",
     ];
     const NAME_CHECKS: &[&str] = &[
         "substr",
@@ -1719,17 +1749,18 @@ fn checks_uploaded_file(fn_name_lower: &str, args: &[Arg], ctx: &FlowState) -> b
         "in_array",
     ];
     DETECTORS.contains(&fn_name_lower)
+        || crate::frameworks::wordpress::checks_file_type(db, fn_name_lower)
         || fn_name_lower.starts_with("imagecreatefrom")
         || (NAME_CHECKS.contains(&fn_name_lower)
             && args
                 .iter()
                 .filter_map(|a| a.value())
-                .any(|v| mentions_uploaded_file(v, ctx)))
+                .any(|v| mentions_uploaded_file(v, ctx, db)))
 }
 
 /// Whether `expr` refers to an upload: its client file name, or a `$_FILES` entry as a whole.
-fn mentions_uploaded_file(expr: &Expr, ctx: &FlowState) -> bool {
-    if is_client_file_name(expr, ctx) {
+fn mentions_uploaded_file(expr: &Expr, ctx: &FlowState, db: &dyn crate::db::MirDatabase) -> bool {
+    if is_client_file_name(expr, ctx, db) {
         return true;
     }
     match &expr.kind {
@@ -1741,34 +1772,38 @@ fn mentions_uploaded_file(expr: &Expr, ctx: &FlowState) -> bool {
             ) && matches!(&aa.array.kind, ExprKind::Variable(v) if v.trim_start_matches('$') == "_FILES")
         }
         ExprKind::Parenthesized(inner) | ExprKind::Cast(_, inner) => {
-            mentions_uploaded_file(inner, ctx)
+            mentions_uploaded_file(inner, ctx, db)
         }
         ExprKind::FunctionCall(fc) => call_values(&fc.args)
             .into_iter()
-            .any(|v| mentions_uploaded_file(v, ctx)),
+            .any(|v| mentions_uploaded_file(v, ctx, db)),
         _ => false,
     }
 }
 
 /// Count a condition calling one of the program's own helpers or methods on an upload, such
 /// as `isAllowedUpload($_FILES['f'])`, as a check of it.
-pub(crate) fn mark_upload_checked(cond: &Expr, ctx: &mut FlowState) {
+pub(crate) fn mark_upload_checked(
+    cond: &Expr,
+    ctx: &mut FlowState,
+    db: &dyn crate::db::MirDatabase,
+) {
     let checks = match &cond.kind {
-        ExprKind::UnaryPrefix(u) => return mark_upload_checked(&u.operand, ctx),
-        ExprKind::Parenthesized(inner) => return mark_upload_checked(inner, ctx),
+        ExprKind::UnaryPrefix(u) => return mark_upload_checked(&u.operand, ctx, db),
+        ExprKind::Parenthesized(inner) => return mark_upload_checked(inner, ctx, db),
         ExprKind::FunctionCall(fc) => {
             fc.name.kind.name_bare().is_some_and(|n| {
                 !crate::stubs::is_builtin_function(&n.trim_start_matches('\\').to_ascii_lowercase())
             }) && call_values(&fc.args)
                 .into_iter()
-                .any(|v| mentions_uploaded_file(v, ctx))
+                .any(|v| mentions_uploaded_file(v, ctx, db))
         }
         ExprKind::MethodCall(mc) | ExprKind::NullsafeMethodCall(mc) => call_values(&mc.args)
             .into_iter()
-            .any(|v| mentions_uploaded_file(v, ctx)),
+            .any(|v| mentions_uploaded_file(v, ctx, db)),
         ExprKind::StaticMethodCall(sc) => call_values(&sc.args)
             .into_iter()
-            .any(|v| mentions_uploaded_file(v, ctx)),
+            .any(|v| mentions_uploaded_file(v, ctx, db)),
         _ => false,
     };
     if checks {
@@ -2185,7 +2220,7 @@ fn holds_request_data(
             .concrete()
             .is_empty()
     } else {
-        is_request_input(value, ctx)
+        is_request_input(value, ctx, ea.db)
     }
 }
 
@@ -2780,7 +2815,7 @@ pub(crate) fn check_ldap_bind(
     let checked_non_empty = matches!(&password.kind, ExprKind::Variable(v) if ctx.has_value_origin(v, ValueOrigin::NonEmpty));
     if ty.can_be_falsy()
         && !checked_non_empty
-        && is_request_input(password, ctx)
+        && is_request_input(password, ctx, ea.db)
         && holds_request_data(ea, password, ctx)
     {
         ea.emit(

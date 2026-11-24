@@ -2,6 +2,9 @@
 Laravel's `request('key')` helper reads request data like `$_GET`.
 ===config===
 <mir>
+  <frameworks>
+    <framework name="laravel"/>
+  </frameworks>
   <issueHandlers>
     <MixedArgument errorLevel="suppress"/>
     <MixedAssignment errorLevel="suppress"/>

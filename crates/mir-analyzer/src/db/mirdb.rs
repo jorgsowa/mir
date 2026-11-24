@@ -145,6 +145,10 @@ pub struct MirDbStorage {
     taint_analysis: Arc<std::sync::atomic::AtomicBool>,
     /// Read untracked, like `taint_analysis`.
     public_api_taint: Arc<std::sync::atomic::AtomicBool>,
+    /// [`crate::frameworks::FrameworkSet`] bits, or `u16::MAX` to detect frameworks.
+    frameworks_override: Arc<std::sync::atomic::AtomicU16>,
+    /// Frameworks whose marker text an ingested file contains.
+    detected_frameworks: Arc<std::sync::atomic::AtomicU8>,
     /// Whether source texts stored from here on are LZ4-compressed; see [`SourceText::compressed`].
     compress_sources: Arc<std::sync::atomic::AtomicBool>,
     /// Seed for [`crate::db::AnalyzeFileInput::forbidden_functions`].
@@ -373,6 +377,8 @@ impl Default for MirDbStorage {
             memoize_method_call_results: Arc::default(),
             taint_analysis: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             public_api_taint: Arc::default(),
+            frameworks_override: Arc::new(std::sync::atomic::AtomicU16::new(u16::MAX)),
+            detected_frameworks: Arc::default(),
             compress_sources: Arc::default(),
             forbidden_functions: Arc::new(parking_lot::RwLock::new(Arc::from([]))),
             analyze_config_input: Arc::default(),
@@ -427,6 +433,13 @@ impl MirDatabase for MirDbStorage {
     fn public_api_taint(&self) -> bool {
         self.public_api_taint
             .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn frameworks(&self) -> crate::frameworks::FrameworkSet {
+        use std::sync::atomic::Ordering::Relaxed;
+        let bits = u8::try_from(self.frameworks_override.load(Relaxed))
+            .unwrap_or_else(|_| self.detected_frameworks.load(Relaxed));
+        crate::frameworks::FrameworkSet::from_bits(bits)
     }
 
     fn is_forbidden_function(&self, name: &str) -> bool {
@@ -1558,6 +1571,13 @@ impl MirDbStorage {
             .store(enabled, std::sync::atomic::Ordering::Relaxed);
     }
 
+    /// Name the active frameworks instead of detecting them; see [`MirDatabase::frameworks`].
+    pub fn set_frameworks(&mut self, frameworks: Option<crate::frameworks::FrameworkSet>) {
+        let bits = frameworks.map_or(u16::MAX, |set| u16::from(set.bits()));
+        self.frameworks_override
+            .store(bits, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Treat public API parameters as tainted; see [`MirDatabase::public_api_taint`].
     pub fn set_public_api_taint(&mut self, enabled: bool) {
         self.public_api_taint
@@ -1651,6 +1671,15 @@ impl MirDbStorage {
     ) -> SourceFile {
         use salsa::Setter as _;
         self.adopt_on_demand_files();
+        let found = if crate::stubs::is_stub_path(&path) {
+            crate::frameworks::FrameworkSet::EMPTY
+        } else {
+            crate::frameworks::frameworks_in(&text.text())
+        };
+        if found != crate::frameworks::FrameworkSet::EMPTY {
+            self.detected_frameworks
+                .fetch_or(found.bits(), std::sync::atomic::Ordering::Relaxed);
+        }
         if let Some(&sf) = self.source_files.get(&path) {
             Arc::make_mut(&mut self.deleted_files).remove(path.as_ref());
             if *sf.contents(self) != text {

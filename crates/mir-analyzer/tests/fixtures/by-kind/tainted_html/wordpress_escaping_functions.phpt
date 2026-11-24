@@ -6,6 +6,9 @@ HTML; `esc_url()` HTML and line breaks; `esc_url_raw()` only line breaks; `sanit
 SQL. Only the first argument flows into the result.
 ===config===
 <mir>
+  <frameworks>
+    <framework name="wordpress"/>
+  </frameworks>
   <issueHandlers>
     <MixedArgument errorLevel="suppress"/>
     <MixedArrayAccess errorLevel="suppress"/>

@@ -86,6 +86,9 @@ pub struct Config {
     pub stub_dirs: Vec<String>,
     /// Function names from `<forbiddenFunctions><function name="..."/>`.
     pub forbidden_functions: Vec<String>,
+    /// Framework names from `<frameworks><framework name="..."/>`; `None` without the element,
+    /// to detect them.
+    pub frameworks: Option<Vec<String>>,
     /// Psalm PHP plugins (from `<plugins><pluginClass class="..."/>`).
     pub psalm_plugins: Vec<PsalmPluginEntry>,
     /// File-based Psalm plugins (from `<plugins><plugin filename="..."/>`).
@@ -244,6 +247,7 @@ fn parse_xml(xml: &str) -> Result<Config, ConfigError> {
                     collect_stub_entry(&e, &path, &mut config);
                 }
                 collect_forbidden_function_entry(&e, &path, &mut config);
+                collect_framework_entry(&e, &path, &mut config);
 
                 // <pluginClass class="..."> inside <plugins>: consume the whole
                 // element (its inner XML is the plugin's own config, passed
@@ -309,6 +313,7 @@ fn parse_xml(xml: &str) -> Result<Config, ConfigError> {
                     collect_stub_entry(&e, &path, &mut config);
                 }
                 collect_forbidden_function_entry(&e, &path, &mut config);
+                collect_framework_entry(&e, &path, &mut config);
 
                 if path.last().is_some_and(|s: &String| s == "plugins") {
                     if name == "pluginClass" {
@@ -454,6 +459,23 @@ fn collect_stub_entry<'a>(
                 _ => {}
             }
         }
+    }
+}
+
+/// Handle `<frameworks>` and the `<framework name="..."/>` entries inside it.
+fn collect_framework_entry(
+    e: &quick_xml::events::BytesStart<'_>,
+    path: &[String],
+    config: &mut Config,
+) {
+    let name = bytes_to_string(e.name().as_ref());
+    if name == "frameworks" {
+        config.frameworks.get_or_insert_with(Vec::new);
+    } else if name == "framework" && path.last().is_some_and(|s| s == "frameworks") {
+        config
+            .frameworks
+            .get_or_insert_with(Vec::new)
+            .extend(attr_value(e, "name"));
     }
 }
 
@@ -807,6 +829,25 @@ mod tests {
             .unwrap()
             .find_unused_variables
         );
+    }
+
+    #[test]
+    fn parses_frameworks() {
+        let config = Config::parse(
+            r#"<mir><frameworks><framework name="wordpress"/><framework name="laravel"/></frameworks></mir>"#,
+        )
+        .unwrap();
+        assert_eq!(
+            config.frameworks,
+            Some(vec!["wordpress".to_string(), "laravel".to_string()])
+        );
+        assert_eq!(
+            Config::parse("<mir><frameworks/></mir>")
+                .unwrap()
+                .frameworks,
+            Some(vec![])
+        );
+        assert_eq!(Config::parse("<mir></mir>").unwrap().frameworks, None);
     }
 
     #[test]

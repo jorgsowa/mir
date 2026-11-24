@@ -616,7 +616,13 @@ impl CallAnalyzer {
         }
 
         crate::security::check_builtin_call(ea, &fn_name_lower, &call.args, ctx, span);
-        crate::access_control::check_hook_registration(ea, &fn_name_lower, &call.args, ctx, span);
+        crate::frameworks::wordpress::check_hook_registration(
+            ea,
+            &fn_name_lower,
+            &call.args,
+            ctx,
+            span,
+        );
 
         if fn_name_lower == "header" {
             if let Some(non_html) = crate::taint::header_sets_non_html(&call.args) {

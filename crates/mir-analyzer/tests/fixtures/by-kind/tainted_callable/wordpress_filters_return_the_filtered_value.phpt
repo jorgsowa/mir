@@ -3,6 +3,9 @@ WordPress `apply_filters()` returns the value its callbacks filtered, so only th
 taint reaches the result; the hook's other arguments are context passed to the callbacks.
 ===config===
 <mir>
+  <frameworks>
+    <framework name="wordpress"/>
+  </frameworks>
   <issueHandlers>
     <MixedArgument errorLevel="suppress"/>
     <MixedArrayAccess errorLevel="suppress"/>
