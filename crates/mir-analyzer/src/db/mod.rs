@@ -314,6 +314,7 @@ mod find_queries;
 pub(crate) mod fixed_props;
 mod inferred_types;
 mod mirdb;
+pub(crate) mod model_state;
 mod nodes;
 pub(crate) mod ns_scope;
 mod path_interner;

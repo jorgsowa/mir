@@ -843,6 +843,41 @@ const FRAMEWORK_SQL_METHODS: &[(&str, &[&str])] = &[
     ("JDatabaseDriver", &["setquery"]),
 ];
 
+/// A Joomla query builder clause, whose SQL text starts outside quotes: `$query->order($sql)`.
+pub fn is_joomla_query_clause(
+    db: &dyn crate::db::MirDatabase,
+    fqcn: &str,
+    method_lower: &str,
+) -> bool {
+    JOOMLA_QUERY_CLAUSES.contains(&method_lower)
+        && JOOMLA_QUERY_CLASSES.iter().any(|class| {
+            fqcn.eq_ignore_ascii_case(class) || crate::db::extends_or_implements(db, fqcn, class)
+        })
+}
+
+const JOOMLA_QUERY_CLASSES: &[&str] = &[
+    "Joomla\\Database\\DatabaseQuery",
+    "Joomla\\Database\\QueryInterface",
+    "JDatabaseQuery",
+];
+
+/// Joomla query builder clauses taking raw SQL first. `join()` takes its type first.
+const JOOMLA_QUERY_CLAUSES: &[&str] = &[
+    "select",
+    "from",
+    "where",
+    "order",
+    "group",
+    "having",
+    "set",
+    "columns",
+    "values",
+    "innerjoin",
+    "leftjoin",
+    "rightjoin",
+    "outerjoin",
+];
+
 pub fn classify_method_sink(
     db: &dyn crate::db::MirDatabase,
     fqcn: &str,
@@ -882,7 +917,8 @@ pub fn classify_method_sink(
             | "setquery"
             | "createstatement"
             | "execute"
-    ) {
+    ) && !JOOMLA_QUERY_CLAUSES.contains(&method.as_str())
+    {
         return None;
     }
     let is_a = |base: &str| {
@@ -929,12 +965,14 @@ pub fn classify_method_sink(
                 | "createstatement"
                 | "execute"
         )
+        && !JOOMLA_QUERY_CLAUSES.contains(&method.as_str())
     {
         return Some(SinkKind::Sql);
     }
     let framework_sql = FRAMEWORK_SQL_METHODS
         .iter()
-        .any(|(class, methods)| methods.contains(&method.as_str()) && is_a(class));
+        .any(|(class, methods)| methods.contains(&method.as_str()) && is_a(class))
+        || is_joomla_query_clause(db, fqcn, &method);
     if framework_sql {
         return Some(SinkKind::Sql);
     }

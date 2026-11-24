@@ -2429,6 +2429,9 @@ pub(crate) fn check_receiver_sinks(
     if let Some(sink_kind) = classify_method_sink(ea.db, fqcn, method_name_lower) {
         // The statement comes first; later arguments are options and bound parameters.
         if let Some(value) = args.first().and_then(|arg| arg.value()) {
+            if crate::taint::is_joomla_query_clause(ea.db, fqcn, method_name_lower) {
+                crate::security::check_unquoted_clause_escape(ea, value, ctx);
+            }
             let issue = sink_kind.issue();
             if reaches_sink(
                 value,

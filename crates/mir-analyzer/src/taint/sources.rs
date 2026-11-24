@@ -179,10 +179,10 @@ pub fn is_globals_superglobal_alias(aa: &php_ast::owned::ArrayAccessExpr) -> boo
         && is_superglobal_var(&aa.array, "GLOBALS")
 }
 
-pub(super) const SYMFONY_REQUEST: &str = "Symfony\\Component\\HttpFoundation\\Request";
+pub const SYMFONY_REQUEST: &str = "Symfony\\Component\\HttpFoundation\\Request";
 
 /// `Request` properties holding client data (`$request->query->get('q')`).
-/// `attributes` is left out: the router fills it (`_controller`, `_route`).
+/// `attributes` is read per key: the router keeps its own entries under `_` keys.
 pub(super) const REQUEST_BAG_PROPERTIES: &[&str] =
     &["query", "request", "cookies", "headers", "files", "server"];
 
@@ -274,6 +274,7 @@ const OTHER_FRAMEWORK_REQUESTS: &[(&str, &[&str])] = &[
             "getreferrer",
             "getauthuser",
             "getauthpassword",
+            "getheaders",
         ],
     ),
     (
@@ -333,6 +334,7 @@ const OTHER_FRAMEWORK_REQUESTS: &[(&str, &[&str])] = &[
             "getrequesturi",
         ],
     ),
+    ("Illuminate\\Session\\Store", &["getoldinput"]),
     (
         "Joomla\\Input\\Input",
         &[
@@ -427,11 +429,184 @@ pub fn is_laravel_request_facade_source(class: &str, method_lower: &str) -> bool
     ) && (method_lower == "get" || is_laravel_request_accessor(method_lower))
 }
 
-/// `$request->query` and the other client-data bags of a Symfony request.
+/// Magic properties of Yii's `Request` holding client data (`$request->headers->get('X')`).
+/// `cookies` is left out: Yii validates their MAC by default.
+const YII_REQUEST_PROPERTIES: &[&str] = &[
+    "headers",
+    "queryParams",
+    "bodyParams",
+    "rawBody",
+    "queryString",
+    "url",
+    "absoluteUrl",
+    "pathInfo",
+    "userAgent",
+    "referrer",
+    "authUser",
+    "authPassword",
+];
+
+/// `$request->query` and the other client-data bags of a Symfony or Yii request.
 pub fn is_request_bag_property(db: &dyn crate::db::MirDatabase, fqcn: &str, prop: &str) -> bool {
-    REQUEST_BAG_PROPERTIES.contains(&prop)
-        && (fqcn.eq_ignore_ascii_case(SYMFONY_REQUEST)
-            || crate::db::extends_or_implements(db, fqcn, SYMFONY_REQUEST))
+    let is_a = |base: &str| {
+        fqcn.eq_ignore_ascii_case(base) || crate::db::extends_or_implements(db, fqcn, base)
+    };
+    (REQUEST_BAG_PROPERTIES.contains(&prop) && is_a(SYMFONY_REQUEST))
+        || (YII_REQUEST_PROPERTIES.contains(&prop) && is_a("yii\\web\\Request"))
+}
+
+/// Key argument of a `$request->attributes->get($key)` read.
+pub fn attributes_bag_read_key<'a>(
+    object: &Expr,
+    method: &Expr,
+    args: &'a [php_ast::owned::Arg],
+) -> Option<&'a Expr> {
+    let first = args.first().filter(|a| !a.unpack() && a.name.is_none())?;
+    let (ExprKind::PropertyAccess(pa) | ExprKind::NullsafePropertyAccess(pa)) =
+        &unwrap_parens(object).kind
+    else {
+        return None;
+    };
+    let ExprKind::Identifier(prop) = &pa.property.kind else {
+        return None;
+    };
+    let ExprKind::Identifier(method) = &method.kind else {
+        return None;
+    };
+    (&**prop == "attributes"
+        && (method.eq_ignore_ascii_case("get") || method.eq_ignore_ascii_case("getstring")))
+    .then_some(first.value()?)
+}
+
+/// A route parameter key: the router stores its own entries under `_`-prefixed keys
+/// (`_controller`, `_route`), and the rest come from the URL. A dynamic key may name either.
+pub fn is_route_parameter_key(key: &Expr) -> bool {
+    matches!(&unwrap_parens(key).kind, ExprKind::String(k) if !k.as_str().is_empty() && !k.as_str().starts_with('_'))
+}
+
+/// `$request->getAttribute('id')` on a PSR-7 server request reads a route parameter.
+pub fn is_psr7_route_attribute_read(
+    db: &dyn crate::db::MirDatabase,
+    fqcn: &str,
+    method_lower: &str,
+    args: &[php_ast::owned::Arg],
+) -> bool {
+    const SERVER_REQUEST: &str = "Psr\\Http\\Message\\ServerRequestInterface";
+    method_lower == "getattribute"
+        && args
+            .first()
+            .and_then(|a| a.value())
+            .is_some_and(is_route_parameter_key)
+        && (fqcn.eq_ignore_ascii_case(SERVER_REQUEST)
+            || crate::db::extends_or_implements(db, fqcn, SERVER_REQUEST))
+}
+
+/// Joomla application and list model classes whose `getUserStateFromRequest()` reads request
+/// input (remembered in the session) and whose list model state is filled from it.
+const JOOMLA_APPLICATIONS: &[&str] = &[
+    "Joomla\\CMS\\Application\\CMSApplication",
+    "Joomla\\CMS\\Application\\CMSApplicationInterface",
+    "JApplicationCms",
+    "JApplication",
+];
+const JOOMLA_LIST_MODELS: &[&str] = &["Joomla\\CMS\\MVC\\Model\\ListModel", "JModelList"];
+
+/// List model state keys `ListModel::populateState()` checks against an allowlist or casts.
+const JOOMLA_VALIDATED_LIST_STATE: &[&str] = &[
+    "list.ordering",
+    "list.direction",
+    "list.limit",
+    "list.start",
+    "list.select",
+];
+
+/// Whether a method may return request data kept in framework state: Joomla's
+/// `getUserStateFromRequest()` and a list model's `getState()`.
+pub fn is_framework_state_source(
+    db: &dyn crate::db::MirDatabase,
+    fqcn: &str,
+    method_lower: &str,
+) -> bool {
+    let is_a = |bases: &[&str]| {
+        bases.iter().any(|base| {
+            fqcn.eq_ignore_ascii_case(base) || crate::db::extends_or_implements(db, fqcn, base)
+        })
+    };
+    match method_lower {
+        "getuserstatefromrequest" => is_a(JOOMLA_APPLICATIONS) || is_a(JOOMLA_LIST_MODELS),
+        "getstate" => is_a(JOOMLA_LIST_MODELS),
+        _ => false,
+    }
+}
+
+/// Taint of a read of request data kept in framework state, when the call is one.
+/// `getState()` is a source for the `filter.*` and `list.*` keys only, and
+/// `getUserStateFromRequest()` unless its type argument filters the value to a number,
+/// a boolean or `[A-Za-z0-9._-]`.
+pub fn framework_state_read_taint(
+    db: &dyn crate::db::MirDatabase,
+    fqcn: &str,
+    method_lower: &str,
+    args: &[php_ast::owned::Arg],
+) -> Option<Taint> {
+    if !is_framework_state_source(db, fqcn, method_lower) {
+        return None;
+    }
+    let literal_arg = |index: usize| match args
+        .get(index)
+        .and_then(|a| a.value())
+        .map(|v| &unwrap_parens(v).kind)
+    {
+        Some(ExprKind::String(s)) => Some(s.as_str().to_ascii_lowercase()),
+        _ => None,
+    };
+    if method_lower == "getstate" {
+        let key = literal_arg(0)?;
+        let request_key = (key.starts_with("filter.") || key.starts_with("list."))
+            && !JOOMLA_VALIDATED_LIST_STATE.contains(&key.as_str())
+            && !populated_from_filtered_read(db, fqcn, &key);
+        return request_key.then_some(Taint::ALL);
+    }
+    let filtered = literal_arg(3).is_some_and(|filter| is_filtering_input_type(&filter));
+    Some(if filtered { Taint::NONE } else { Taint::ALL })
+}
+
+/// A Joomla input filter type leaving a number, a boolean or `[A-Za-z0-9._-]`.
+pub fn is_filtering_input_type(filter: &str) -> bool {
+    matches!(
+        filter.to_ascii_lowercase().as_str(),
+        "int"
+            | "integer"
+            | "uint"
+            | "float"
+            | "double"
+            | "bool"
+            | "boolean"
+            | "cmd"
+            | "word"
+            | "alnum"
+    )
+}
+
+/// Whether the model's `populateState()` sets state `key` only from filtered request reads.
+fn populated_from_filtered_read(db: &dyn crate::db::MirDatabase, fqcn: &str, key: &str) -> bool {
+    let Some((owner, method)) = crate::db::find_method_respecting_precedence(
+        db,
+        crate::db::Fqcn::from_str(db, fqcn),
+        "populatestate",
+    ) else {
+        return false;
+    };
+    let Some(file) = method
+        .location
+        .as_ref()
+        .and_then(|loc| db.lookup_source_file(loc.file.as_ref()))
+    else {
+        return false;
+    };
+    crate::db::model_state::file_filtered_model_state(db, file)
+        .get(&mir_types::Name::new(&owner))
+        .is_some_and(|keys| keys.iter().any(|k| k.as_ref() == key))
 }
 
 /// `$request->name` and `$request['name']` read input through Laravel's `__get` and `offsetGet`.
@@ -442,8 +617,9 @@ pub(super) fn is_laravel_request(db: &dyn crate::db::MirDatabase, fqcn: &str) ->
 }
 
 /// Laravel's `request('q')` helper reads input; `request()` returns the request object.
+/// `old('q')` reads input flashed to the session by the previous request.
 pub fn is_request_helper_source(fn_name_lower: &str, args: &[php_ast::owned::Arg]) -> bool {
-    fn_name_lower == "request" && !args.is_empty()
+    (fn_name_lower == "request" && !args.is_empty()) || fn_name_lower == "old"
 }
 
 /// `getenv('HTTP_X')` reads a request header under CGI.

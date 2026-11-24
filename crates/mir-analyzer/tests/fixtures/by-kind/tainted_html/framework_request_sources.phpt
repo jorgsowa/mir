@@ -1,6 +1,6 @@
 ===description===
 Symfony, Laravel and PSR-7 request accessors return client data, and so do
-the parameter bags of a Symfony request. Router-set request attributes and
+the parameter bags of a Symfony request. Request attributes the router sets under `_` keys and
 Laravel's `Route` object don't. A tainted object's methods and properties
 carry its taint.
 ===config===

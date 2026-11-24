@@ -452,6 +452,20 @@ pub(super) fn result_ignores_receiver(
 const SYMFONY_PARAMETER_BAG: &str = "Symfony\\Component\\HttpFoundation\\ParameterBag";
 
 /// Taint kinds an escaping or template-rendering method of a known class removes.
+const JOOMLA_DATABASE_DRIVERS: &[&str] = &[
+    "Joomla\\Database\\DatabaseDriver",
+    "Joomla\\Database\\DatabaseInterface",
+    "JDatabaseDriver",
+    "JDatabase",
+];
+
+/// Joomla's database driver, whose `escape()` escapes quotes only.
+pub fn is_joomla_database_driver(db: &dyn crate::db::MirDatabase, fqcn: &str) -> bool {
+    JOOMLA_DATABASE_DRIVERS.iter().any(|base| {
+        fqcn.eq_ignore_ascii_case(base) || crate::db::extends_or_implements(db, fqcn, base)
+    })
+}
+
 pub(super) fn sanitized_method_kinds(
     db: &dyn crate::db::MirDatabase,
     fqcn: &str,
@@ -469,9 +483,12 @@ pub(super) fn sanitized_method_kinds(
         _ => {}
     }
     let escapes_sql = match method_lower {
-        "quote" => is_a("PDO"),
+        "quote" => is_a("PDO") || is_joomla_database_driver(db, fqcn),
         "real_escape_string" | "escape_string" | "quote_string" => is_a("mysqli"),
         "escapestring" => is_a("SQLite3"),
+        // Joomla's `quote()` escapes and wraps in quotes; `quoteName()` doubles the name quote.
+        // Joomla's `escape()` escapes quotes only; outside quotes it's `UnquotedSqlEscape`.
+        "q" | "quotename" | "qn" | "escape" => is_joomla_database_driver(db, fqcn),
         _ => false,
     };
     if escapes_sql {

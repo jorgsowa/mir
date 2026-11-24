@@ -761,6 +761,22 @@ impl<'a> StatementsAnalyzer<'a> {
                 post.set_var(arr_name, rewritten);
             }
         }
+        if let (false, Some(arr_name), Some(key)) = (
+            fe.by_ref,
+            extract_simple_var(&fe.expr),
+            fe.key.as_ref().and_then(extract_simple_var),
+        ) {
+            // Summary labels also carry key slots that resetting the taint would drop.
+            let unlabelled = post.var_taint(arr_name).labels().is_empty();
+            if let Some(value) =
+                overwritten_element_value(&fe.body, arr_name, key).filter(|_| unlabelled)
+            {
+                let key_names = post.key_names_taint(arr_name);
+                let taint = crate::taint::expr_taint(value, &post, self.db, &self.file);
+                post.set_var_taint(arr_name, taint);
+                post.set_key_names(arr_name, key_names);
+            }
+        }
         *ctx = post;
     }
 
@@ -1782,4 +1798,92 @@ fn is_headers_unsent_check(cond: &php_ast::owned::Expr) -> bool {
             &not.operand.kind,
             ExprKind::FunctionCall(call) if call.name.kind.name_bare().is_some_and(|n| n.eq_ignore_ascii_case("headers_sent"))
         )
+}
+
+/// The value a foreach body stores back into every element it visits, `$a[$k] = esc($v)` in
+/// `foreach ($a as $k => $v)`: a computed value stored by a top-level statement of a body that
+/// leaves no iteration early and writes `$a` nowhere else.
+fn overwritten_element_value<'a>(
+    body: &'a Stmt,
+    arr: &str,
+    key: &str,
+) -> Option<&'a php_ast::owned::Expr> {
+    use php_ast::owned::visitor::{walk_owned_expr, walk_owned_stmt, OwnedVisitor};
+    use php_ast::owned::{Expr, StmtKind};
+    use std::ops::ControlFlow;
+
+    struct Scan<'s> {
+        arr: &'s str,
+        key: &'s str,
+        arr_writes: usize,
+        key_written: bool,
+        leaves: bool,
+    }
+    fn root(expr: &Expr) -> Option<&str> {
+        match &expr.kind {
+            ExprKind::Variable(v) => Some(v.trim_start_matches('$')),
+            ExprKind::ArrayAccess(aa) => root(&aa.array),
+            _ => None,
+        }
+    }
+    impl OwnedVisitor for Scan<'_> {
+        type Break = ();
+        fn visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            if let ExprKind::Assign(a) = &expr.kind {
+                let target = root(&a.target);
+                self.arr_writes += usize::from(
+                    target == Some(self.arr) || (a.by_ref && root(&a.value) == Some(self.arr)),
+                );
+                self.key_written |= target == Some(self.key);
+            }
+            walk_owned_expr(self, expr)
+        }
+        fn visit_stmt(&mut self, stmt: &Stmt) -> ControlFlow<()> {
+            match &stmt.kind {
+                StmtKind::Break(_)
+                | StmtKind::Continue(_)
+                | StmtKind::Return(_)
+                | StmtKind::Goto(_) => self.leaves = true,
+                StmtKind::Unset(_) | StmtKind::Global(_) | StmtKind::StaticVar(_) => {
+                    self.arr_writes += 2
+                }
+                _ => {}
+            }
+            walk_owned_stmt(self, stmt)
+        }
+    }
+    let stmts = match &body.kind {
+        StmtKind::Block(b) => &b.stmts[..],
+        _ => std::slice::from_ref(body),
+    };
+    let value = stmts.iter().find_map(|stmt| {
+        let StmtKind::Expression(e) = &stmt.kind else {
+            return None;
+        };
+        let ExprKind::Assign(a) = &e.kind else {
+            return None;
+        };
+        let ExprKind::ArrayAccess(aa) = &a.target.kind else {
+            return None;
+        };
+        let stores_element = a.op == AssignOp::Assign
+            && !a.by_ref
+            && extract_simple_var(&aa.array) == Some(arr)
+            && aa.index.as_ref().and_then(extract_simple_var) == Some(key);
+        // A stored variable may carry taint in its properties that its own taint leaves out.
+        let computed = !matches!(
+            a.value.kind,
+            ExprKind::Variable(_) | ExprKind::PropertyAccess(_) | ExprKind::ArrayAccess(_)
+        );
+        (stores_element && computed).then_some(&a.value)
+    })?;
+    let mut scan = Scan {
+        arr,
+        key,
+        arr_writes: 0,
+        key_written: false,
+        leaves: false,
+    };
+    let _ = scan.visit_stmt(body);
+    (scan.arr_writes == 1 && !scan.key_written && !scan.leaves).then_some(value)
 }

@@ -599,6 +599,29 @@ impl<'a> Scan<'a> {
             })
     }
 
+    fn is_route_attribute_read(
+        &self,
+        object: &Expr,
+        method: &Expr,
+        args: &[php_ast::owned::Arg],
+    ) -> bool {
+        let (ExprKind::PropertyAccess(pa) | ExprKind::NullsafePropertyAccess(pa)) = &object.kind
+        else {
+            return false;
+        };
+        crate::taint::attributes_bag_read_key(object, method, args)
+            .is_some_and(crate::taint::is_route_parameter_key)
+            && self.class_of(&pa.object).is_some_and(|class| {
+                crate::db::extends_or_implements(
+                    self.db,
+                    class.as_str(),
+                    crate::taint::SYMFONY_REQUEST,
+                ) || class
+                    .as_str()
+                    .eq_ignore_ascii_case(crate::taint::SYMFONY_REQUEST)
+            })
+    }
+
     fn inspect(&self, expr: &Expr) -> Inspect {
         match &expr.kind {
             ExprKind::Variable(name)
@@ -666,10 +689,23 @@ impl<'a> Scan<'a> {
                     _ => Inspect::Index,
                 }
             }
+            ExprKind::MethodCall(mc) | ExprKind::NullsafeMethodCall(mc)
+                if self.is_route_attribute_read(&mc.object, &mc.method, &mc.args) =>
+            {
+                Inspect::Source
+            }
             ExprKind::MethodCall(mc) | ExprKind::NullsafeMethodCall(mc) => {
                 match (self.class_of(&mc.object), &mc.method.kind) {
                     (Some(class), ExprKind::Identifier(name)) => {
                         let lower = crate::util::php_ident_lowercase(name.as_ref());
+                        if crate::taint::is_psr7_route_attribute_read(
+                            self.db,
+                            class.as_str(),
+                            &lower,
+                            &mc.args,
+                        ) {
+                            return Inspect::Source;
+                        }
                         Inspect::Callee(Callee::Method(class, Name::new(&lower)))
                     }
                     _ => Inspect::Nothing,
@@ -992,7 +1028,8 @@ fn reads_source_cycle(
 fn callee_reads_source(db: &dyn MirDatabase, from: &str, callee: &Callee) -> bool {
     match callee {
         Callee::Method(class, method)
-            if crate::taint::is_framework_request_source(db, class.as_str(), method.as_str()) =>
+            if crate::taint::is_framework_request_source(db, class.as_str(), method.as_str())
+                || crate::taint::is_framework_state_source(db, class.as_str(), method.as_str()) =>
         {
             true
         }

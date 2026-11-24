@@ -1172,6 +1172,15 @@ pub fn expr_taint(
                     return server_bag_read_taint(key, &mc.args, ctx, db, file);
                 }
             }
+            if let Some(key) = attributes_bag_read_key(&mc.object, &mc.method, &mc.args) {
+                if is_request_bag_receiver(&mc.object, SYMFONY_REQUEST, ctx, db, file) {
+                    return if is_route_parameter_key(key) {
+                        ROUTE_PARAM_TAINT
+                    } else {
+                        Taint::NONE
+                    };
+                }
+            }
             if let Some(rules) =
                 laravel_validation_rules(&mc.object, &mc.method, &mc.args, ctx, db, file)
             {
@@ -1235,6 +1244,14 @@ pub fn expr_taint(
                 objects += 1;
                 // Laravel's `route()` without a key returns the `Route` object.
                 let route_object = method_lower == "route" && mc.args.is_empty();
+                if let Some(taint) =
+                    framework_state_read_taint(db, fqcn.as_ref(), &method_lower, &mc.args)
+                {
+                    return taint;
+                }
+                if is_psr7_route_attribute_read(db, fqcn.as_ref(), &method_lower, &mc.args) {
+                    return ROUTE_PARAM_TAINT;
+                }
                 if !route_object
                     && is_framework_request_source(db, fqcn.as_ref(), &method_lower)
                     && !absorbed_by_supertype(db, fqcn.as_ref(), &recv_ty)
@@ -1384,6 +1401,30 @@ pub(super) fn is_server_bag_receiver(
             ty.types.iter().all(|atom| {
                 matches!(atom, mir_types::Atomic::TNamedObject { fqcn, .. }
                     if is_request_bag_property(db, fqcn.as_ref(), "server"))
+            })
+        },
+    )
+}
+
+/// Whether `object` is a property read on an instance of `class`: `$request->attributes`.
+pub(super) fn is_request_bag_receiver(
+    object: &Expr,
+    class: &str,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> bool {
+    let (ExprKind::PropertyAccess(pa) | ExprKind::NullsafePropertyAccess(pa)) =
+        &unwrap_parens(object).kind
+    else {
+        return false;
+    };
+    crate::expr::assignment::resolve_chained_receiver_type(&pa.object, ctx, db, file).is_some_and(
+        |ty| {
+            ty.types.iter().all(|atom| {
+                matches!(atom, mir_types::Atomic::TNamedObject { fqcn, .. }
+                    if fqcn.eq_ignore_ascii_case(class)
+                        || crate::db::extends_or_implements(db, fqcn, class))
             })
         },
     )
