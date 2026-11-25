@@ -1,7 +1,7 @@
 ===description===
-A recipient, sender or subject from the request reaches a mail header, where a line
-break starts a new header or SMTP command: Symfony Mime's `Email` methods and
-`new Address()`, and Laravel's `Message`. A value checked for line breaks is safe.
+Symfony Mime, which Laravel's mailer builds on, strips line breaks from address names,
+rejects addresses holding control characters and encodes them in a subject, so request
+data in a recipient, sender or subject can't start a new header.
 ===config===
 <mir>
   <issueHandlers>
@@ -26,6 +26,7 @@ namespace Symfony\Component\Mime {
 namespace Illuminate\Mail {
     class Message {
         public function replyTo(string|array $address, ?string $name = null): static { return $this; }
+        public function subject(string $subject): static { return $this; }
     }
 }
 
@@ -35,20 +36,9 @@ namespace App {
 
     function contact(Email $email, Message $message): void {
         $email->to((string) $_POST['email']);
-//      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedHeader: Tainted HTTP header — possible header injection or open redirect
         $email->subject('Contact: ' . $_POST['subject']);
-//      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedHeader: Tainted HTTP header — possible header injection or open redirect
-        $address = new Address((string) $_POST['email']);
-//                 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedHeader: Tainted HTTP header — possible header injection or open redirect
+        $address = new Address((string) $_POST['email'], (string) $_POST['name']);
         $message->replyTo((string) $_POST['email'], (string) $_POST['name']);
-//      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedHeader: Tainted HTTP header — possible header injection or open redirect
-    }
-
-    function checked(Email $email): void {
-        $to = (string) $_POST['email'];
-        if (preg_match('/[\r\n]/', $to)) {
-            return;
-        }
-        $email->to($to);
+        $message->subject((string) $_POST['subject']);
     }
 }
