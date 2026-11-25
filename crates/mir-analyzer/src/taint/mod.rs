@@ -221,6 +221,7 @@ mod routes;
 mod sinks;
 mod sources;
 mod summaries;
+mod thrown;
 mod trace;
 
 pub use self::callbacks::*;
@@ -232,4 +233,5 @@ pub use self::routes::*;
 pub use self::sinks::*;
 pub use self::sources::*;
 pub use self::summaries::*;
+pub use self::thrown::*;
 pub use self::trace::*;

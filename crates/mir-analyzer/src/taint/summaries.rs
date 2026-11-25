@@ -124,6 +124,8 @@ pub struct TaintSummary {
     pub return_element_keys: ReturnKeys,
     pub return_elements: ReturnElements,
     pub param_sinks: Vec<ParamSink>,
+    /// Taint of the messages of exceptions the body throws and doesn't catch.
+    pub throws: Taint,
     /// How source data the body reads reaches its return value.
     pub source_via: Option<SourceVia>,
     /// Taint written to the class's own properties, keyed like
@@ -177,6 +179,7 @@ pub struct TaintSummary {
 impl TaintSummary {
     pub fn is_empty(&self) -> bool {
         self.returns.is_empty()
+            && self.throws.is_empty()
             && self.param_sinks.is_empty()
             && self.prop_writes.is_empty()
             && self.return_props.is_empty()
@@ -516,6 +519,7 @@ impl TaintSummary {
         self.return_parts =
             (self.return_parts | other.return_parts).difference(computed(self) | computed(&other));
         self.returns |= other.returns;
+        self.throws |= other.throws;
         if self.source_via.is_none() {
             self.source_via = other.source_via;
         }
@@ -585,6 +589,7 @@ impl TaintSummary {
             })
         };
         self.returns = relabel(self.returns);
+        self.throws = relabel(self.throws);
         self.map_prop_write_keys(relabel);
         self.return_parts = relabel(self.return_parts);
         self.return_keys = self.return_keys.map(relabel);
@@ -655,6 +660,7 @@ impl TaintSummary {
     fn reads_slot(&self, slot: usize) -> bool {
         let label = Taint::param(slot);
         self.returns.intersects(label)
+            || self.throws.intersects(label)
             || self
                 .prop_writes
                 .iter()
@@ -714,6 +720,7 @@ impl TaintSummary {
             |taint: Taint| taint.without_label(slot) | Taint::label(param, taint.param_kinds(slot));
         self.map_prop_write_keys(move_label);
         self.returns = move_label(self.returns);
+        self.throws = move_label(self.throws);
         self.return_keys = self.return_keys.map(move_label);
         self.return_element_keys = self.return_element_keys.map(move_label);
         self.return_elements.map(move_label);
@@ -778,6 +785,7 @@ impl TaintSummary {
     fn drop_label(&mut self, slot: usize) {
         self.map_prop_write_keys(|t| t.without_label(slot));
         self.returns = self.returns.without_label(slot);
+        self.throws = self.throws.without_label(slot);
         self.return_keys = self.return_keys.map(|t| t.without_label(slot));
         self.return_element_keys = self.return_element_keys.map(|t| t.without_label(slot));
         self.return_elements.map(|t| t.without_label(slot));
@@ -1108,7 +1116,7 @@ pub fn finish_summary(summary: &mut TaintSummary, ctx: &FlowState, source: &str)
         .chain(&summary.return_props)
         .map(|(_, taint)| taint)
         .chain(summary.out_params.iter().map(|(_, taint)| taint))
-        .fold(summary.returns, |acc, taint| acc | *taint);
+        .fold(summary.returns | summary.throws, |acc, taint| acc | *taint);
     summary.object_guards = ctx
         .object_guards()
         .into_iter()

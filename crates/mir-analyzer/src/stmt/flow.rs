@@ -603,6 +603,20 @@ impl<'a> StatementsAnalyzer<'a> {
     // Throw
     // -----------------------------------------------------------------------
 
+    /// Add an exception message's taint to the innermost `try`, or to the summary when none
+    /// catches it here.
+    pub(super) fn record_thrown_message(
+        &mut self,
+        message: crate::taint::Taint,
+        ctx: &crate::flow_state::FlowState,
+    ) {
+        match self.thrown_messages.last_mut() {
+            Some(frame) => *frame |= message,
+            None if ctx.summarizing_taint => self.taint_summary.throws |= message,
+            None => {}
+        }
+    }
+
     pub(super) fn analyze_throw_stmt(
         &mut self,
         expr: &Expr,
@@ -610,6 +624,11 @@ impl<'a> StatementsAnalyzer<'a> {
         ctx: &mut crate::flow_state::FlowState,
     ) {
         let thrown_ty = self.expr_analyzer(ctx).analyze(expr, ctx);
+        let message = crate::taint::object_prop_taints(expr, ctx, self.db, &self.file)
+            .into_iter()
+            .filter(|(prop, _)| prop.as_str() == crate::taint::THROWABLE_MESSAGE)
+            .fold(crate::taint::Taint::NONE, |acc, (_, taint)| acc | taint);
+        self.record_thrown_message(message, ctx);
         // If the thrown expression is a template-typed param variable, @throws is the
         // caller's responsibility — suppress MissingThrowsDocblock for those.
         let thrown_is_template_param = if let php_ast::owned::ExprKind::Variable(name) = &expr.kind

@@ -278,6 +278,8 @@ pub struct StatementsAnalyzer<'a> {
     loop_seeds: rustc_hash::FxHashMap<usize, (loops::VarTypes, Widened)>,
     /// One frame per enclosing `try` with a `finally`, collecting the states at each `return` in it.
     finally_return_stack: Vec<Vec<FlowState>>,
+    /// One frame per enclosing `try`, the taint of the messages its body throws.
+    thrown_messages: Vec<crate::taint::Taint>,
     /// Snapshot of the installed plugin registry — see
     /// `ExpressionAnalyzer::plugins`.
     plugins: Option<std::sync::Arc<mir_plugin::PluginRegistry>>,
@@ -337,6 +339,7 @@ impl<'a> StatementsAnalyzer<'a> {
             loop_kind_stack: Vec::new(),
             loop_seeds: rustc_hash::FxHashMap::default(),
             finally_return_stack: Vec::new(),
+            thrown_messages: Vec::new(),
             plugins: mir_plugin::snapshot(),
             class_like_cache: None,
             function_cache: None,

@@ -1140,6 +1140,9 @@ pub fn param_arg_taint(
         .fold(Taint::NONE, |acc, e| acc | expr_taint(e, ctx, db, file))
 }
 
+/// The property of a builtin `Exception` or `Error` holding its message.
+pub const THROWABLE_MESSAGE: &str = "message";
+
 /// Taint `new` leaves in each instance property of the object it creates,
 /// from what the constructor stores there.
 pub fn constructed_prop_taints(
@@ -1161,6 +1164,21 @@ pub fn constructed_prop_taints(
     }) else {
         return Vec::new();
     };
+    if matches!(owner.as_ref(), "Exception" | "Error") {
+        let message = crate::taint_guard::positional_arg(&new.args, 0)
+            .or_else(|| {
+                new.args
+                    .iter()
+                    .find(|a| a.name.as_ref().is_some_and(|n| n.last_part() == "message"))
+                    .and_then(|a| a.value())
+            })
+            .map_or(Taint::NONE, |m| stringified_taint(m, ctx, db, file));
+        return if message.is_empty() {
+            Vec::new()
+        } else {
+            vec![(mir_types::Name::from(THROWABLE_MESSAGE), message)]
+        };
+    }
     // Like a receiver's, an object's properties only demand summaries for source data.
     if demanding_taint(args_taint(&new.args, ctx, db, file), ctx).is_empty()
         || !crate::db::taint_sources::method_stores_param(db, file, owner.as_ref(), "__construct")

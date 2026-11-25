@@ -884,6 +884,8 @@ pub fn expr_taint(
                     mir_types::Atomic::TNamedObject { fqcn, .. } if reads_input_by_offset(db, fqcn.as_ref()))))
             {
                 Taint::ALL.without(validated_input_safe_kinds(ctx, aa.index.as_ref()))
+            } else if let Some(taint) = offset_get_taint(&aa.array, ctx, db, file) {
+                taint | expr_taint(&aa.array, ctx, db, file)
             } else if let (ExprKind::Variable(name), Some(key)) = (
                 &aa.array.kind,
                 crate::expr::assignment::literal_key_name(aa.index.as_ref()),
@@ -983,7 +985,20 @@ pub fn expr_taint(
             let stored = classes.iter().fold(Taint::NONE, |acc, class| {
                 acc | class_property_taint(db, file, class, key)
             });
-            own | stored | expr_taint(&pa.object, ctx, db, file)
+            let magic = classes
+                .iter()
+                .filter(|class| {
+                    crate::db::find_property_in_chain(
+                        db,
+                        crate::db::Fqcn::from_str(db, class.as_ref()),
+                        &prop_name,
+                    )
+                    .is_none()
+                })
+                .fold(Taint::NONE, |acc, class| {
+                    acc | magic_member_taint(class, "__get", Some(&pa.object), ctx, db, file)
+                });
+            own | stored | magic | expr_taint(&pa.object, ctx, db, file)
         }
 
         ExprKind::Assign(a) => expr_taint(&a.value, ctx, db, file),
@@ -1477,6 +1492,11 @@ pub fn expr_taint(
                 if is_cli_input_method(db, fqcn.as_ref(), &method_lower) {
                     return Taint::ALL;
                 }
+                if method_lower == "getmessage" && is_throwable(db, fqcn.as_ref()) {
+                    if let ExprKind::Variable(var) = &unwrap_parens(&mc.object).kind {
+                        taint |= ctx.prop_taint(var.trim_start_matches('$'), THROWABLE_MESSAGE);
+                    }
+                }
                 if !route_object
                     && is_framework_request_source(db, fqcn.as_ref(), &method_lower)
                     && !absorbed_by_supertype(db, fqcn.as_ref(), &recv_ty)
@@ -1509,13 +1529,17 @@ pub fn expr_taint(
                     taint |= args_taint(&mc.args, ctx, db, file);
                 }
                 let here = crate::db::Fqcn::from_str(db, fqcn.as_ref());
-                if let Some((_, m)) =
-                    crate::db::find_method_respecting_precedence(db, here, &method_lower)
-                {
-                    receiver_flows &= !m
-                        .return_type
-                        .as_deref()
-                        .is_some_and(|ty| ty.is_void() || is_injection_safe_type(ty));
+                match crate::db::find_method_respecting_precedence(db, here, &method_lower) {
+                    Some((_, m)) => {
+                        receiver_flows &= !m
+                            .return_type
+                            .as_deref()
+                            .is_some_and(|ty| ty.is_void() || is_injection_safe_type(ty));
+                    }
+                    None => {
+                        taint |=
+                            magic_member_taint(fqcn, "__call", Some(&mc.object), ctx, db, file);
+                    }
                 }
                 if let Some(t) = method_call_taint(
                     here,
@@ -1602,12 +1626,64 @@ pub fn expr_taint(
                 ) {
                     return taint;
                 }
+                if crate::db::find_method_respecting_precedence(db, here, &method_lower).is_none() {
+                    return magic_member_taint(&fqcn, "__callstatic", None, ctx, db, file);
+                }
             }
             Taint::NONE
         }
 
         _ => Taint::NONE,
     }
+}
+
+/// What a magic method of the program's own returns for a member its class doesn't declare:
+/// `__get` for a property, `__call` or `__callStatic` for a method, `offsetGet` for an element.
+fn magic_member_taint(
+    class: &str,
+    magic: &str,
+    receiver: Option<&Expr>,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Taint {
+    let here = crate::db::Fqcn::from_str(db, class);
+    method_call_taint(here, magic, &[], receiver, false, ctx, db, file).unwrap_or_default()
+}
+
+/// What `$obj[$key]` reads through the `offsetGet()` of a class of the program's own.
+fn offset_get_taint(
+    array: &Expr,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Option<Taint> {
+    let ExprKind::Variable(name) = &array.kind else {
+        return None;
+    };
+    let ty = ctx.get_var(name);
+    let mut found = false;
+    let mut taint = Taint::NONE;
+    for atom in &ty.types {
+        if let mir_types::Atomic::TNamedObject { fqcn, .. } = atom {
+            let here = crate::db::Fqcn::from_str(db, fqcn.as_ref());
+            if let Some((_, m)) =
+                crate::db::find_method_respecting_precedence(db, here, "offsetget")
+            {
+                if is_user_code(m.location.as_ref()) {
+                    found = true;
+                    taint |=
+                        magic_member_taint(fqcn.as_ref(), "offsetget", Some(array), ctx, db, file);
+                }
+            }
+        }
+    }
+    found.then_some(taint)
+}
+
+fn is_throwable(db: &dyn crate::db::MirDatabase, fqcn: &str) -> bool {
+    fqcn.eq_ignore_ascii_case("Throwable")
+        || crate::db::extends_or_implements(db, fqcn, "Throwable")
 }
 
 pub(super) fn is_server_bag_receiver(

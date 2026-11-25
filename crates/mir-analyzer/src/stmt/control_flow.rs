@@ -1330,6 +1330,7 @@ impl<'a> StatementsAnalyzer<'a> {
         if tc.finally.is_some() {
             self.finally_return_stack.push(Vec::new());
         }
+        self.thrown_messages.push(crate::taint::Taint::NONE);
         self.analyze_stmts_observed(&tc.body.stmts, &mut try_ctx, &mut |state| {
             let mut state = state.clone();
             state.diverges = false;
@@ -1338,6 +1339,12 @@ impl<'a> StatementsAnalyzer<'a> {
                 None => state,
             });
         });
+        let thrown_message = self.thrown_messages.pop().unwrap_or_default()
+            | crate::taint::calls_thrown_message(&tc.body.stmts, &try_ctx, self.db, &self.file);
+        // An uncaught exception reaches the enclosing `try`.
+        if tc.catches.is_empty() {
+            self.record_thrown_message(thrown_message, &pre_ctx);
+        }
         let catch_base = match throw_points {
             Some(states) if tc.body.stmts.first().is_some_and(assigns_literal) => states,
             Some(states) => FlowState::merge_branches(&pre_ctx, states, None),
@@ -1489,6 +1496,14 @@ impl<'a> StatementsAnalyzer<'a> {
                 let var_name = var.or_error().trim_start_matches('$');
                 self.record_symbol_for_var(var.span, var_name, exc_ty.clone());
                 catch_ctx.set_var(var_name, exc_ty);
+                catch_ctx.clear_prop_taints(var_name);
+                if !thrown_message.is_empty() {
+                    catch_ctx.set_prop_taint(
+                        var_name,
+                        crate::taint::THROWABLE_MESSAGE,
+                        thrown_message,
+                    );
+                }
                 let (line, col_start) = self.offset_to_line_col(catch.span.start);
                 let (line_end, col_end) = self.offset_to_line_col(catch.span.end);
                 catch_ctx.record_var_location(var_name, line, col_start, line_end, col_end);

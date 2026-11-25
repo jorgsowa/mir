@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- An exception's message keeps the taint of what built it: `getMessage()` on `new Exception($x)` (or any subclass using that constructor), on the variable of a `catch` whose `try` throws it, and on one that a function or method of the program's own, called in the `try`, throws without catching. Summaries record the taint of the messages a body throws.
+- A member a class doesn't declare is read through its magic method: `__get()` for a property, `__call()` and `__callStatic()` for a method, and `offsetGet()` for `$obj[$key]`, so request data they return is tainted.
 - `--taint-cli-input` (or `taintCliInput="true"` on the config root) treats command-line input as a taint source, to audit console programs: `$argv`, `$_SERVER['argv']`, `getopt()`, `readline()`, reads of STDIN or `php://stdin`, Symfony Console `getArgument()`, `getOption()` and question answers, Laravel command `argument()`, `option()`, `ask()` and `secret()`, and Composer's `IOInterface::ask*()`.
 - Where an uploaded file is saved is a file sink: the directory and name of Symfony's `File::move()` and Laravel's `storeAs()` and `storePubliclyAs()`. A name built from the client's file name or extension can save a script under a public directory.
 - In a Laravel app, the global aliases Laravel registers by default (`DB`, `Route`, `Auth`, `Http`, `Str` and the rest) stand for their facades and classes when the program declares no class of that name, so `use DB;` and `\DB::select()` reach the facade's sinks instead of reporting `UndefinedClass`.
