@@ -274,11 +274,20 @@ impl<'a> ExpressionAnalyzer<'a> {
         args: &[php_ast::owned::Arg],
         ctx: &mut FlowState,
     ) {
-        for (prop, taint) in
+        for (prop, taint, keys) in
             crate::taint::own_call_prop_writes(target, method, args, ctx, self.db, &self.file)
         {
             let held = ctx.prop_taint("this", prop.as_str());
+            // The callee may leave the property as it was: its keys join what is held.
+            let keys = match (keys, ctx.prop_keys("this", prop.as_str())) {
+                (Some(keys), Some(held_keys)) => Some(keys.union(held_keys)),
+                (Some(keys), None) if held.is_empty() => Some(keys),
+                _ => None,
+            };
             ctx.set_prop_taint("this", prop.as_str(), held | taint);
+            if let Some(keys) = keys {
+                ctx.set_prop_keys("this", prop.as_str(), keys);
+            }
             self.taint_summary.note_prop_overwrite(prop);
         }
     }
@@ -376,10 +385,13 @@ impl<'a> ExpressionAnalyzer<'a> {
         if var == "this" {
             return;
         }
-        for (prop, taint) in
+        for (prop, taint, keys) in
             crate::taint::receiver_call_prop_writes(var, method, args, ctx, self.db, &self.file)
         {
             ctx.set_prop_taint_through_aliases(var, prop.as_str(), taint);
+            if let Some(keys) = keys {
+                ctx.set_prop_keys(var, prop.as_str(), keys);
+            }
         }
     }
 

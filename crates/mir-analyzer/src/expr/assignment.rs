@@ -681,7 +681,11 @@ impl<'a> ExpressionAnalyzer<'a> {
             && !rhs_taint.concrete().is_empty()
             && !crate::taint::value_may_hold_object(&a.value, ctx, self.db, &self.file);
         // A reference to a plain variable holds that variable's own value.
-        let rhs_parts = if a.by_ref && !matches!(a.value.kind, ExprKind::Variable(_)) {
+        let rhs_parts = if a.by_ref
+            && !matches!(
+                a.value.kind,
+                ExprKind::Variable(_) | ExprKind::PropertyAccess(_)
+            ) {
             Taint::NONE
         } else {
             crate::taint::param_parts(&a.value, ctx, self.db, &self.file)
@@ -988,6 +992,11 @@ impl<'a> ExpressionAnalyzer<'a> {
                                 ctx.set_prop_taint_through_aliases(obj_var, &prop_name, stored);
                                 if !a.by_ref {
                                     ctx.set_local_prop_taint(obj_var, &prop_name, stored);
+                                    if let Some(keys) =
+                                        returned_key_taints(&a.value, ctx, self.db, &self.file)
+                                    {
+                                        ctx.set_prop_keys(obj_var, &prop_name, keys);
+                                    }
                                 }
                                 let value = crate::taint::unwrap_parens(&a.value);
                                 let closure =

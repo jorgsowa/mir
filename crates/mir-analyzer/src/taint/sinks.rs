@@ -84,7 +84,11 @@ pub fn check_call_sinks(
         .chain(callee.param_sinks.iter().map(|sink| (sink, &callee)));
     let mut emitted: Vec<mir_issues::IssueKind> = Vec::new();
     for (sink, labels) in sinks {
-        if let Some(prop) = labels.prop_label(sink.param) {
+        let prop_element = labels.prop_element(sink.param);
+        if let Some(prop) = labels
+            .prop_label(sink.param)
+            .or(prop_element.map(|(prop, _)| prop))
+        {
             // A call result's properties come from a summary: they reach the callee's result only.
             let Some(receiver) = receiver.filter(|r| {
                 matches!(
@@ -94,7 +98,12 @@ pub fn check_call_sinks(
             }) else {
                 continue;
             };
-            let taint = receiver_prop_taint(Some(receiver), prop, ctx, ea.db, &ea.file);
+            let taint = match prop_element {
+                Some((_, key)) => {
+                    receiver_prop_key_taint(Some(receiver), prop, key, ctx, ea.db, &ea.file)
+                }
+                None => receiver_prop_taint(Some(receiver), prop, ctx, ea.db, &ea.file),
+            };
             ea.taint_summary
                 .record_param_sinks(taint, sink.kinds, &sink.issue);
             if taint.concrete().intersects(sink.kinds) && !emitted.contains(&sink.issue) {

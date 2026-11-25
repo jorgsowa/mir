@@ -460,6 +460,20 @@ pub(super) fn split_param_parts(
             (parts.intersection(slots), slots.difference(parts))
         }
         ExprKind::Parenthesized(inner) => split_param_parts(inner, ctx, db, file),
+        // `$this->prop`: the labels that stand for its elements by key, as a parameter's do.
+        ExprKind::PropertyAccess(pa) => {
+            let slots = expr_taint(expr, ctx, db, file).label_slots();
+            let spread = match (
+                &pa.object.kind,
+                crate::expr::helpers::extract_string_from_expr(&pa.property),
+            ) {
+                (ExprKind::Variable(object), Some(prop)) if &**object == "this" => ctx
+                    .prop_keys(object, &prop)
+                    .map_or(Taint::NONE, |keys| keys.spread),
+                _ => Taint::NONE,
+            };
+            (spread.intersection(slots), slots.difference(spread))
+        }
         ExprKind::ArrayAccess(aa) => {
             let (parts, computed) = split_param_parts(&aa.array, ctx, db, file);
             let slots = expr_taint(expr, ctx, db, file).label_slots();
@@ -1175,6 +1189,9 @@ pub fn constructed_prop_taints(
         .collect()
 }
 
+/// A property a call writes: its taint, and its per-key taint when known.
+pub type PropWrite = (mir_types::Name, Taint, Option<crate::flow_state::KeyTaint>);
+
 /// Taint a call to one of the class's own methods leaves in each instance property of `$this`,
 /// from what that method stores there.
 pub fn own_call_prop_writes(
@@ -1184,7 +1201,7 @@ pub fn own_call_prop_writes(
     ctx: &FlowState,
     db: &dyn crate::db::MirDatabase,
     file: &str,
-) -> Vec<(mir_types::Name, Taint)> {
+) -> Vec<PropWrite> {
     let class = match &unwrap_parens(target).kind {
         ExprKind::Variable(var) if &**var == "this" => ctx.self_fqcn.clone(),
         ExprKind::Name(_) => {
@@ -1216,17 +1233,70 @@ pub fn own_call_prop_writes(
     let Some(summary) = crate::db::method_taint_summary(db, file, owner.as_ref(), &lower) else {
         return Vec::new();
     };
-    let slot_taint = |slot: usize| match summary.prop_label(slot) {
-        Some(prop) => ctx.prop_taint("this", prop.as_str()),
-        None => summary.slot_taint(slot, None, &callee.params, args, ctx, db, file),
+    let this = Expr {
+        kind: ExprKind::Variable("this".into()),
+        span: method.span,
     };
+    let slot_taint =
+        |slot: usize| summary.slot_taint(slot, Some(&this), &callee.params, args, ctx, db, file);
     summary
         .prop_writes
         .iter()
         .filter(|(key, _)| !key.as_str().starts_with('$'))
-        .map(|(key, taint)| (*key, resolve_labels(*taint, slot_taint)))
-        .filter(|(_, taint)| !taint.is_empty())
+        .map(|(key, taint)| {
+            let keys = resolved_prop_keys(
+                &summary,
+                *key,
+                &callee.params,
+                args,
+                &slot_taint,
+                ctx,
+                db,
+                file,
+            );
+            (*key, resolve_labels(*taint, slot_taint), keys)
+        })
+        .filter(|(_, taint, _)| !taint.is_empty())
         .collect()
+}
+
+/// Per-key taint a call leaves in property `prop`, from the keys the callee records there; an
+/// argument stored whole keeps its own keys.
+#[allow(clippy::too_many_arguments)]
+fn resolved_prop_keys(
+    summary: &TaintSummary,
+    prop: mir_types::Name,
+    params: &[mir_codebase::DeclaredParam],
+    args: &[php_ast::owned::Arg],
+    slot_taint: &dyn Fn(usize) -> Taint,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Option<crate::flow_state::KeyTaint> {
+    let keys = summary.prop_write_keys(prop)?;
+    let resolve = |taint: Taint| resolve_labels(taint, slot_taint);
+    let spread: Vec<usize> = (0..MAX_TRACKED_PARAMS)
+        .filter(|slot| keys.spread.intersects(Taint::param(*slot)))
+        .collect();
+    let mut out = match spread.as_slice() {
+        [] => crate::flow_state::KeyTaint {
+            rest: resolve(keys.rest),
+            ..Default::default()
+        },
+        [slot] if summary.prop_label(*slot).is_none() && summary.slot_params(*slot) == [*slot] => {
+            let [arg] = summary.slot_args(*slot, params, args, &[], ctx, db, file)[..] else {
+                return None;
+            };
+            let mut held = crate::expr::assignment::returned_key_taints(arg, ctx, db, file)?;
+            held.rest |= resolve(keys.rest.without_label(*slot));
+            held
+        }
+        _ => return None,
+    };
+    for (key, taint) in &keys.keys {
+        out.set(*key, resolve(*taint));
+    }
+    Some(out)
 }
 
 /// Taint a call to `method` on `class` leaves in each static property, with the classes whose
@@ -1285,7 +1355,7 @@ pub fn receiver_call_prop_writes(
     ctx: &FlowState,
     db: &dyn crate::db::MirDatabase,
     file: &str,
-) -> Vec<(mir_types::Name, Taint)> {
+) -> Vec<PropWrite> {
     let ExprKind::Identifier(name) = &method.kind else {
         return Vec::new();
     };
@@ -1317,15 +1387,25 @@ pub fn receiver_call_prop_writes(
         kind: ExprKind::Variable(var.into()),
         span: method.span,
     };
+    let slot_taint = |slot: usize| {
+        summary.slot_taint(slot, Some(&receiver), &callee.params, args, ctx, db, file)
+    };
     summary
         .prop_writes
         .iter()
         .filter(|(key, _)| !key.as_str().starts_with('$'))
         .map(|(key, taint)| {
-            let stored = resolve_labels(*taint, |slot| {
-                summary.slot_taint(slot, Some(&receiver), &callee.params, args, ctx, db, file)
-            });
-            (*key, stored)
+            let keys = resolved_prop_keys(
+                &summary,
+                *key,
+                &callee.params,
+                args,
+                &slot_taint,
+                ctx,
+                db,
+                file,
+            );
+            (*key, resolve_labels(*taint, slot_taint), keys)
         })
         .collect()
 }

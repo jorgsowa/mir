@@ -129,6 +129,9 @@ pub struct TaintSummary {
     /// Taint written to the class's own properties, keyed like
     /// [`crate::db::taint_sources::prop_key`].
     pub prop_writes: Vec<(mir_types::Name, Taint)>,
+    /// `(prop, keys)`: per-key taint of the array an overwritten property holds when the body exits,
+    /// `None` once some exit holds it whole.
+    pub prop_write_keys: Vec<(mir_types::Name, Option<crate::flow_state::KeyTaint>)>,
     /// Taint the returned object holds in each instance property.
     pub return_props: Vec<(mir_types::Name, Taint)>,
     /// Some `return` gives `$this`, so the call's result holds the receiver's properties.
@@ -358,6 +361,44 @@ impl TaintSummary {
         }
     }
 
+    fn record_prop_write_keys(
+        &mut self,
+        prop: mir_types::Name,
+        keys: Option<crate::flow_state::KeyTaint>,
+    ) {
+        match self.prop_write_keys.iter_mut().find(|(p, _)| *p == prop) {
+            None => self.prop_write_keys.push((prop, keys)),
+            Some((_, held)) => {
+                *held = match (held.take(), keys) {
+                    (Some(old), Some(new)) => Some(old.union(&new)),
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    /// Per-key taint of the array the body leaves in property `prop`, when known.
+    pub fn prop_write_keys(&self, prop: mir_types::Name) -> Option<&crate::flow_state::KeyTaint> {
+        self.prop_write_keys
+            .iter()
+            .find(|(p, _)| *p == prop)
+            .and_then(|(_, keys)| keys.as_ref())
+    }
+
+    fn map_prop_write_keys(&mut self, f: impl Fn(Taint) -> Taint) {
+        for keys in self
+            .prop_write_keys
+            .iter_mut()
+            .filter_map(|(_, keys)| keys.as_mut())
+        {
+            keys.rest = f(keys.rest);
+            for (_, taint) in &mut keys.keys {
+                *taint = f(*taint);
+            }
+            keys.spread = f(keys.spread).label_slots();
+        }
+    }
+
     pub fn note_prop_overwrite(&mut self, prop: mir_types::Name) {
         if !self.overwritten_props.contains(&prop) {
             self.overwritten_props.push(prop);
@@ -377,6 +418,25 @@ impl TaintSummary {
                     held.without_label(*slot)
                 });
             self.record_prop_write(prop, held);
+            let own_slots: Vec<usize> = self
+                .prop_labels
+                .iter()
+                .filter(|(_, label)| *label == prop)
+                .map(|(slot, _)| *slot)
+                .collect();
+            let own = ctx
+                .element_labels()
+                .into_iter()
+                .filter(|(param, ..)| own_slots.contains(param))
+                .map(|(_, _, slot)| slot)
+                .chain(own_slots.iter().copied())
+                .fold(Taint::NONE, |acc, slot| acc | Taint::param(slot));
+            // Keys that still hold the property's old elements can't be told apart per key.
+            let keys = ctx
+                .prop_keys("this", prop.as_str())
+                .filter(|keys| !keys.whole().intersects(own))
+                .cloned();
+            self.record_prop_write_keys(prop, keys);
         }
     }
 
@@ -387,6 +447,9 @@ impl TaintSummary {
         // Placement moves one label per slot, so a slot several keys share falls back to its parameter.
         self.unshare_element_slots();
         other.unshare_element_slots();
+        // Placement may move a property's slot, which its element labels name: fall back to the whole.
+        self.unguard_prop_elements();
+        other.unguard_prop_elements();
         // Parameters keep their slots, which line up with a call's arguments;
         // a guard's parameter stays free for its flows to fall back to.
         let mut reserved = [false; MAX_TRACKED_PARAMS];
@@ -477,6 +540,9 @@ impl TaintSummary {
         for (key, taint) in other.prop_writes {
             self.record_prop_write(key, taint);
         }
+        for (prop, keys) in other.prop_write_keys {
+            self.record_prop_write_keys(prop, keys);
+        }
         self.record_return_props(other.return_props, other.returns_receiver);
         for (param, taint) in other.out_params {
             match self.out_params.iter_mut().find(|(p, _)| *p == param) {
@@ -519,6 +585,7 @@ impl TaintSummary {
             })
         };
         self.returns = relabel(self.returns);
+        self.map_prop_write_keys(relabel);
         self.return_parts = relabel(self.return_parts);
         self.return_keys = self.return_keys.map(relabel);
         self.return_element_keys = self.return_element_keys.map(relabel);
@@ -598,6 +665,24 @@ impl TaintSummary {
             || self.param_sinks.iter().any(|sink| sink.param == slot)
     }
 
+    fn unguard_prop_elements(&mut self) {
+        let slots: Vec<usize> = self
+            .element_labels
+            .iter()
+            .filter(|(_, param, _)| self.prop_label(*param).is_some())
+            .map(|(slot, ..)| *slot)
+            .collect();
+        for slot in slots {
+            self.unguard(slot);
+        }
+    }
+
+    /// The property and key of `$this->prop['key']` element label slot `slot` stands for.
+    pub fn prop_element(&self, slot: usize) -> Option<(mir_types::Name, mir_types::Name)> {
+        let (param, key) = self.element_label(slot)?;
+        Some((self.prop_label(param)?, key))
+    }
+
     fn unshare_element_slots(&mut self) {
         let shared: Vec<usize> = self
             .element_labels
@@ -627,6 +712,7 @@ impl TaintSummary {
         };
         let move_label =
             |taint: Taint| taint.without_label(slot) | Taint::label(param, taint.param_kinds(slot));
+        self.map_prop_write_keys(move_label);
         self.returns = move_label(self.returns);
         self.return_keys = self.return_keys.map(move_label);
         self.return_element_keys = self.return_element_keys.map(move_label);
@@ -690,6 +776,7 @@ impl TaintSummary {
 
     /// Forget what flows from label slot `slot`.
     fn drop_label(&mut self, slot: usize) {
+        self.map_prop_write_keys(|t| t.without_label(slot));
         self.returns = self.returns.without_label(slot);
         self.return_keys = self.return_keys.map(|t| t.without_label(slot));
         self.return_element_keys = self.return_element_keys.map(|t| t.without_label(slot));
@@ -729,6 +816,9 @@ impl TaintSummary {
         db: &dyn crate::db::MirDatabase,
         file: &str,
     ) -> Taint {
+        if let Some((prop, key)) = self.prop_element(slot) {
+            return receiver_prop_key_taint(receiver, prop, key, ctx, db, file);
+        }
         match self.prop_label(slot) {
             Some(prop) => receiver_prop_taint(receiver, prop, ctx, db, file),
             None => self
@@ -1144,7 +1234,18 @@ pub fn seed_prop_labels(
     let labels: Vec<(usize, mir_types::Name)> =
         (param_count..MAX_TRACKED_PARAMS).zip(props).collect();
     for (slot, prop) in &labels {
-        ctx.set_prop_taint("this", prop.as_str(), Taint::param(*slot));
+        let own = Taint::param(*slot);
+        ctx.set_prop_taint("this", prop.as_str(), own);
+        // An array property's elements are told apart by key, each its own label.
+        ctx.set_prop_keys(
+            "this",
+            prop.as_str(),
+            crate::flow_state::KeyTaint {
+                rest: own,
+                keys: Vec::new(),
+                spread: own.label_slots(),
+            },
+        );
     }
     labels
 }

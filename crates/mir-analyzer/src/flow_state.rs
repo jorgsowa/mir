@@ -525,6 +525,10 @@ pub struct FlowState {
     /// property or call that may change the object. Key: `(object_var, prop_name, key)`.
     pub local_prop_keys: Arc<FxHashMap<(Name, Name, Name), Taint>>,
 
+    /// Per-key taint of the array a property holds, since the last write to the whole property.
+    /// Key: `(object_var, prop_name)`.
+    pub prop_keys: Arc<FxHashMap<(Name, Name), KeyTaint>>,
+
     /// Variables that may hold the same object, each mapped to its group's root variable.
     pub object_aliases: Arc<FxHashMap<Name, Name>>,
 
@@ -1015,6 +1019,7 @@ impl FlowState {
             tainted_props: Arc::default(),
             local_props: Arc::default(),
             local_prop_keys: Arc::default(),
+            prop_keys: Arc::default(),
             object_aliases: Arc::default(),
             var_refs: Arc::default(),
             element_refs: Arc::default(),
@@ -2421,6 +2426,7 @@ impl FlowState {
             Name::from(prop),
         );
         self.forget_local_prop_keys(key.0, Some(key.1));
+        self.forget_prop_keys(key.0, Some(key.1));
         add_taint(&mut self.tainted_props, key, taint);
     }
 
@@ -2430,6 +2436,7 @@ impl FlowState {
             Name::from(prop),
         );
         self.forget_local_prop_keys(key.0, Some(key.1));
+        self.forget_prop_keys(key.0, Some(key.1));
         set_taint(&mut self.tainted_props, key, taint);
     }
 
@@ -2457,6 +2464,16 @@ impl FlowState {
         if let Some(written) = written.filter(|w| held != Some(*w)) {
             Arc::make_mut(&mut self.local_prop_keys).insert(element, written);
         }
+        if self.prop_keys.contains_key(&(obj, prop)) {
+            if let Some(keys) = Arc::make_mut(&mut self.prop_keys).get_mut(&(obj, prop)) {
+                let stored = if replace {
+                    taint
+                } else {
+                    keys.get(key) | taint
+                };
+                keys.set(key, stored);
+            }
+        }
     }
 
     /// Taint of `$obj->prop[key]` when it was written on this path.
@@ -2481,10 +2498,64 @@ impl FlowState {
         }
     }
 
+    fn forget_prop_keys(&mut self, obj: Name, prop: Option<Name>) {
+        let stale = |(o, p): &(Name, Name)| *o == obj && prop.is_none_or(|prop| *p == prop);
+        if self.prop_keys.keys().any(stale) {
+            Arc::make_mut(&mut self.prop_keys).retain(|key, _| !stale(key));
+        }
+    }
+
+    /// Record that `prop` of `obj_var` holds an array with per-key taint `keys`.
+    pub fn set_prop_keys(&mut self, obj_var: &str, prop: &str, keys: KeyTaint) {
+        let key = (
+            Name::from(obj_var.trim_start_matches('$')),
+            Name::from(prop),
+        );
+        Arc::make_mut(&mut self.prop_keys).insert(key, keys);
+    }
+
+    /// Per-key taint of the array `prop` of `obj_var` holds, when known.
+    pub fn prop_keys(&self, obj_var: &str, prop: &str) -> Option<&KeyTaint> {
+        if self.prop_keys.is_empty() {
+            return None;
+        }
+        self.prop_keys.get(&(
+            Name::from(obj_var.trim_start_matches('$')),
+            Name::from(prop),
+        ))
+    }
+
+    /// Taint of `$obj->prop[key]` when written on this path or known per key; while summarizing,
+    /// a spread label stands for the element under `key`.
+    pub fn prop_key_taint(&self, obj_var: &str, prop: &str, key: Name) -> Option<Taint> {
+        if let Some(written) = self.local_prop_key_taint(obj_var, prop, key) {
+            return Some(written);
+        }
+        let keys = self.prop_keys(obj_var, prop)?;
+        let taint = keys.get(key);
+        if !self.summarizing_taint {
+            return Some(taint);
+        }
+        let spread = keys.spread.intersection(taint.label_slots());
+        Some(
+            (0..crate::taint::MAX_TRACKED_PARAMS)
+                .filter(|slot| spread.intersects(Taint::param(*slot)))
+                .fold(taint, |out, slot| {
+                    match self.element_label_slot(slot, key) {
+                        Some(element) => {
+                            out.without_label(slot) | Taint::label(element, out.param_kinds(slot))
+                        }
+                        None => out,
+                    }
+                }),
+        )
+    }
+
     /// Forget the property taint of the object `obj_var` held.
     pub fn clear_prop_taints(&mut self, obj_var: &str) {
         let obj = Name::from(obj_var.trim_start_matches('$'));
         self.forget_local_props(obj);
+        self.forget_prop_keys(obj, None);
         if self.tainted_props.keys().any(|(o, _)| *o == obj) {
             Arc::make_mut(&mut self.tainted_props).retain(|(o, _), _| *o != obj);
         }
@@ -3316,6 +3387,21 @@ impl FlowState {
             )
         };
 
+        result.prop_keys = if Arc::ptr_eq(&if_ctx.prop_keys, &else_ctx.prop_keys) {
+            if_ctx.prop_keys.clone()
+        } else {
+            Arc::new(
+                if_ctx
+                    .prop_keys
+                    .iter()
+                    .filter_map(|(prop, keys)| {
+                        let other = else_ctx.prop_keys.get(prop)?;
+                        Some((*prop, keys.union(other)))
+                    })
+                    .collect(),
+            )
+        };
+
         // Property refinements: keep only keys present in BOTH branches with the
         // union of their types.  A refinement present in only one branch cannot
         // be relied upon after the merge (the other path didn't narrow it).
@@ -3986,6 +4072,7 @@ impl FlowState {
             assigned_this_props,
             local_props,
             local_prop_keys,
+            prop_keys,
             this_escaped_to_call,
             self_ref_closure_hint,
         );

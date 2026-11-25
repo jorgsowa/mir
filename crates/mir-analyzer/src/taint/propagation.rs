@@ -172,6 +172,23 @@ pub(super) fn receiver_prop_taint(
     }
 }
 
+/// Taint the object `receiver` evaluates to holds under `key` of property `prop`.
+pub(super) fn receiver_prop_key_taint(
+    receiver: Option<&Expr>,
+    prop: mir_types::Name,
+    key: mir_types::Name,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Taint {
+    match receiver.map(|r| &unwrap_parens(r).kind) {
+        Some(ExprKind::Variable(var)) => ctx
+            .prop_key_taint(var, prop.as_str(), key)
+            .unwrap_or_else(|| ctx.prop_taint(var, prop.as_str())),
+        _ => receiver_prop_taint(receiver, prop, ctx, db, file),
+    }
+}
+
 /// Taint the object `expr` evaluates to holds in each instance property.
 pub fn object_prop_taints(
     expr: &Expr,
@@ -770,8 +787,18 @@ fn local_prop_element_taint(
     };
     let prop = crate::expr::helpers::extract_string_from_expr(&pa.property)?;
     let key = crate::expr::assignment::literal_key_name(aa.index.as_ref())?;
-    let held = ctx.local_prop_key_taint(obj_var, &prop, key)?;
-    Some(held | expr_taint(&pa.object, ctx, db, file))
+    if let Some(written) = ctx.local_prop_key_taint(obj_var, &prop, key) {
+        return Some(written | expr_taint(&pa.object, ctx, db, file));
+    }
+    let held = ctx.prop_key_taint(obj_var, &prop, key)?;
+    // Other methods may store source data in the property, which isn't tracked per key.
+    let stored_key = crate::db::taint_sources::prop_key(&prop, false);
+    let stored = receiver_classes(&pa.object, ctx, db, file)
+        .iter()
+        .fold(Taint::NONE, |acc, class| {
+            acc | class_property_taint(db, file, class, stored_key)
+        });
+    Some(held | stored | expr_taint(&pa.object, ctx, db, file))
 }
 
 /// The kinds of attacker-controlled data the expression could carry, given the
