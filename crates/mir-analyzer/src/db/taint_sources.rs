@@ -983,6 +983,10 @@ impl Scan<'_> {
                     let name = name.global.unwrap_or(&name.qualified);
                     crate::taint::classify_sink(name).is_some()
                         || crate::taint::has_option_sinks(&crate::util::php_ident_lowercase(name))
+                        || crate::taint::framework_function_sinks(
+                            self.db,
+                            &crate::util::php_ident_lowercase(name),
+                        )
                 }
                 _ => true,
             },

@@ -500,8 +500,16 @@ impl CallAnalyzer {
                 file: &file,
             };
             // Libraries mark their own filtered HTML safe; only request data put there directly counts.
-            let direct = kind != crate::taint::SinkKind::Html
-                || crate::taint::contains_request_value(value, &values);
+            let direct = match kind {
+                crate::taint::SinkKind::Html => {
+                    crate::taint::contains_request_value(value, &values)
+                }
+                // Only a client-chosen start moves a redirect off the site.
+                crate::taint::SinkKind::Header => {
+                    crate::taint::starts_with_request_value(value, &values)
+                }
+                _ => true,
+            };
             let issue = kind.issue();
             if direct
                 && crate::taint::reaches_sink(

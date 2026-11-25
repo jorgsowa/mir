@@ -589,6 +589,12 @@ impl CallAnalyzer {
             &call.args,
             &values,
         ));
+        sink_values.extend(crate::taint::framework_function_sink_values(
+            ea.db,
+            &fn_name_lower,
+            &call.args,
+            &values,
+        ));
         crate::security::check_gadget_sinks(ea, &sink_values, ctx, span);
         let mut reported: Vec<SinkKind> = Vec::new();
         for (value, kind) in sink_values {

@@ -2205,6 +2205,7 @@
   <file src="core/modules/image/src/Controller/ImageStyleDownloadController.php">
     <TaintedFile>
       <code><![CDATA[$image_style->createDerivative($image_uri, $derivative_uri)]]></code>
+      <code><![CDATA[new BinaryFileResponse($uri, 200, $headers, $is_public)]]></code>
     </TaintedFile>
   </file>
   <file src="core/modules/image/src/Form/ImageStyleEditForm.php">
@@ -3545,6 +3546,11 @@
     <InvalidReturnType>
       <code><![CDATA[return $events;]]></code>
     </InvalidReturnType>
+  </file>
+  <file src="core/modules/system/src/FileDownloadController.php">
+    <TaintedFile>
+      <code><![CDATA[new BinaryFileResponse($uri, 200, $headers, FALSE)]]></code>
+    </TaintedFile>
   </file>
   <file src="core/modules/system/src/Form/ClearCacheForm.php">
     <UndefinedFunction>

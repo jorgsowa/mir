@@ -788,6 +788,22 @@ impl CallAnalyzer {
         }
 
         if obj_ty.is_mixed() {
+            if crate::frameworks::laravel::is_model_builder_chain(
+                &call.object,
+                ctx,
+                ea.db,
+                &ea.file,
+            ) {
+                check_receiver_sinks(
+                    ea,
+                    crate::frameworks::laravel::ELOQUENT_BUILDER,
+                    &method_name_lower,
+                    &call.object,
+                    &call.args,
+                    ctx,
+                    span,
+                );
+            }
             // Don't report MixedMethodCall on template parameters, since they can be any type
             let is_only_template_params = obj_ty
                 .types

@@ -442,7 +442,13 @@ pub fn may_be_method_sink(db: &dyn crate::db::MirDatabase, fqcn: &str, method_lo
         "xml" => is_a("XMLReader"),
         "createtemplate" => is_a("Twig\\Environment") || is_a("Smarty") || is_a("Smarty\\Smarty"),
         "fetch" | "display" => is_a("Smarty") || is_a("Smarty\\Smarty"),
-        "redirect" => is_a("Symfony\\Bundle\\FrameworkBundle\\Controller\\AbstractController"),
+        "redirect" | "file" => {
+            is_a("Symfony\\Bundle\\FrameworkBundle\\Controller\\AbstractController")
+                || method_lower == "file" && is_a(LARAVEL_RESPONSE_FACTORY)
+        }
+        "setcontent" => is_a("Symfony\\Component\\HttpFoundation\\Response"),
+        "make" | "download" => is_a(LARAVEL_RESPONSE_FACTORY),
+        "to" | "away" => is_a("Illuminate\\Routing\\Redirector"),
         _ => {
             mail_header_method(db, fqcn, method_lower).is_some()
                 || crate::security::http_client_url_param(db, fqcn, method_lower).is_some()
@@ -537,6 +543,34 @@ pub fn option_sink_values<'e>(
             _ => Vec::new(),
         },
         _ => Vec::new(),
+    }
+}
+
+/// Laravel's global helpers whose first argument becomes the response: `response($content)` and
+/// `redirect($to)`.
+pub fn framework_function_sinks(db: &dyn crate::db::MirDatabase, fn_name_lower: &str) -> bool {
+    matches!(fn_name_lower, "response" | "redirect") && crate::frameworks::laravel::active(db)
+}
+
+/// Values reaching the sinks of [`framework_function_sinks`]: content built from request data,
+/// and a redirect whose start the client chooses.
+pub fn framework_function_sink_values<'e>(
+    db: &dyn crate::db::MirDatabase,
+    fn_name_lower: &str,
+    args: &'e [php_ast::owned::Arg],
+    values: &crate::security_value::Values,
+) -> Option<(&'e Expr, SinkKind)> {
+    if !framework_function_sinks(db, fn_name_lower) {
+        return None;
+    }
+    let first = args
+        .first()
+        .filter(|a| a.name.is_none() && !a.unpack())?
+        .value()?;
+    match fn_name_lower {
+        "response" if contains_request_value(first, values) => Some((first, SinkKind::Html)),
+        "redirect" if starts_with_request_value(first, values) => Some((first, SinkKind::Header)),
+        _ => None,
     }
 }
 
@@ -707,6 +741,26 @@ pub fn method_sink_value<'e>(
                 .filter(|url| starts_with_request_value(url, values))
                 .map(|v| (v, SinkKind::Header))
         }
+        "file" if is_a("Symfony\\Bundle\\FrameworkBundle\\Controller\\AbstractController") => {
+            first().map(|v| (v, SinkKind::File))
+        }
+        "setcontent"
+            if is_a("Symfony\\Component\\HttpFoundation\\Response")
+                && !is_a("Symfony\\Component\\HttpFoundation\\JsonResponse") =>
+        {
+            first()
+                .filter(|content| contains_request_value(content, values))
+                .map(|v| (v, SinkKind::Html))
+        }
+        "make" if is_a(LARAVEL_RESPONSE_FACTORY) => first()
+            .filter(|content| contains_request_value(content, values))
+            .map(|v| (v, SinkKind::Html)),
+        "download" | "file" if is_a(LARAVEL_RESPONSE_FACTORY) => {
+            first().map(|v| (v, SinkKind::File))
+        }
+        "to" | "away" if is_a("Illuminate\\Routing\\Redirector") => first()
+            .filter(|url| starts_with_request_value(url, values))
+            .map(|v| (v, SinkKind::Header)),
         "fetch" | "display" | "createtemplate" if is_a("Smarty") || is_a("Smarty\\Smarty") => {
             first()
                 .filter(|v| names_string_resource(v))
@@ -768,6 +822,17 @@ pub fn static_method_sink_kind(
             if fqcn.eq_ignore_ascii_case("Illuminate\\Support\\Facades\\Http") =>
         {
             Some(SinkKind::Ssrf)
+        }
+        "to" | "away" if fqcn.eq_ignore_ascii_case("Illuminate\\Support\\Facades\\Redirect") => {
+            Some(SinkKind::Header)
+        }
+        "make" if fqcn.eq_ignore_ascii_case("Illuminate\\Support\\Facades\\Response") => {
+            Some(SinkKind::Html)
+        }
+        "download" | "file"
+            if fqcn.eq_ignore_ascii_case("Illuminate\\Support\\Facades\\Response") =>
+        {
+            Some(SinkKind::File)
         }
         // Drupal renders markup objects without escaping.
         "create" if is_a("Drupal\\Component\\Render\\MarkupInterface") => Some(SinkKind::Html),
@@ -925,6 +990,16 @@ const FRAMEWORK_SQL_METHODS: &[(&str, &[&str])] = &[
         "Illuminate\\Database\\Eloquent\\Relations\\Relation",
         LARAVEL_BUILDER_RAW,
     ),
+    (
+        "Doctrine\\ORM\\EntityManagerInterface",
+        &["createquery", "createnativequery"],
+    ),
+    ("Doctrine\\ORM\\Query", &["setdql"]),
+    ("Doctrine\\ORM\\QueryBuilder", DOCTRINE_BUILDER_CLAUSES),
+    (
+        "Doctrine\\DBAL\\Query\\QueryBuilder",
+        DOCTRINE_BUILDER_CLAUSES,
+    ),
     ("yii\\db\\Connection", &["createcommand"]),
     ("yii\\db\\Command", &["setsql", "setrawsql"]),
     (
@@ -940,6 +1015,9 @@ const FRAMEWORK_SQL_METHODS: &[(&str, &[&str])] = &[
     ("Joomla\\Database\\DatabaseDriver", &["setquery"]),
     ("JDatabaseDriver", &["setquery"]),
 ];
+
+/// Laravel's `response()` factory, whose `make()` content is the response body.
+const LARAVEL_RESPONSE_FACTORY: &str = "Illuminate\\Contracts\\Routing\\ResponseFactory";
 
 /// Laravel connection methods taking a raw statement first, also reached as `DB::select()`.
 const LARAVEL_CONNECTION_SQL: &[&str] = &[
@@ -968,6 +1046,23 @@ const LARAVEL_BUILDER_RAW: &[&str] = &[
     "orhavingraw",
     "orderbyraw",
     "groupbyraw",
+];
+
+/// Doctrine query builder clauses whose expression text is copied into the DQL or SQL unchanged:
+/// `$qb->where('u.name = ' . $name)`.
+const DOCTRINE_BUILDER_CLAUSES: &[&str] = &[
+    "select",
+    "addselect",
+    "where",
+    "andwhere",
+    "orwhere",
+    "having",
+    "andhaving",
+    "orhaving",
+    "groupby",
+    "addgroupby",
+    "orderby",
+    "addorderby",
 ];
 
 /// A Joomla query builder clause, whose SQL text starts outside quotes: `$query->order($sql)`.
@@ -1105,6 +1200,7 @@ pub fn classify_constructor_sink(
         | "globiterator"
         | "curlfile" => Some(SinkKind::File),
         "soapclient" => Some(SinkKind::Ssrf),
+        "symfony\\component\\httpfoundation\\binaryfileresponse" => Some(SinkKind::File),
         "symfony\\component\\mime\\address" => Some(SinkKind::Header),
         // Templates print these wrappers without escaping; libraries wrap their own filtered HTML.
         "twig\\markup" | "illuminate\\support\\htmlstring"
@@ -1123,7 +1219,7 @@ pub fn classify_constructor_sink(
         {
             Some(SinkKind::Header)
         }
-        "symfony\\component\\httpfoundation\\response"
+        "symfony\\component\\httpfoundation\\response" | "illuminate\\http\\response"
             if first_arg(args).is_some_and(|content| contains_request_value(content, values))
                 && !declares_non_html_type(args, values) =>
         {
@@ -1158,6 +1254,8 @@ pub fn may_be_constructor_sink(db: &dyn crate::db::MirDatabase, fqcn: &str) -> b
                 | "illuminate\\support\\htmlstring"
                 | "symfony\\component\\httpfoundation\\redirectresponse"
                 | "symfony\\component\\httpfoundation\\response"
+                | "symfony\\component\\httpfoundation\\binaryfileresponse"
+                | "illuminate\\http\\response"
         )
     })
 }
@@ -1173,7 +1271,10 @@ fn is_request_value(expr: &Expr, values: &crate::security_value::Values) -> bool
 
 /// A URL whose start, and so its scheme and host, is request data: `$request->get('next')`,
 /// `$_GET['to'] . '?a=1'`. Generated URLs and paths with a literal start aren't.
-fn starts_with_request_value(expr: &Expr, values: &crate::security_value::Values) -> bool {
+pub(crate) fn starts_with_request_value(
+    expr: &Expr,
+    values: &crate::security_value::Values,
+) -> bool {
     let mut first = unwrap_parens(expr);
     loop {
         first = match &first.kind {
