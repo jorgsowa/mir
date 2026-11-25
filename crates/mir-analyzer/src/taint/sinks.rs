@@ -445,7 +445,26 @@ pub fn may_be_method_sink(db: &dyn crate::db::MirDatabase, fqcn: &str, method_lo
         _ => {
             mail_header_method(db, fqcn, method_lower).is_some()
                 || crate::security::http_client_url_param(db, fqcn, method_lower).is_some()
+                || upload_destination_args(db, fqcn, method_lower) > 0
         }
+    }
+}
+
+/// How many leading arguments of an uploaded file method name where it is saved: the directory
+/// and file name of `$file->move($dir, $name)` and Laravel's `storeAs($path, $name)`. A client's
+/// file name or extension there can climb out of the directory or save a script.
+fn upload_destination_args(
+    db: &dyn crate::db::MirDatabase,
+    fqcn: &str,
+    method_lower: &str,
+) -> usize {
+    let is_a = |base: &str| {
+        fqcn.eq_ignore_ascii_case(base) || crate::db::extends_or_implements(db, fqcn, base)
+    };
+    match method_lower {
+        "move" if is_a("Symfony\\Component\\HttpFoundation\\File\\File") => 2,
+        "storeas" | "storepubliclyas" if is_a("Illuminate\\Http\\UploadedFile") => 2,
+        _ => 0,
     }
 }
 
@@ -644,6 +663,16 @@ pub fn method_sink_value<'e>(
     }
     if let Some(url) = crate::security::client_request_url(db, fqcn, method_lower, args) {
         return vec![(url, SinkKind::Ssrf)];
+    }
+    let destination = upload_destination_args(db, fqcn, method_lower);
+    if destination > 0 {
+        return args
+            .iter()
+            .take(destination)
+            .filter(|a| a.name.is_none() && !a.unpack())
+            .filter_map(|a| a.value())
+            .map(|v| (v, SinkKind::File))
+            .collect();
     }
     if is_a("Psr\\Log\\LoggerInterface") {
         let message = match method_lower {

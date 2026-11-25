@@ -79,5 +79,6 @@ namespace App {
         echo $u->getPathname();
         echo $u->storeAs('dir', $_GET['n']);
 //      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedHtml: Tainted HTML output — possible XSS
+//           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedFile: Tainted file path — possible path traversal
     }
 }
