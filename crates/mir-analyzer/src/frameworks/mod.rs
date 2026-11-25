@@ -86,6 +86,48 @@ impl FromIterator<Framework> for FrameworkSet {
     }
 }
 
+/// The frameworks each ingested file marks, kept so a file's edit or removal withdraws its marks.
+#[derive(Default)]
+pub(crate) struct FrameworkMarks {
+    by_file: rustc_hash::FxHashMap<std::sync::Arc<str>, FrameworkSet>,
+    files_per_framework: [u32; Framework::ALL.len()],
+}
+
+impl FrameworkMarks {
+    /// Record that `path` now marks `found`; returns the frameworks any file marks.
+    pub(crate) fn set(&mut self, path: &std::sync::Arc<str>, found: FrameworkSet) -> FrameworkSet {
+        let old = if found == FrameworkSet::EMPTY {
+            self.by_file.remove(path)
+        } else {
+            self.by_file.insert(path.clone(), found)
+        };
+        self.count(old.unwrap_or(FrameworkSet::EMPTY), found)
+    }
+
+    /// Forget `path`'s marks; returns the frameworks any remaining file marks.
+    pub(crate) fn remove(&mut self, path: &str) -> FrameworkSet {
+        let old = self.by_file.remove(path).unwrap_or(FrameworkSet::EMPTY);
+        self.count(old, FrameworkSet::EMPTY)
+    }
+
+    fn count(&mut self, old: FrameworkSet, new: FrameworkSet) -> FrameworkSet {
+        let mut union = FrameworkSet::EMPTY;
+        for (i, framework) in Framework::ALL.into_iter().enumerate() {
+            let files = &mut self.files_per_framework[i];
+            if old.contains(framework) {
+                *files -= 1;
+            }
+            if new.contains(framework) {
+                *files += 1;
+            }
+            if *files > 0 {
+                union = union.with(framework);
+            }
+        }
+        union
+    }
+}
+
 /// Frameworks whose marker text `text` contains, in one pass over it.
 pub(crate) fn frameworks_in(text: &str) -> FrameworkSet {
     static MARKERS: std::sync::LazyLock<(aho_corasick::AhoCorasick, Vec<Framework>)> =
@@ -111,4 +153,24 @@ pub(crate) fn frameworks_in(text: &str) -> FrameworkSet {
 /// Whether rules for `framework` apply in this workspace.
 pub(crate) fn active(db: &dyn MirDatabase, framework: Framework) -> bool {
     db.frameworks().contains(framework)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marks_follow_edits_and_removals() {
+        let mut marks = FrameworkMarks::default();
+        let (plugin, theme) = (
+            std::sync::Arc::from("plugin.php"),
+            std::sync::Arc::from("theme.php"),
+        );
+        let wp = FrameworkSet::EMPTY.with(Framework::WordPress);
+        assert_eq!(marks.set(&plugin, wp), wp);
+        assert_eq!(marks.set(&theme, wp), wp);
+        assert_eq!(marks.remove("plugin.php"), wp);
+        assert_eq!(marks.set(&theme, FrameworkSet::EMPTY), FrameworkSet::EMPTY);
+        assert_eq!(marks.remove("theme.php"), FrameworkSet::EMPTY);
+    }
 }

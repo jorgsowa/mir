@@ -149,8 +149,10 @@ pub struct MirDbStorage {
     stored_taint: Arc<std::sync::atomic::AtomicBool>,
     /// [`crate::frameworks::FrameworkSet`] bits, or `u16::MAX` to detect frameworks.
     frameworks_override: Arc<std::sync::atomic::AtomicU16>,
-    /// Frameworks whose marker text an ingested file contains.
+    /// Frameworks whose marker text an ingested file contains: the union of `framework_marks`,
+    /// cached for lock-free reads.
     detected_frameworks: Arc<std::sync::atomic::AtomicU8>,
+    framework_marks: Arc<parking_lot::Mutex<crate::frameworks::FrameworkMarks>>,
     /// Whether source texts stored from here on are LZ4-compressed; see [`SourceText::compressed`].
     compress_sources: Arc<std::sync::atomic::AtomicBool>,
     /// Seed for [`crate::db::AnalyzeFileInput::forbidden_functions`].
@@ -383,6 +385,7 @@ impl Default for MirDbStorage {
             stored_taint: Arc::default(),
             frameworks_override: Arc::new(std::sync::atomic::AtomicU16::new(u16::MAX)),
             detected_frameworks: Arc::default(),
+            framework_marks: Arc::default(),
             compress_sources: Arc::default(),
             forbidden_functions: Arc::new(parking_lot::RwLock::new(Arc::from([]))),
             analyze_config_input: Arc::default(),
@@ -1701,10 +1704,9 @@ impl MirDbStorage {
         } else {
             crate::frameworks::frameworks_in(&text.text())
         };
-        if found != crate::frameworks::FrameworkSet::EMPTY {
-            self.detected_frameworks
-                .fetch_or(found.bits(), std::sync::atomic::Ordering::Relaxed);
-        }
+        let detected = self.framework_marks.lock().set(&path, found);
+        self.detected_frameworks
+            .store(detected.bits(), std::sync::atomic::Ordering::Relaxed);
         if let Some(&sf) = self.source_files.get(&path) {
             Arc::make_mut(&mut self.deleted_files).remove(path.as_ref());
             if *sf.contents(self) != text {
@@ -1895,6 +1897,9 @@ impl MirDbStorage {
         let sf = self.source_files.get(path).copied();
         if Arc::make_mut(&mut self.source_files).remove(path).is_some() {
             Arc::make_mut(&mut self.deleted_files).insert(Arc::from(path));
+            let detected = self.framework_marks.lock().remove(path);
+            self.detected_frameworks
+                .store(detected.bits(), std::sync::atomic::Ordering::Relaxed);
             if let Some(sf) = sf {
                 if self.workspace_symbol_index_input.read().is_some()
                     && !self.remove_file_from_workspace_index(sf)
