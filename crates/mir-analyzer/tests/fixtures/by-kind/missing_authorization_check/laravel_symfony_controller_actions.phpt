@@ -3,7 +3,8 @@ Opt-in. A Laravel or Symfony controller action that changes a record the URL sel
 route-bound model or entity, or one loaded by a route parameter) needs an authorization
 check: `$this->authorize()`, `Gate`, `can()`, `denyAccessUnlessGranted()`, `#[IsGranted]`,
 a form request whose `authorize()` does more than return true, or middleware the
-constructor registers. An action that reads the current user is taken to scope the record
+constructor registers. Laravel 11+ controllers under `Http\Controllers` count without a framework base.
+An action that reads the current user is taken to scope the record
 to them; actions that only create or read records aren't reported.
 ===config===
 <mir>
@@ -131,6 +132,14 @@ namespace App\Http\Controllers {
         }
 
         public function destroy(Post $post): void {
+            $post->delete();
+        }
+    }
+
+    // Laravel 11+: the application's controllers extend no framework class.
+    class ArticleController {
+        public function destroy(Post $post): void {
+//                      ^^^^^^^ MissingAuthorizationCheck: App\Http\Controllers\ArticleController::destroy() changes site state without an authorization check ($this->authorize(), a policy, can middleware or #[IsGranted]) for the record the URL selects — any user who can reach the route can trigger it
             $post->delete();
         }
     }

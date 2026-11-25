@@ -41,7 +41,8 @@ pub fn route_params<'m>(
 }
 
 /// A public method with a `#[Route]` attribute, of a Symfony, Laravel or Drupal base
-/// controller, or of a `*Controller` class that also takes the request.
+/// controller, of a Laravel `Http\Controllers` class, or of a `*Controller` class that also
+/// takes the request.
 pub fn is_route_action(
     method: &MethodDecl,
     fqcn: &str,
@@ -62,6 +63,7 @@ pub fn is_route_action(
     }) || CONTROLLER_BASES
         .iter()
         .any(|base| is_subclass(db, fqcn, base))
+        || is_laravel_app_controller(fqcn, db)
         || (fqcn.ends_with("Controller")
             && method.params.iter().any(|p| {
                 p.type_hint.as_ref().and_then(named_type).is_some_and(|n| {
@@ -81,6 +83,14 @@ pub fn is_route_action(
         .is_some()
     });
     routed && !framework_method
+}
+
+/// A Laravel controller under `Http\Controllers`: since Laravel 11 the application's base
+/// controller extends no framework class.
+fn is_laravel_app_controller(fqcn: &str, db: &dyn crate::db::MirDatabase) -> bool {
+    fqcn.ends_with("Controller")
+        && fqcn.contains("\\Http\\Controllers\\")
+        && crate::frameworks::laravel::active(db)
 }
 
 /// The string or untyped parameters of a route action, which the router fills from the URL.
