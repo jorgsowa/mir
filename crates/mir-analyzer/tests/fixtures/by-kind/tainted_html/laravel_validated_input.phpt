@@ -3,7 +3,8 @@ A Laravel `validate()` of the request returns only the validated keys, each safe
 the kinds its rules exclude (`integer`, `alpha_dash`, `in:`, `uuid`, ...), and once it
 passes, reading those keys from the request again is safe too. Keys whose rules
 don't restrict characters (`string`, `email`), nested keys and keys never validated
-stay tainted, as does input validated on only one branch.
+stay tainted, as does input validated on only one branch. `query()` and `get()` stay tainted:
+validation checks `input()`, where a POST body wins over the query string they read first.
 ===config===
 <mir>
   <issueHandlers>
@@ -27,6 +28,8 @@ namespace Illuminate\Http {
     class Request extends \Symfony\Component\HttpFoundation\Request implements \ArrayAccess {
         public function __get(string $key): mixed { return null; }
         public function input(?string $key = null, mixed $default = null): mixed { return $default; }
+        public function query(?string $key = null, mixed $default = null): mixed { return $default; }
+        public function get(string $key, mixed $default = null): mixed { return $default; }
         /** @return array<string, mixed> */
         public function validate(array $rules): array { return []; }
         public function offsetExists(mixed $offset): bool { return false; }
@@ -74,6 +77,14 @@ namespace App {
             echo $request->input('page');
             echo $request->input('email');
 //          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedHtml: Tainted HTML output — possible XSS
+        }
+
+        public function otherSource(Request $request): void {
+            $request->validate(['name' => 'alpha', 'id' => 'integer']);
+            echo $request->query('name');
+//          ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedHtml: Tainted HTML output — possible XSS
+            echo $request->get('id');
+//          ^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedHtml: Tainted HTML output — possible XSS
         }
 
         public function oneBranch(Request $request, bool $strict): void {

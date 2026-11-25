@@ -1518,17 +1518,12 @@ pub fn expr_taint(
                     && is_framework_request_source(db, fqcn.as_ref(), &method_lower)
                     && !absorbed_by_supertype(db, fqcn.as_ref(), &recv_ty)
                 {
+                    // Validation checks `input()`, where the body wins over the query string;
+                    // `query()` and Symfony's `get()` read the query string first.
                     let validated = if is_laravel_request(db, fqcn.as_ref())
                         && matches!(
                             method_lower.as_str(),
-                            "input"
-                                | "get"
-                                | "query"
-                                | "post"
-                                | "string"
-                                | "str"
-                                | "json"
-                                | "validated"
+                            "input" | "post" | "string" | "str" | "json" | "validated"
                         ) {
                         validated_input_safe_kinds(ctx, mc.args.first().and_then(|a| a.value()))
                     } else {
