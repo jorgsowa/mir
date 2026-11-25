@@ -143,6 +143,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `request()->input('q')` and other calls chained straight onto a function's result use the function's declared return type, resolving a conditional `@return` through the defaults of omitted arguments, so Laravel's `request()` helper reads request data like `$request->input()`.
 - `parent::prepare($sql)`, `self::query($sql)` and `static::…` calls in a `PDO`, `mysqli` or other database subclass are SQL sinks like `$this->prepare($sql)`, also when they run inside a wrapper method a caller passes request data to (Drupal 7's `DatabaseConnection::prepareQuery()`).
 - Inside a function summary, the keys of an element of an array parameter (`foreach ($args as $data) foreach ($data as $i => $v)`) are no longer mistaken for the parameter's own keys, and key names reach callers through several summarized calls; `array_filter()`, `array_unique()`, `array_diff*()` and `array_intersect*()` keep their first argument's keys. Placeholders built from request keys, as in Drupal 7's `expandArguments()` (SA-CORE-2014-005), are reported again.
 - A `@return` tag with nothing after it on its line, followed by a description on the next lines (Drupal's docblock style), no longer takes the description's first word as the return type. Drupal 7's `prefixTables()` was typed as returning a `The` object, which dropped its string's taint.

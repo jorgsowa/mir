@@ -1284,6 +1284,7 @@ pub fn expr_taint(
             let method_lower = crate::util::php_ident_lowercase(method_name.as_ref());
             let Some(recv_ty) =
                 crate::expr::assignment::resolve_chained_receiver_type(&mc.object, ctx, db, file)
+                    .or_else(|| function_call_object_type(&mc.object, db, file))
             else {
                 let produced = produced_object_classes(&mc.object, db, file);
                 let removed = produced
@@ -1805,6 +1806,31 @@ pub fn format_text_args<'e>(
 }
 
 /// Classes of the object a `new` or function call yields, when that is declared.
+/// Declared return type of a call to a non-source function when it may be an object;
+/// `request()->input()` resolves the conditional return through omitted arguments' defaults.
+fn function_call_object_type(
+    expr: &Expr,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Option<mir_types::Type> {
+    let ExprKind::FunctionCall(fc) = &unwrap_parens(expr).kind else {
+        return None;
+    };
+    let (_, func) = fc.name.kind.function_ref(db, file)?.find(db, file)?;
+    if func.is_taint_source {
+        return None;
+    }
+    let declared = func.return_type.as_deref()?.clone();
+    let arg_types = vec![mir_types::Type::mixed(); fc.args.len()];
+    let ty = crate::call::resolve_conditional_return(declared, db, None, |name| {
+        crate::call::conditional_param_type(db, None, &func.params, &fc.args, &arg_types, name)
+    });
+    ty.types
+        .iter()
+        .any(|atom| matches!(atom, mir_types::Atomic::TNamedObject { .. }))
+        .then_some(ty)
+}
+
 pub(super) fn produced_object_classes(
     expr: &Expr,
     db: &dyn crate::db::MirDatabase,
