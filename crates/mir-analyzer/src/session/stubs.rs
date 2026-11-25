@@ -472,9 +472,15 @@ fn plan_prepare(
         Vec::new()
     };
     let classes = if with_resolver {
-        collect_class_refs_from_ast(&parsed.program)
-            .into_iter()
+        let refs = collect_class_refs_from_ast(&parsed.program);
+        let alias_targets: Vec<_> = refs
+            .iter()
+            .filter_map(|raw| crate::frameworks::laravel::alias_target_to_load(raw))
+            .map(|target| crate::db::NameResolution::Resolved(target.to_string()))
+            .collect();
+        refs.into_iter()
             .map(|raw| crate::db::resolve_name_deferred(mdb, path, &raw))
+            .chain(alias_targets)
             .collect()
     } else {
         Vec::new()

@@ -102,7 +102,12 @@ pub fn resolve_docblock_type_name(db: &dyn MirDatabase, file: &str, name: &str) 
 
 pub fn resolve_name(db: &dyn MirDatabase, file: &str, name: &str) -> String {
     match resolve_name_deferred(db, file, name) {
-        NameResolution::Resolved(fqcn) => fqcn,
+        NameResolution::Resolved(fqcn) => {
+            match crate::frameworks::laravel::resolve_alias(db, &fqcn) {
+                Some(target) => target.to_string(),
+                None => fqcn,
+            }
+        }
         NameResolution::KnownOrPrefixed(name) => {
             if class_exists(db, &name) {
                 name

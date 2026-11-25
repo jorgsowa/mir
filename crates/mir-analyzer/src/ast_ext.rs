@@ -133,7 +133,12 @@ pub(crate) fn resolve_ast_name(
     use php_ast::ast::NameKind;
     match n.kind {
         NameKind::Error => String::new(),
-        NameKind::FullyQualified => n.as_str().to_string(),
+        NameKind::FullyQualified => {
+            let name = n.as_str();
+            crate::frameworks::laravel::resolve_alias(db, name)
+                .unwrap_or(name)
+                .to_string()
+        }
         NameKind::Relative => crate::db::prefix_file_namespace(db, file, n.as_str()),
         _ => match n.as_str().split_once('\\') {
             Some((first, rest)) => crate::db::resolve_qualified_name(db, file, first, rest),

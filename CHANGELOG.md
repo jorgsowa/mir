@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- In a Laravel app, the global aliases Laravel registers by default (`DB`, `Route`, `Auth`, `Http`, `Str` and the rest) stand for their facades and classes when the program declares no class of that name, so `use DB;` and `\DB::select()` reach the facade's sinks instead of reporting `UndefinedClass`.
 - Laravel raw SQL is a sink: `DB::select()`, `statement()`, `unprepared()`, `raw()` and the other connection methods taking a statement, on the facade or a `ConnectionInterface`, and the `*Raw()` clauses (`whereRaw()`, `orderByRaw()`, `selectRaw()`, ...) of the query builder, Eloquent builders and relations, and models called statically (`User::whereRaw($sql)`). Bound values stay unreported.
 - Outgoing requests through Guzzle (`request()`, `get()` and the other verbs), Symfony's `HttpClientInterface::request()` and Laravel's `Http` client (`Http::get()`, `Http::withToken($t)->post()`) report a tainted URL as `TaintedSsrf`.
 - Request data placed after a literal `?` or `#` in a URL (`$endpoint . '?q=' . $q`, `sprintf('%s?ticket=%s', ...)`) isn't reported as `TaintedSsrf`: it can't change the host.
