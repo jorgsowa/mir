@@ -1785,6 +1785,12 @@ fn resolve_method_return<'a>(
         ) {
             crate::taint::record_validated_input(ctx, rules);
         }
+        if matches!(method_name_lower.as_str(), "validate" | "validated")
+            && !ctx.pending_validation.is_empty()
+            && crate::taint::is_laravel_validator(ea.db, fqcn)
+        {
+            crate::taint::accept_pending_validation(ctx);
+        }
         crate::taint::check_method_template_render(
             ea,
             fqcn,

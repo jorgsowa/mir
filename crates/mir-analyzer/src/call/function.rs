@@ -582,7 +582,7 @@ impl CallAnalyzer {
         crate::taint::check_function_template_render(ea, &fn_name_lower, &call.args, ctx, span);
         if fn_name_lower == "validator" && crate::frameworks::laravel::active(ea.db) {
             if let Some(rules) = crate::taint::validation_rules_arg(&call.args) {
-                crate::taint::record_validated_input(ctx, rules);
+                crate::taint::record_pending_validation(ctx, rules);
             }
         }
         let values = crate::security_value::Values {

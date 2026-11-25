@@ -2,7 +2,8 @@
 A Laravel form request is validated before the action runs: `validated()` returns the keys its
 `rules()` lists, each safe for the kinds its rules exclude, and reading those keys from the
 request is safe too. `Rule::in()` restricts a key like `in:`. A validator from
-`Validator::make()` does the same for `validate()` and `validated()`. Keys whose rules don't
+`Validator::make()` does the same once it is checked: `validate()` or `validated()` returned,
+`fails()` was false or `passes()` true; built but never checked, it validates nothing. Keys whose rules don't
 restrict characters stay tainted, as does a form request whose rules aren't one literal array.
 ===config===
 <mir>
@@ -46,6 +47,9 @@ namespace Illuminate\Contracts\Validation {
         /** @return array<string, mixed> */
         public function validated(): array;
         public function fails(): bool;
+        public function passes(): bool;
+        /** @return array<string, mixed> */
+        public function validate(): array;
     }
 }
 
@@ -120,6 +124,27 @@ namespace App\Http\Controllers {
             echo $data['sort'];
             echo $data['q'];
 //          ^^^^^^^^^^^^^^^^ TaintedHtml: Tainted HTML output — possible XSS
+        }
+
+        public function unchecked(Request $request): void {
+            Validator::make($request->all(), ['q' => 'alpha']);
+            echo $request->input('q');
+//          ^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedHtml: Tainted HTML output — possible XSS
+        }
+
+        public function passes(Request $request): void {
+            $validator = Validator::make($request->all(), ['q' => 'alpha']);
+            if ($validator->passes()) {
+                echo $request->input('q');
+            }
+            echo $request->input('q');
+//          ^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedHtml: Tainted HTML output — possible XSS
+        }
+
+        public function validates(Request $request): void {
+            $validator = Validator::make($request->all(), ['q' => 'alpha']);
+            $validator->validate();
+            echo $request->input('q');
         }
     }
 }

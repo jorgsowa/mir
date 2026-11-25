@@ -855,12 +855,14 @@ pub fn validated_call_keys(
                 return Some(rules.validated.clone());
             }
         }
+        // `validated()` throws unless the rules pass, so a pending validator's keys count too.
         crate::db::extends_or_implements(db, fqcn, LARAVEL_VALIDATOR).then(|| {
             crate::flow_state::KeyTaint {
                 rest: Taint::ALL,
                 keys: ctx
                     .validated_input
                     .iter()
+                    .chain(ctx.pending_validation.iter())
                     .map(|(key, safe)| (*key, Taint::ALL.without(*safe)))
                     .collect(),
                 spread: Taint::NONE,
@@ -980,14 +982,51 @@ pub fn seed_form_request_rules(
 /// After a Laravel validation of the request passes, remember the keys its rules made safe.
 pub fn record_validated_input(ctx: &mut FlowState, rules: &Expr) {
     let safe = crate::taint_guard::laravel_rule_safe_kinds(rules);
-    if safe.is_empty() {
+    add_safe_keys(std::sync::Arc::make_mut(&mut ctx.validated_input), safe);
+}
+
+/// A validator built with `Validator::make()` or `validator()` checks nothing until it is asked:
+/// remember its rules until then.
+pub fn record_pending_validation(ctx: &mut FlowState, rules: &Expr) {
+    let safe = crate::taint_guard::laravel_rule_safe_kinds(rules);
+    add_safe_keys(std::sync::Arc::make_mut(&mut ctx.pending_validation), safe);
+}
+
+/// A pending validator passed: `validate()` or `validated()` returned, or `fails()` was false.
+pub fn accept_pending_validation(ctx: &mut FlowState) {
+    if ctx.pending_validation.is_empty() {
         return;
     }
-    let validated = std::sync::Arc::make_mut(&mut ctx.validated_input);
+    let pending = std::mem::take(std::sync::Arc::make_mut(&mut ctx.pending_validation));
+    add_safe_keys(std::sync::Arc::make_mut(&mut ctx.validated_input), pending);
+}
+
+/// On the branch where `$validator->fails()` is false or `passes()` is true, its rules hold.
+pub fn accept_validator_check(cond: &Expr, holds: bool, ctx: &mut FlowState) {
+    let (ExprKind::MethodCall(mc) | ExprKind::NullsafeMethodCall(mc)) = &cond.kind else {
+        return;
+    };
+    let ExprKind::Identifier(name) = &mc.method.kind else {
+        return;
+    };
+    let passed = (name.eq_ignore_ascii_case("fails") && !holds)
+        || (name.eq_ignore_ascii_case("passes") && holds);
+    if passed && mc.args.is_empty() {
+        accept_pending_validation(ctx);
+    }
+}
+
+/// A Laravel validator, whose `validate()` and `validated()` throw unless its rules pass.
+pub fn is_laravel_validator(db: &dyn crate::db::MirDatabase, fqcn: &str) -> bool {
+    fqcn.eq_ignore_ascii_case(LARAVEL_VALIDATOR)
+        || crate::db::extends_or_implements(db, fqcn, LARAVEL_VALIDATOR)
+}
+
+fn add_safe_keys(target: &mut Vec<(mir_types::Name, Taint)>, safe: Vec<(mir_types::Name, Taint)>) {
     for (key, kinds) in safe {
-        match validated.iter_mut().find(|(k, _)| *k == key) {
+        match target.iter_mut().find(|(k, _)| *k == key) {
             Some((_, existing)) => *existing |= kinds,
-            None => validated.push((key, kinds)),
+            None => target.push((key, kinds)),
         }
     }
 }
