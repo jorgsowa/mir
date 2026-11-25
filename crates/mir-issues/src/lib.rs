@@ -810,8 +810,10 @@ pub enum IssueKind {
     InsufficientHtmlEscape,
 
     /// A WordPress AJAX, admin-post or REST handler changes site state without a capability
-    /// or nonce check. Opt-in (`--audit access-control`).
-    /// Emitted by `mir-analyzer/src/access_control.rs`.
+    /// or nonce check, or a Laravel or Symfony action changes a record the URL selects without
+    /// an authorization check. Opt-in (`--audit access-control`).
+    /// Emitted by `mir-analyzer/src/frameworks/wordpress/access_control.rs` and
+    /// `mir-analyzer/src/frameworks/controller_access.rs`.
     /// Fixtures: `tests/fixtures/by-kind/missing_authorization_check/`.
     MissingAuthorizationCheck {
         handler: String,

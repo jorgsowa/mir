@@ -1,7 +1,7 @@
 ---
 title: MissingAuthorizationCheck
 code: MIR0848
-description: "A WordPress AJAX, admin-post or REST handler changes site state without checking who asks."
+description: "A WordPress handler, or a Laravel or Symfony controller action, changes site state without checking who asks."
 sidebar:
   hidden: true
   order: 848
@@ -16,6 +16,8 @@ Every logged-in user, a subscriber included, can call a `wp_ajax_*` or `admin_po
 - a `register_rest_route()` endpoint for a writing method (`POST`, `PUT`, `PATCH`, `DELETE`, `WP_REST_Server::CREATABLE` and the like) with no `permission_callback`, or `'__return_true'`, whose callback changes state.
 
 The handler's own body and the program's functions and methods it calls, two calls deep, are checked. `is_admin()` is no capability check: it holds for every `admin-ajax.php` request.
+
+In Laravel and Symfony, a controller action is reported when it changes or deletes a record the URL selects (a route-bound Eloquent model or Doctrine entity, or one loaded with `find()`, `findOrFail()` or `where()` from a route parameter) without an authorization check: `$this->authorize()`, `Gate`, `can()`, `denyAccessUnlessGranted()`, `#[IsGranted]` on the action or class, a form request whose `authorize()` does more than `return true`, or middleware registered in the constructor. An action that reads the current user (`$request->user()`, `auth()`, `Auth::id()`, `getUser()`) is taken to scope the record to them. Middleware on the route definition and Symfony's `access_control` paths aren't seen, so an action they protect is reported too.
 
 ## Example
 
@@ -42,3 +44,14 @@ function my_save_settings(): void {
 ```
 
 For a REST route, give `permission_callback` a function that checks the capability.
+
+In Laravel, authorize against a policy before changing the record:
+
+```php
+public function update(UpdatePostRequest $request, Post $post): RedirectResponse
+{
+    $this->authorize('update', $post);
+    $post->update($request->validated());
+    return back();
+}
+```

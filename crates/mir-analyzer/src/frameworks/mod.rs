@@ -8,6 +8,7 @@
 
 use crate::db::MirDatabase;
 
+pub(crate) mod controller_access;
 pub(crate) mod laravel;
 pub(crate) mod wordpress;
 

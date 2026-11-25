@@ -1826,6 +1826,37 @@ impl<'a> BodyAnalyzer<'a> {
         self.record_trait_alias_method_refs(decl, file, source, source_map);
 
         self.check_class_docblock_magic_members(decl, fqcn, file, source, source_map, all_issues);
+        if self.mode == AnalysisMode::Full {
+            crate::frameworks::controller_access::check_controller(
+                decl,
+                fqcn,
+                self.db,
+                file,
+                |method, handler| {
+                    let span = method.name.span;
+                    let (line, col_start) =
+                        crate::diagnostics::offset_to_line_col(source, span.start, source_map);
+                    let (line_end, col_end) =
+                        crate::diagnostics::offset_to_line_col(source, span.end, source_map);
+                    all_issues.push(mir_issues::Issue::new(
+                        mir_issues::IssueKind::MissingAuthorizationCheck {
+                            handler,
+                            missing: "an authorization check ($this->authorize(), a policy, can middleware or #[IsGranted]) for the record the URL selects".to_string(),
+                            who: "any user who can reach the route".to_string(),
+                        },
+                        mir_issues::Location {
+                            file: file.clone(),
+                            line,
+                            line_end,
+                            col_start,
+                            col_end: crate::diagnostics::clamp_col_end(
+                                line, line_end, col_start, col_end,
+                            ),
+                        },
+                    ));
+                },
+            );
+        }
         self.check_class_generic_type_args(
             &decl.doc_comment,
             fqcn,

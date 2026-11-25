@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `MissingAuthorizationCheck` (`--audit access-control`) covers Laravel and Symfony controller actions that change or delete a record the URL selects (a route-bound model or entity, or one loaded by a route parameter) without `$this->authorize()`, `Gate`, `can()`, `denyAccessUnlessGranted()`, `#[IsGranted]`, an authorizing form request, constructor middleware, or a look at the current user. LaraVuln's profile update (an insecure direct object reference) is reported; the Symfony demo app is clean.
 - An exception's message keeps the taint of what built it: `getMessage()` on `new Exception($x)` (or any subclass using that constructor), on the variable of a `catch` whose `try` throws it, and on one that a function or method of the program's own, called in the `try`, throws without catching. Summaries record the taint of the messages a body throws.
 - A member a class doesn't declare is read through its magic method: `__get()` for a property, `__call()` and `__callStatic()` for a method, and `offsetGet()` for `$obj[$key]`, so request data they return is tainted.
 - `--taint-cli-input` (or `taintCliInput="true"` on the config root) treats command-line input as a taint source, to audit console programs: `$argv`, `$_SERVER['argv']`, `getopt()`, `readline()`, reads of STDIN or `php://stdin`, Symfony Console `getArgument()`, `getOption()` and question answers, Laravel command `argument()`, `option()`, `ask()` and `secret()`, and Composer's `IOInterface::ask*()`.

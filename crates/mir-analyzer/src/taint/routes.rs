@@ -27,18 +27,31 @@ pub const ROUTE_PARAM_TAINT: Taint = Taint::ALL
     .without(Taint::UNSERIALIZE);
 
 /// Parameters of a controller action the router fills from the URL: string or untyped
-/// parameters of a public method with a `#[Route]` attribute, of a Symfony, Laravel or Drupal
-/// base controller, or of a `*Controller` class that also takes the request.
+/// parameters of a [route action](is_route_action).
 pub fn route_params<'m>(
     method: &'m MethodDecl,
     fqcn: &str,
     db: &dyn crate::db::MirDatabase,
     file: &str,
 ) -> Vec<&'m str> {
+    if !is_route_action(method, fqcn, db, file) {
+        return Vec::new();
+    }
+    route_text_params(&method.params)
+}
+
+/// A public method with a `#[Route]` attribute, of a Symfony, Laravel or Drupal base
+/// controller, or of a `*Controller` class that also takes the request.
+pub fn is_route_action(
+    method: &MethodDecl,
+    fqcn: &str,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> bool {
     let public = matches!(method.modifiers.visibility, None | Some(Visibility::Public));
     let name = method.name.as_str().unwrap_or_default();
     if !public || method.modifiers.is_static || method.body.is_none() || name.starts_with("__") {
-        return Vec::new();
+        return false;
     }
     let resolved = |n: &php_ast::owned::Name| crate::ast_ext::resolve_ast_name(n, db, file);
     let routed = method.attributes.iter().any(|attr| {
@@ -67,10 +80,7 @@ pub fn route_params<'m>(
         )
         .is_some()
     });
-    if !routed || framework_method {
-        return Vec::new();
-    }
-    route_text_params(&method.params)
+    routed && !framework_method
 }
 
 /// The string or untyped parameters of a route action, which the router fills from the URL.
@@ -124,7 +134,7 @@ fn takes_text(param: &Param) -> bool {
     param.type_hint.as_ref().is_none_or(text)
 }
 
-fn named_type(hint: &TypeHint) -> Option<&php_ast::owned::Name> {
+pub(crate) fn named_type(hint: &TypeHint) -> Option<&php_ast::owned::Name> {
     match &hint.kind {
         TypeHintKind::Named(name) => Some(name),
         TypeHintKind::Nullable(inner) => named_type(inner),
