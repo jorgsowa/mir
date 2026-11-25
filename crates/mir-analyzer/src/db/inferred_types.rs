@@ -234,7 +234,7 @@ pub fn method_taint_summary(
     if !summarizable(db, sf, file) {
         return None;
     }
-    infer_scopes_matching(
+    let mut summary = infer_scopes_matching(
         db,
         sf,
         |key| matches!(key, ScopeKey::ClassLike(name, _) if name.as_ref() == owner_fqcn),
@@ -246,7 +246,16 @@ pub fn method_taint_summary(
     .rfind(|(class, name, _)| {
         class.as_ref() == owner_fqcn && name.eq_ignore_ascii_case(method_name_lower)
     })
-    .map(|(_, _, summary)| summary.clone())
+    .map(|(_, _, summary)| summary.clone())?;
+    if crate::frameworks::wordpress::escapes_query_vars(owner_fqcn) {
+        summary.param_sinks.retain(|sink| {
+            !matches!(
+                sink.issue,
+                mir_issues::IssueKind::TaintedSql | mir_issues::IssueKind::UnquotedSqlEscape
+            )
+        });
+    }
+    Some(summary)
 }
 
 /// [`function_taint_summary`] for reporting arguments at a call; `None` unless

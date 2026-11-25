@@ -165,6 +165,29 @@ pub(crate) fn is_rest_request(db: &dyn MirDatabase, fqcn: &str) -> bool {
         || crate::db::extends_or_implements(db, fqcn, REST_REQUEST)
 }
 
+/// WordPress's query classes, which escape, cast or allowlist each query var before it reaches
+/// SQL. Their bodies splice the vars through `$this` properties and nested clause arrays, where
+/// summaries mix every key's taint, so they're described here instead.
+const QUERY_CLASSES: &[&str] = &[
+    "WP_Query",
+    "WP_Comment_Query",
+    "WP_User_Query",
+    "WP_Term_Query",
+    "WP_Site_Query",
+    "WP_Network_Query",
+    "WP_Tax_Query",
+    "WP_Meta_Query",
+    "WP_Date_Query",
+];
+
+/// Whether `owner_fqcn`'s methods escape the query vars they're given, so their arguments
+/// reach no SQL statement.
+pub(crate) fn escapes_query_vars(owner_fqcn: &str) -> bool {
+    QUERY_CLASSES
+        .iter()
+        .any(|class| owner_fqcn.eq_ignore_ascii_case(class))
+}
+
 fn is_wpdb(db: &dyn MirDatabase, fqcn: &str) -> bool {
     fqcn.eq_ignore_ascii_case("wpdb") || crate::db::extends_or_implements(db, fqcn, "wpdb")
 }
