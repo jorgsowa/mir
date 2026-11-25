@@ -85,12 +85,16 @@ pub fn check_call_sinks(
     let mut emitted: Vec<mir_issues::IssueKind> = Vec::new();
     for (sink, labels) in sinks {
         if let Some(prop) = labels.prop_label(sink.param) {
-            let (Some(receiver), taint) = (
-                receiver,
-                receiver_prop_taint(receiver, prop, ctx, ea.db, &ea.file),
-            ) else {
+            // A call result's properties come from a summary: they reach the callee's result only.
+            let Some(receiver) = receiver.filter(|r| {
+                matches!(
+                    unwrap_parens(r).kind,
+                    ExprKind::Variable(_) | ExprKind::New(_)
+                )
+            }) else {
                 continue;
             };
+            let taint = receiver_prop_taint(Some(receiver), prop, ctx, ea.db, &ea.file);
             ea.taint_summary
                 .record_param_sinks(taint, sink.kinds, &sink.issue);
             if taint.concrete().intersects(sink.kinds) && !emitted.contains(&sink.issue) {

@@ -941,6 +941,18 @@ impl<'a> ExpressionAnalyzer<'a> {
                                 ExprKind::Variable(source) => ctx.inherit_prop_taints(source, name),
                                 _ => ctx.clear_prop_taints(name),
                             },
+                            ExprKind::FunctionCall(_)
+                            | ExprKind::MethodCall(_)
+                            | ExprKind::NullsafeMethodCall(_)
+                            | ExprKind::StaticMethodCall(_) => {
+                                let props = crate::taint::returned_prop_taints(
+                                    value, ctx, self.db, &self.file,
+                                );
+                                ctx.clear_prop_taints(name);
+                                for (prop, taint) in props {
+                                    ctx.set_prop_taint(name, prop.as_str(), taint);
+                                }
+                            }
                             _ => ctx.clear_prop_taints(name),
                         }
                         if let Some(keys) = exact_keys {

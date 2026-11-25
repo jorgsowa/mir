@@ -596,6 +596,185 @@ pub(super) fn summarized_callee<'e>(
     }
 }
 
+/// Taint the object a call to a summarized user function or method returns holds in each
+/// instance property, from what the callee stores in the object it returns.
+pub fn returned_prop_taints(
+    expr: &Expr,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Vec<(mir_types::Name, Taint)> {
+    let Some(callee) = object_returning_callee(expr, ctx, db, file) else {
+        return Vec::new();
+    };
+    let (args, receiver): (&[php_ast::owned::Arg], Option<&Expr>) = match &unwrap_parens(expr).kind
+    {
+        ExprKind::FunctionCall(fc) => (&fc.args, None),
+        ExprKind::MethodCall(mc) | ExprKind::NullsafeMethodCall(mc) => (&mc.args, Some(&mc.object)),
+        ExprKind::StaticMethodCall(smc) => (&smc.args, None),
+        _ => return Vec::new(),
+    };
+    let receiver_props = receiver
+        .map(|r| object_prop_taints(r, ctx, db, file))
+        .unwrap_or_default();
+    // Like a receiver's, a returned object's properties only demand summaries for source data.
+    let passed = receiver_props
+        .iter()
+        .fold(args_value_taint(args, ctx, db, file), |acc, (_, t)| {
+            acc | *t
+        });
+    if demanding_taint(passed, ctx).is_empty() {
+        return Vec::new();
+    }
+    let (summary, params) = match callee {
+        ObjectCallee::Function(fqn, params) => {
+            match crate::db::function_taint_summary(db, file, fqn.as_ref()) {
+                Some(summary) => (summary, params),
+                None => return Vec::new(),
+            }
+        }
+        ObjectCallee::Method(owner, lower, params) => {
+            match crate::db::method_taint_summary(db, file, owner.as_ref(), &lower) {
+                Some(summary) => (summary, params),
+                None => return Vec::new(),
+            }
+        }
+    };
+    let mut props: Vec<(mir_types::Name, Taint)> = Vec::new();
+    let mut add = |prop: mir_types::Name, taint: Taint| {
+        if taint.is_empty() {
+            return;
+        }
+        match props.iter_mut().find(|(p, _)| *p == prop) {
+            Some((_, held)) => *held |= taint,
+            None => props.push((prop, taint)),
+        }
+    };
+    for (prop, taint) in &summary.return_props {
+        let resolved = resolve_labels(*taint, |slot| {
+            summary.slot_taint(slot, receiver, &params, args, ctx, db, file)
+        });
+        add(*prop, resolved);
+    }
+    if summary.returns_receiver {
+        for (prop, taint) in receiver_props {
+            add(prop, taint);
+        }
+    }
+    props
+}
+
+enum ObjectCallee {
+    Function(
+        std::sync::Arc<str>,
+        std::sync::Arc<[mir_codebase::DeclaredParam]>,
+    ),
+    Method(
+        std::sync::Arc<str>,
+        String,
+        std::sync::Arc<[mir_codebase::DeclaredParam]>,
+    ),
+}
+
+/// The summarized user function or method a call runs, when it may return an object built from
+/// its arguments or its receiver.
+fn object_returning_callee(
+    expr: &Expr,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Option<ObjectCallee> {
+    let usable = |location: Option<&mir_types::Location>,
+                  annotated: bool,
+                  return_type: Option<&mir_types::Type>| {
+        !annotated
+            && CalleeBody::of(location, file) == CalleeBody::Summarized
+            && return_type.is_none_or(may_be_object)
+    };
+    let method = |class: &str, name: &Expr| {
+        let ExprKind::Identifier(name) = &name.kind else {
+            return None;
+        };
+        let lower = crate::util::php_ident_lowercase(name);
+        let (owner, m) = crate::db::find_method_respecting_precedence(
+            db,
+            crate::db::Fqcn::from_str(db, class),
+            &lower,
+        )?;
+        if m.is_abstract
+            || !usable(
+                m.location.as_ref(),
+                m.taint.is_some(),
+                m.return_type.as_deref(),
+            )
+            || crate::db::is_interface(db, owner.as_ref())
+            || !crate::db::taint_sources::method_returns_object(db, file, owner.as_ref(), &lower)
+        {
+            return None;
+        }
+        Some(ObjectCallee::Method(
+            std::sync::Arc::from(owner.as_ref()),
+            lower,
+            m.params.clone(),
+        ))
+    };
+    match &unwrap_parens(expr).kind {
+        ExprKind::FunctionCall(fc) => {
+            let name = fc.name.kind.function_ref(db, file)?;
+            let (_, f) = name.find(db, file)?;
+            if !usable(
+                f.location.as_ref(),
+                f.taint.is_some(),
+                f.return_type.as_deref(),
+            ) || !crate::db::taint_sources::function_returns_object(db, file, f.fqn.as_ref())
+            {
+                return None;
+            }
+            Some(ObjectCallee::Function(
+                std::sync::Arc::from(f.fqn.as_ref()),
+                f.params.clone(),
+            ))
+        }
+        ExprKind::MethodCall(mc) | ExprKind::NullsafeMethodCall(mc) => {
+            let classes = match receiver_classes(&mc.object, ctx, db, file) {
+                classes if !classes.is_empty() => classes,
+                _ => chained_receiver_classes(&mc.object, ctx, db, file),
+            };
+            match classes.as_slice() {
+                [class] => method(class, &mc.method),
+                _ => None,
+            }
+        }
+        ExprKind::StaticMethodCall(smc) => {
+            let class = smc.class.kind.resolve_name_ref(db, file)?;
+            let class = match class.as_str() {
+                "self" | "static" => ctx.self_fqcn.clone()?,
+                "parent" => ctx.parent_fqcn.clone()?,
+                resolved => std::sync::Arc::from(resolved),
+            };
+            method(&class, &smc.method)
+        }
+        _ => None,
+    }
+}
+
+/// Whether a value of declared type `ty` may itself be an object, not one inside an array.
+fn may_be_object(ty: &mir_types::Type) -> bool {
+    use mir_types::Atomic;
+    ty.types.iter().any(|atom| {
+        matches!(
+            atom,
+            Atomic::TNamedObject { .. }
+                | Atomic::TStaticObject { .. }
+                | Atomic::TSelf { .. }
+                | Atomic::TParent { .. }
+                | Atomic::TObject
+                | Atomic::TMixed
+                | Atomic::TTemplateParam { .. }
+        )
+    })
+}
+
 /// The arrays a builtin's result takes its elements from unchanged
 /// (`array_filter($xs, $f)`, `array_merge($a, $b)`, `reset($xs)`).
 pub(super) fn element_preserving_args<'e>(
@@ -969,7 +1148,7 @@ pub fn constructed_prop_taints(
         return Vec::new();
     };
     // Like a receiver's, an object's properties only demand summaries for source data.
-    if args_taint(&new.args, ctx, db, file).concrete().is_empty()
+    if demanding_taint(args_taint(&new.args, ctx, db, file), ctx).is_empty()
         || !crate::db::taint_sources::method_stores_param(db, file, owner.as_ref(), "__construct")
     {
         return Vec::new();
@@ -984,7 +1163,7 @@ pub fn constructed_prop_taints(
             .slot_args(slot, &ctor.params, &new.args, &[], ctx, db, file)
             .into_iter()
             .fold(Taint::NONE, |acc, e| {
-                acc | expr_taint(e, ctx, db, file).concrete()
+                acc | demanding_taint(expr_taint(e, ctx, db, file), ctx)
             }),
     };
     summary

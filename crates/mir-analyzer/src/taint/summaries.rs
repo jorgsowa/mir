@@ -129,6 +129,10 @@ pub struct TaintSummary {
     /// Taint written to the class's own properties, keyed like
     /// [`crate::db::taint_sources::prop_key`].
     pub prop_writes: Vec<(mir_types::Name, Taint)>,
+    /// Taint the returned object holds in each instance property.
+    pub return_props: Vec<(mir_types::Name, Taint)>,
+    /// Some `return` gives `$this`, so the call's result holds the receiver's properties.
+    pub returns_receiver: bool,
     /// Label slots past the parameters that stand for `$this`'s properties.
     pub prop_labels: Vec<(usize, mir_types::Name)>,
     /// `(slot, param)`: label slots past the parameters, each standing for a
@@ -172,6 +176,7 @@ impl TaintSummary {
         self.returns.is_empty()
             && self.param_sinks.is_empty()
             && self.prop_writes.is_empty()
+            && self.return_props.is_empty()
             && self.out_params.is_empty()
     }
 
@@ -322,6 +327,17 @@ impl TaintSummary {
         self.return_element_keys = self.return_element_keys.combine(ReturnKeys::of(keys));
     }
 
+    /// Record the properties of a `return`ed object, and whether it is `$this`.
+    pub fn record_return_props(&mut self, props: Vec<(mir_types::Name, Taint)>, is_this: bool) {
+        self.returns_receiver |= is_this;
+        for (prop, taint) in props {
+            match self.return_props.iter_mut().find(|(p, _)| *p == prop) {
+                Some((_, held)) => *held |= taint,
+                None => self.return_props.push((prop, taint)),
+            }
+        }
+    }
+
     /// Record a `yield` of a key or value with `taint`.
     pub fn record_yield(&mut self, taint: Taint) {
         self.yields |= taint;
@@ -461,6 +477,7 @@ impl TaintSummary {
         for (key, taint) in other.prop_writes {
             self.record_prop_write(key, taint);
         }
+        self.record_return_props(other.return_props, other.returns_receiver);
         for (param, taint) in other.out_params {
             match self.out_params.iter_mut().find(|(p, _)| *p == param) {
                 Some((_, existing)) => *existing |= taint,
@@ -509,6 +526,7 @@ impl TaintSummary {
         for taint in self
             .prop_writes
             .iter_mut()
+            .chain(self.return_props.iter_mut())
             .map(|(_, t)| t)
             .chain(self.out_params.iter_mut().map(|(_, t)| t))
         {
@@ -573,6 +591,7 @@ impl TaintSummary {
             || self
                 .prop_writes
                 .iter()
+                .chain(&self.return_props)
                 .map(|(_, taint)| taint)
                 .chain(self.out_params.iter().map(|(_, taint)| taint))
                 .any(|taint| taint.intersects(label))
@@ -618,6 +637,7 @@ impl TaintSummary {
         for taint in self
             .prop_writes
             .iter_mut()
+            .chain(self.return_props.iter_mut())
             .map(|(_, t)| t)
             .chain(self.out_params.iter_mut().map(|(_, t)| t))
             .chain(
@@ -681,6 +701,7 @@ impl TaintSummary {
         for taint in self
             .prop_writes
             .iter_mut()
+            .chain(self.return_props.iter_mut())
             .map(|(_, t)| t)
             .chain(self.out_params.iter_mut().map(|(_, t)| t))
             .chain(
@@ -958,11 +979,17 @@ pub fn finish_summary(summary: &mut TaintSummary, ctx: &FlowState, source: &str)
         summary.return_element_keys = ReturnKeys::Unknown;
         summary.return_elements = ReturnElements::Unknown;
         summary.returns = std::mem::take(&mut summary.yields);
+        summary.return_props.clear();
+        summary.returns_receiver = false;
         summary.returned_computed = summary.returns.label_slots();
         summary.return_parts = Taint::NONE;
     }
     summary.yields = Taint::NONE;
     summary.yield_keys = ReturnKeys::Unseen;
+    // Collected from hash maps: a stable order lets cycle iterations converge.
+    summary
+        .return_props
+        .sort_unstable_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
     let returned_source = std::mem::take(&mut summary.returned_source);
     let returned_unflagged = std::mem::take(&mut summary.returned_unflagged);
     if ctx.is_generator {
@@ -988,6 +1015,7 @@ pub fn finish_summary(summary: &mut TaintSummary, ctx: &FlowState, source: &str)
     let flows = summary
         .prop_writes
         .iter()
+        .chain(&summary.return_props)
         .map(|(_, taint)| taint)
         .chain(summary.out_params.iter().map(|(_, taint)| taint))
         .fold(summary.returns, |acc, taint| acc | *taint);

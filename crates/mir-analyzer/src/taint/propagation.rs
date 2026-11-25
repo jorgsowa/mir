@@ -159,10 +159,53 @@ pub(super) fn receiver_prop_taint(
     db: &dyn crate::db::MirDatabase,
     file: &str,
 ) -> Taint {
-    match receiver.map(|r| &unwrap_parens(r).kind) {
-        Some(ExprKind::Variable(var)) => ctx.prop_taint(var, prop.as_str()),
-        Some(ExprKind::New(new)) => constructed_prop_taint(new, prop.as_str(), ctx, db, file),
-        _ => Taint::NONE,
+    let Some(receiver) = receiver else {
+        return Taint::NONE;
+    };
+    match &unwrap_parens(receiver).kind {
+        ExprKind::Variable(var) => ctx.prop_taint(var, prop.as_str()),
+        ExprKind::New(new) => constructed_prop_taint(new, prop.as_str(), ctx, db, file),
+        _ => object_prop_taints(receiver, ctx, db, file)
+            .into_iter()
+            .filter(|(name, _)| *name == prop)
+            .fold(Taint::NONE, |acc, (_, taint)| acc | taint),
+    }
+}
+
+/// Taint the object `expr` evaluates to holds in each instance property.
+pub fn object_prop_taints(
+    expr: &Expr,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Vec<(mir_types::Name, Taint)> {
+    match &unwrap_parens(expr).kind {
+        ExprKind::Variable(var) => {
+            let var = mir_types::Name::from(var.trim_start_matches('$'));
+            ctx.tainted_props
+                .iter()
+                .filter(|((object, _), _)| *object == var)
+                .map(|((_, prop), taint)| (*prop, *taint))
+                .collect()
+        }
+        ExprKind::New(new) => constructed_prop_taints(new, ctx, db, file),
+        ExprKind::Clone(inner) => object_prop_taints(inner, ctx, db, file),
+        ExprKind::Ternary(t) => {
+            let mut props =
+                object_prop_taints(t.then_expr.as_ref().unwrap_or(&t.condition), ctx, db, file);
+            props.extend(object_prop_taints(&t.else_expr, ctx, db, file));
+            props
+        }
+        ExprKind::NullCoalesce(nc) => {
+            let mut props = object_prop_taints(&nc.left, ctx, db, file);
+            props.extend(object_prop_taints(&nc.right, ctx, db, file));
+            props
+        }
+        ExprKind::FunctionCall(_)
+        | ExprKind::MethodCall(_)
+        | ExprKind::NullsafeMethodCall(_)
+        | ExprKind::StaticMethodCall(_) => returned_prop_taints(expr, ctx, db, file),
+        _ => Vec::new(),
     }
 }
 
@@ -204,6 +247,16 @@ pub(super) fn receiver_demands_summary(
         Some(ExprKind::New(new)) => constructed_prop_taints(new, ctx, db, file)
             .iter()
             .any(|(_, taint)| !taint.concrete().is_empty()),
+        Some(
+            ExprKind::FunctionCall(_)
+            | ExprKind::MethodCall(_)
+            | ExprKind::NullsafeMethodCall(_)
+            | ExprKind::StaticMethodCall(_),
+        ) => receiver.is_some_and(|r| {
+            returned_prop_taints(r, ctx, db, file)
+                .iter()
+                .any(|(_, taint)| !demanding_taint(*taint, ctx).is_empty())
+        }),
         _ => false,
     }
 }
@@ -439,6 +492,25 @@ pub fn value_taint(
     expr_taint(expr, ctx, db, file) | held_prop_taint(expr, ctx, db, file)
 }
 
+/// Whether every value of `ty` is an object, `null` or `false`; untyped values may be objects.
+fn holds_only_objects(ty: &mir_types::Type) -> bool {
+    use mir_types::Atomic;
+    ty.types.iter().all(|atom| {
+        matches!(
+            atom,
+            Atomic::TNamedObject { .. }
+                | Atomic::TStaticObject { .. }
+                | Atomic::TSelf { .. }
+                | Atomic::TParent { .. }
+                | Atomic::TObject
+                | Atomic::TMixed
+                | Atomic::TTemplateParam { .. }
+                | Atomic::TNull
+                | Atomic::TFalse
+        )
+    })
+}
+
 /// Taint the object `expr` evaluates to keeps in its properties.
 pub fn held_prop_taint(
     expr: &Expr,
@@ -447,24 +519,12 @@ pub fn held_prop_taint(
     file: &str,
 ) -> Taint {
     match &unwrap_parens(expr).kind {
-        ExprKind::Variable(var) if !ctx.tainted_props.is_empty() => {
-            let var = mir_types::Name::from(var.trim_start_matches('$'));
-            ctx.tainted_props
-                .iter()
-                .filter(|((object, _), _)| *object == var)
-                .fold(Taint::NONE, |acc, (_, taint)| acc | *taint)
-        }
-        ExprKind::New(new) => constructed_prop_taints(new, ctx, db, file)
+        ExprKind::Variable(_) if ctx.tainted_props.is_empty() => Taint::NONE,
+        // `string|WP_Error` passed on is the string; only an object's properties go with it.
+        ExprKind::Variable(var) if !holds_only_objects(&ctx.get_var(var)) => Taint::NONE,
+        _ => object_prop_taints(expr, ctx, db, file)
             .into_iter()
             .fold(Taint::NONE, |acc, (_, taint)| acc | taint),
-        ExprKind::Ternary(t) => {
-            held_prop_taint(t.then_expr.as_ref().unwrap_or(&t.condition), ctx, db, file)
-                | held_prop_taint(&t.else_expr, ctx, db, file)
-        }
-        ExprKind::NullCoalesce(nc) => {
-            held_prop_taint(&nc.left, ctx, db, file) | held_prop_taint(&nc.right, ctx, db, file)
-        }
-        _ => Taint::NONE,
     }
 }
 
@@ -863,7 +923,13 @@ pub fn expr_taint(
                     ctx.prop_taint(obj_var.trim_start_matches('$'), &prop_name)
                 }
                 ExprKind::New(new) => constructed_prop_taint(new, &prop_name, ctx, db, file),
-                _ => Taint::NONE,
+                _ => receiver_prop_taint(
+                    Some(&pa.object),
+                    mir_types::Name::from(prop_name.as_str()),
+                    ctx,
+                    db,
+                    file,
+                ),
             };
             let classes = receiver_classes(&pa.object, ctx, db, file);
             let declared_safe = !classes.is_empty()
@@ -1282,10 +1348,7 @@ pub fn expr_taint(
                 return receiver;
             };
             let method_lower = crate::util::php_ident_lowercase(method_name.as_ref());
-            let Some(recv_ty) =
-                crate::expr::assignment::resolve_chained_receiver_type(&mc.object, ctx, db, file)
-                    .or_else(|| function_call_object_type(&mc.object, db, file))
-            else {
+            let Some(recv_ty) = chained_object_type(&mc.object, ctx, db, file) else {
                 let produced = produced_object_classes(&mc.object, db, file);
                 let removed = produced
                     .iter()
@@ -1805,7 +1868,81 @@ pub fn format_text_args<'e>(
     )
 }
 
-/// Classes of the object a `new` or function call yields, when that is declared.
+/// Classes of a receiver chain that starts at a function call or a `new`.
+pub(super) fn chained_receiver_classes(
+    object: &Expr,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Vec<std::sync::Arc<str>> {
+    chained_object_type(object, ctx, db, file)
+        .map(|ty| {
+            ty.types
+                .iter()
+                .filter_map(|atom| match atom {
+                    mir_types::Atomic::TNamedObject { fqcn, .. }
+                    | mir_types::Atomic::TStaticObject { fqcn }
+                    | mir_types::Atomic::TSelf { fqcn } => {
+                        Some(std::sync::Arc::from(fqcn.as_ref()))
+                    }
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Declared type of a receiver, also when the chain starts at a function call or a `new`.
+fn chained_object_type(
+    expr: &Expr,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Option<mir_types::Type> {
+    if let Some(ty) = crate::expr::assignment::resolve_chained_receiver_type(expr, ctx, db, file) {
+        return Some(ty);
+    }
+    match &unwrap_parens(expr).kind {
+        ExprKind::FunctionCall(_) => function_call_object_type(expr, db, file),
+        ExprKind::New(_) => {
+            let classes = produced_object_classes(expr, db, file);
+            let [class] = classes.as_slice() else {
+                return None;
+            };
+            Some(mir_types::Type::single(mir_types::Atomic::TNamedObject {
+                fqcn: mir_types::Name::from(class.as_str()),
+                type_params: Default::default(),
+            }))
+        }
+        ExprKind::MethodCall(mc) | ExprKind::NullsafeMethodCall(mc) => {
+            let base = chained_object_type(&mc.object, ctx, db, file)?;
+            let ExprKind::Identifier(name) = &mc.method.kind else {
+                return None;
+            };
+            let lower = crate::util::php_ident_lowercase(name);
+            let mut result = mir_types::Type::empty();
+            for atom in &base.types {
+                let (mir_types::Atomic::TNamedObject { fqcn, .. }
+                | mir_types::Atomic::TStaticObject { fqcn }
+                | mir_types::Atomic::TSelf { fqcn }) = atom
+                else {
+                    continue;
+                };
+                let found = crate::db::find_method_respecting_precedence(
+                    db,
+                    crate::db::Fqcn::from_str(db, fqcn.as_ref()),
+                    &lower,
+                );
+                if let Some(ty) = found.and_then(|(_, m)| m.return_type.as_deref().cloned()) {
+                    result.merge_with(&ty);
+                }
+            }
+            (!result.types.is_empty()).then_some(result)
+        }
+        _ => None,
+    }
+}
+
 /// Declared return type of a call to a non-source function when it may be an object;
 /// `request()->input()` resolves the conditional return through omitted arguments' defaults.
 fn function_call_object_type(
@@ -1831,6 +1968,7 @@ fn function_call_object_type(
         .then_some(ty)
 }
 
+/// Classes of the object a `new` or function call yields, when that is declared.
 pub(super) fn produced_object_classes(
     expr: &Expr,
     db: &dyn crate::db::MirDatabase,

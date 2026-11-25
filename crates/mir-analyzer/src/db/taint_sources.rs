@@ -69,6 +69,8 @@ struct DeclFacts {
     returns_param: bool,
     /// Some `return` may carry a property of `$this`.
     returns_prop: bool,
+    /// Some `return` gives an object built from a parameter, or `$this`.
+    returns_object: bool,
     /// The body has a sink, or a call this scan can't resolve.
     may_reach_sink: bool,
     /// Some `return` gives a `hash_hmac()` digest, possibly encoded.
@@ -88,6 +90,7 @@ impl DeclFacts {
             && self.own_calls.is_empty()
             && !self.returns_param
             && !self.returns_prop
+            && !self.returns_object
             && !self.may_reach_sink
             && !self.returns_mac_digest
             && !self.returns_host_derived
@@ -552,7 +555,7 @@ impl<'a> Scan<'a> {
                     self.locals.get(name).copied()
                 }
             }
-            ExprKind::Parenthesized(inner) => self.class_of(inner),
+            ExprKind::Parenthesized(inner) | ExprKind::Clone(inner) => self.class_of(inner),
             ExprKind::New(n) => self.class_name(&n.class),
             ExprKind::PropertyAccess(pa) | ExprKind::NullsafePropertyAccess(pa) => {
                 let class = self.class_of(&pa.object)?;
@@ -868,7 +871,10 @@ impl OwnedVisitor for Scan<'_> {
                     crate::security::mac_digest_expr(value, &|_| false, &|_| false);
                 self.facts.returns_host_derived |=
                     crate::security::host_derived_expr(value, &|_| false);
+                let is_this = matches!(&value.kind, ExprKind::Variable(v) if v.trim_start_matches('$') == "this");
+                let is_object = self.class_of(value).is_some();
                 let value = self.value_facts(value);
+                self.facts.returns_object |= is_this || (is_object && value.reads_param);
                 self.facts.returns_param |= value.reads_param;
                 self.facts.returns_prop |= value.reads_prop;
             }
@@ -1437,6 +1443,25 @@ pub(crate) fn method_returns_prop(
 ) -> bool {
     decl_fact(db, method_decl(db, from, owner, method_lower), |facts| {
         facts.returns_prop
+    })
+}
+
+/// Whether some `return` of `owner::method_lower` gives an object the body builds or holds.
+pub(crate) fn method_returns_object(
+    db: &dyn MirDatabase,
+    from: &str,
+    owner: &str,
+    method_lower: &str,
+) -> bool {
+    decl_fact(db, method_decl(db, from, owner, method_lower), |facts| {
+        facts.returns_object
+    })
+}
+
+/// Whether some `return` of the user function `fqn` gives an object the body builds or holds.
+pub(crate) fn function_returns_object(db: &dyn MirDatabase, from: &str, fqn: &str) -> bool {
+    decl_fact(db, function_decl(db, from, fqn), |facts| {
+        facts.returns_object
     })
 }
 

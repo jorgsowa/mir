@@ -321,6 +321,14 @@ impl<'a> StatementsAnalyzer<'a> {
             );
             self.taint_summary.record_overwritten_props(ctx);
             self.taint_summary.record_out_params(ctx);
+            if ctx.summarizing_taint {
+                let returns_this = matches!(
+                    &crate::taint::unwrap_parens(expr).kind,
+                    php_ast::owned::ExprKind::Variable(v) if v.trim_start_matches('$') == "this"
+                );
+                let props = crate::taint::object_prop_taints(expr, ctx, self.db, &self.file);
+                self.taint_summary.record_return_props(props, returns_this);
+            }
             if crate::taint::is_injection_safe_type(&ret_ty) {
                 self.taint_summary
                     .record_return(crate::taint::Taint::NONE, crate::taint::Taint::NONE);
