@@ -152,7 +152,7 @@
 //! - A fixture with no file section at all fails immediately.
 //! - `===config===` must appear **at most once** per fixture.
 //! - The `===config===` body must be a `<mir>` document using only supported options:
-//!   root attributes `memoizeMethodCallResults`, `taintPublicApi` and `taintCliInput`, and the children `<phpVersion>` (also
+//!   root attributes `memoizeMethodCallResults`, `taintPublicApi`, `taintCliInput` and `taintStored`, and the children `<phpVersion>` (also
 //!   accepted as a root attribute), `<findUnusedCode>`, `<findUnusedVariables>`, `<fileExtensions>`, `<issueHandlers>`,
 //!   `<stubs>`, `<projectFiles>` and `<frameworks>`. Anything else fails the test.
 //! - `<phpVersion>` is parsed via [`std::str::FromStr`] on [`PhpVersion`] (same parser as the
@@ -222,6 +222,7 @@ struct FixtureConfig {
     memoize_method_call_results: bool,
     taint_public_api: bool,
     taint_cli_input: bool,
+    taint_stored: bool,
     /// `<frameworks><framework name="..."/>`: the frameworks whose rules apply, instead of
     /// detecting them.
     frameworks: Option<crate::frameworks::FrameworkSet>,
@@ -770,9 +771,10 @@ fn parse_config_section(text: &str, path: &str) -> FixtureConfig {
                             }
                             "taintPublicApi" => config.taint_public_api = value == "true",
                             "taintCliInput" => config.taint_cli_input = value == "true",
+                            "taintStored" => config.taint_stored = value == "true",
                             k if k.starts_with("xmlns") => {}
                             other => panic!(
-                                "fixture {path}: unsupported <mir> attribute {other:?} — supported: phpVersion, memoizeMethodCallResults, taintPublicApi, taintCliInput"
+                                "fixture {path}: unsupported <mir> attribute {other:?} — supported: phpVersion, memoizeMethodCallResults, taintPublicApi, taintCliInput, taintStored"
                             ),
                         }
                     }
@@ -1646,6 +1648,7 @@ fn with_fixture_session<R>(
         && !config.memoize_method_call_results
         && !config.taint_public_api
         && !config.taint_cli_input
+        && !config.taint_stored
         && config.frameworks.is_none()
         && config.forbidden_functions.is_empty()
         && session_pool_enabled();
@@ -1662,7 +1665,8 @@ fn with_fixture_session<R>(
         let mut session = AnalysisSession::new(version)
             .with_memoize_method_call_results(config.memoize_method_call_results)
             .with_public_api_taint(config.taint_public_api)
-            .with_cli_input_taint(config.taint_cli_input);
+            .with_cli_input_taint(config.taint_cli_input)
+            .with_stored_taint(config.taint_stored);
         if let Some(frameworks) = config.frameworks {
             session = session.with_frameworks(frameworks);
         }

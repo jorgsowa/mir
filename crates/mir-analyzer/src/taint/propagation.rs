@@ -823,7 +823,7 @@ pub fn expr_taint(
     match &expr.kind {
         ExprKind::Variable(name) => {
             let n = name.trim_start_matches('$');
-            if is_superglobal(n) || is_cli_argv(db, n, None) {
+            if is_superglobal(n) || is_cli_argv(db, n, None) || is_stored_superglobal(db, n) {
                 return Taint::ALL;
             }
             if ctx.tainted_vars.is_empty() && !ctx.has_dynamic_tainted_var_def {
@@ -897,7 +897,10 @@ pub fn expr_taint(
                     .is_some_and(|ty| shape_entry_is_safe(ty, key))
                 {
                     Taint::NONE
-                } else if is_superglobal(n) || is_cli_argv(db, n, None) {
+                } else if is_superglobal(n)
+                    || is_cli_argv(db, n, None)
+                    || is_stored_superglobal(db, n)
+                {
                     ctx.key_taints(n).map_or(Taint::ALL, |keys| keys.get(key))
                 } else {
                     param_element_labels(n, key, ctx.key_taint(n, key), ctx)
@@ -930,6 +933,13 @@ pub fn expr_taint(
                         if is_request_bag_property(db, fqcn.as_ref(), &prop_name))
                 });
                 if is_bag {
+                    return Taint::ALL;
+                }
+                let is_attribute = recv_ty.types.iter().any(|atom| {
+                    matches!(atom, mir_types::Atomic::TNamedObject { fqcn, .. }
+                        if is_model_attribute(db, fqcn.as_ref(), &prop_name))
+                });
+                if is_attribute {
                     return Taint::ALL;
                 }
                 let is_magic_input = recv_ty.types.iter().any(|atom| {
@@ -1172,6 +1182,7 @@ pub fn expr_taint(
                 };
                 if reads_raw_request_body(&lower_name, &fc.args)
                     || reads_cli_input(db, &lower_name, &fc.args)
+                    || reads_stored_data(db, &lower_name, &fc.args)
                     || reads_client_connection(&lower_name, &fc.args, ctx)
                     || reads_request_header_env(&lower_name, &fc.args)
                     || is_laravel_request_helper_call(fc, db, file)
@@ -1430,6 +1441,12 @@ pub fn expr_taint(
                 return receiver;
             };
             let method_lower = crate::util::php_ident_lowercase(method_name.as_ref());
+            if db.stored_taint()
+                && is_eloquent_retrieval(&method_lower)
+                && crate::frameworks::laravel::is_model_builder_chain(&mc.object, ctx, db, file)
+            {
+                return Taint::ALL;
+            }
             let Some(recv_ty) = chained_object_type(&mc.object, ctx, db, file) else {
                 let produced = produced_object_classes(&mc.object, db, file);
                 let removed = produced
@@ -1487,7 +1504,9 @@ pub fn expr_taint(
                 if is_psr7_route_attribute_read(db, fqcn.as_ref(), &method_lower, &mc.args) {
                     return ROUTE_PARAM_TAINT;
                 }
-                if is_cli_input_method(db, fqcn.as_ref(), &method_lower) {
+                if is_cli_input_method(db, fqcn.as_ref(), &method_lower)
+                    || is_stored_data_method(db, fqcn.as_ref(), &method_lower)
+                {
                     return Taint::ALL;
                 }
                 if method_lower == "getmessage" && is_throwable(db, fqcn.as_ref()) {
@@ -1592,6 +1611,9 @@ pub fn expr_taint(
             };
             if let (Some(fqcn), ExprKind::Identifier(method_name)) = (fqcn_opt, &smc.method.kind) {
                 let method_lower = crate::util::php_ident_lowercase(method_name.as_ref());
+                if is_stored_data_static_call(db, fqcn.as_ref(), &method_lower) {
+                    return Taint::ALL;
+                }
                 if is_laravel_request_facade_source(fqcn.as_ref(), &method_lower) {
                     return Taint::ALL;
                 }

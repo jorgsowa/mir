@@ -146,6 +146,7 @@ pub struct MirDbStorage {
     /// Read untracked, like `taint_analysis`.
     public_api_taint: Arc<std::sync::atomic::AtomicBool>,
     cli_input_taint: Arc<std::sync::atomic::AtomicBool>,
+    stored_taint: Arc<std::sync::atomic::AtomicBool>,
     /// [`crate::frameworks::FrameworkSet`] bits, or `u16::MAX` to detect frameworks.
     frameworks_override: Arc<std::sync::atomic::AtomicU16>,
     /// Frameworks whose marker text an ingested file contains.
@@ -379,6 +380,7 @@ impl Default for MirDbStorage {
             taint_analysis: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             public_api_taint: Arc::default(),
             cli_input_taint: Arc::default(),
+            stored_taint: Arc::default(),
             frameworks_override: Arc::new(std::sync::atomic::AtomicU16::new(u16::MAX)),
             detected_frameworks: Arc::default(),
             compress_sources: Arc::default(),
@@ -440,6 +442,10 @@ impl MirDatabase for MirDbStorage {
     fn cli_input_taint(&self) -> bool {
         self.cli_input_taint
             .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn stored_taint(&self) -> bool {
+        self.stored_taint.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     fn frameworks(&self) -> crate::frameworks::FrameworkSet {
@@ -1583,6 +1589,12 @@ impl MirDbStorage {
         let bits = frameworks.map_or(u16::MAX, |set| u16::from(set.bits()));
         self.frameworks_override
             .store(bits, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Treat stored data as tainted; see [`MirDatabase::stored_taint`].
+    pub fn set_stored_taint(&mut self, enabled: bool) {
+        self.stored_taint
+            .store(enabled, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Treat command-line input as tainted; see [`MirDatabase::cli_input_taint`].

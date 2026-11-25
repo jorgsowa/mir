@@ -42,6 +42,11 @@ pub trait MirDatabase: salsa::Database {
     /// tracked by salsa.
     fn cli_input_taint(&self) -> bool;
 
+    /// Whether data the application stored earlier (database rows, the session, Eloquent model
+    /// attributes) is a taint source, to find second-order flows. Fixed for the life of a session;
+    /// reads are not tracked by salsa.
+    fn stored_taint(&self) -> bool;
+
     /// The frameworks whose function rules apply: those the configuration names, or else those
     /// detected in the files ingested so far. Reads are not tracked by salsa.
     fn frameworks(&self) -> crate::frameworks::FrameworkSet;

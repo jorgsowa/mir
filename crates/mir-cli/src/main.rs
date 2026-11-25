@@ -122,6 +122,10 @@ struct Cli {
     #[arg(long)]
     taint_cli_input: bool,
 
+    /// Treat stored data (database rows, the session, Eloquent attributes) as tainted
+    #[arg(long)]
+    taint_stored: bool,
+
     /// Report the opt-in issue kinds of an audit profile, such as `deserialization`
     #[arg(long, value_enum)]
     audit: Vec<AuditProfile>,

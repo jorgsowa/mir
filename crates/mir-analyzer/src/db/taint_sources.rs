@@ -662,7 +662,11 @@ impl<'a> Scan<'a> {
         match &expr.kind {
             ExprKind::Variable(name)
                 if crate::taint::is_superglobal(name.trim_start_matches('$'))
-                    || crate::taint::is_cli_argv(self.db, name.trim_start_matches('$'), None) =>
+                    || crate::taint::is_cli_argv(self.db, name.trim_start_matches('$'), None)
+                    || crate::taint::is_stored_superglobal(
+                        self.db,
+                        name.trim_start_matches('$'),
+                    ) =>
             {
                 Inspect::Source
             }
@@ -691,6 +695,11 @@ impl<'a> Scan<'a> {
                     {
                         Inspect::Source
                     }
+                    (Some(class), Some(prop))
+                        if crate::taint::is_model_attribute(self.db, class.as_str(), &prop) =>
+                    {
+                        Inspect::Source
+                    }
                     (Some(class), Some(prop)) => {
                         Inspect::Callee(Callee::Property(class, prop_key(&prop, false)))
                     }
@@ -709,6 +718,7 @@ impl<'a> Scan<'a> {
                     crate::util::php_ident_lowercase(name.global.unwrap_or(&name.qualified));
                 if crate::taint::is_source_function(&lower)
                     || crate::taint::reads_cli_input(self.db, &lower, &fc.args)
+                    || crate::taint::reads_stored_data(self.db, &lower, &fc.args)
                     || crate::taint::opens_client_connection(&lower)
                     || crate::frameworks::laravel::is_request_helper_source(
                         self.db, &lower, &fc.args,
@@ -749,6 +759,14 @@ impl<'a> Scan<'a> {
                         }
                         Inspect::Callee(Callee::Method(class, Name::new(&lower)))
                     }
+                    (None, ExprKind::Identifier(name))
+                        if self.db.stored_taint()
+                            && crate::taint::is_eloquent_retrieval(
+                                &crate::util::php_ident_lowercase(name.as_ref()),
+                            ) =>
+                    {
+                        Inspect::Source
+                    }
                     _ => Inspect::Nothing,
                 }
             }
@@ -756,7 +774,13 @@ impl<'a> Scan<'a> {
                 match (self.class_name(&smc.class), &smc.method.kind) {
                     (Some(class), ExprKind::Identifier(name)) => {
                         let lower = crate::util::php_ident_lowercase(name.as_ref());
-                        if crate::taint::is_laravel_request_facade_source(class.as_str(), &lower) {
+                        if crate::taint::is_laravel_request_facade_source(class.as_str(), &lower)
+                            || crate::taint::is_stored_data_static_call(
+                                self.db,
+                                class.as_str(),
+                                &lower,
+                            )
+                        {
                             Inspect::Source
                         } else {
                             Inspect::Callee(Callee::Method(class, Name::new(&lower)))
@@ -1088,7 +1112,8 @@ fn callee_reads_source(db: &dyn MirDatabase, from: &str, callee: &Callee) -> boo
         Callee::Method(class, method)
             if crate::taint::is_framework_request_source(db, class.as_str(), method.as_str())
                 || crate::taint::is_framework_state_source(db, class.as_str(), method.as_str())
-                || crate::taint::is_cli_input_method(db, class.as_str(), method.as_str()) =>
+                || crate::taint::is_cli_input_method(db, class.as_str(), method.as_str())
+                || crate::taint::is_stored_data_method(db, class.as_str(), method.as_str()) =>
         {
             true
         }

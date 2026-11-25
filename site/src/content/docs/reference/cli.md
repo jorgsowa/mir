@@ -25,6 +25,7 @@ Paths default to the current directory when omitted.
 | `--no-taint` | off | Skip taint analysis (no `Tainted*` issues) |
 | `--taint-public-api` | off | Treat the string, array and untyped parameters of public functions and methods as tainted, to audit a library that has no request entry points |
 | `--taint-cli-input` | off | Treat command-line input as tainted, to audit a console program: `$argv`, `getopt()`, `readline()`, STDIN, Symfony Console and Laravel command arguments and options. In a web app this input is the operator's own, so it is off by default. |
+| `--taint-stored` | off | Treat data the application stored earlier as tainted, to find second-order flows such as stored XSS: `$_SESSION`, database rows (mysqli, PDO, PostgreSQL, Doctrine, `wpdb`, Laravel's query builder and `DB` facade), Laravel session reads and Eloquent model attributes. Off by default, since the code that stored the data usually checked it. |
 | `--audit <PROFILE>` | none | Report the opt-in issue kinds of an audit profile; repeatable. `deserialization` reports `UnsafeUnserialize` and `UnserializeGadget`; `access-control` reports `MissingAuthorizationCheck`. |
 | `--baseline <FILE>` | auto | Suppress issues listed in a baseline XML. Auto-discovers `mir-baseline.xml`. |
 | `--set-baseline [FILE]` | `mir-baseline.xml` | Write all current issues to a baseline file and exit |

@@ -41,6 +41,7 @@ pub struct AnalysisSession {
     taint_analysis: bool,
     public_api_taint: bool,
     cli_input_taint: bool,
+    stored_taint: bool,
     frameworks: Option<crate::frameworks::FrameworkSet>,
     forbidden_functions: Vec<String>,
     pub(crate) user_stub_files: Vec<PathBuf>,
@@ -216,6 +217,7 @@ impl AnalysisSession {
             taint_analysis: true,
             public_api_taint: false,
             cli_input_taint: false,
+            stored_taint: false,
             frameworks: None,
             forbidden_functions: Vec::new(),
             user_stub_files: Vec::new(),
@@ -460,6 +462,9 @@ impl AnalysisSession {
         if self.cli_input_taint {
             user_stub_fp ^= 0x636c_695f_696e_7075;
         }
+        if self.stored_taint {
+            user_stub_fp ^= 0x7374_6f72_6564_7461;
+        }
         if let Some(frameworks) = self.frameworks {
             user_stub_fp ^= 0x6672_616d_0000_0000 | u64::from(frameworks.bits());
         }
@@ -561,6 +566,14 @@ impl AnalysisSession {
     pub fn with_cli_input_taint(mut self, enabled: bool) -> Self {
         self.cli_input_taint = enabled;
         self.db.salsa.set_cli_input_taint(enabled);
+        self
+    }
+
+    /// Treat data the application stored earlier (database rows, the session, Eloquent model
+    /// attributes) as a taint source (off by default). Call before [`Self::with_cache_dir`].
+    pub fn with_stored_taint(mut self, enabled: bool) -> Self {
+        self.stored_taint = enabled;
+        self.db.salsa.set_stored_taint(enabled);
         self
     }
 

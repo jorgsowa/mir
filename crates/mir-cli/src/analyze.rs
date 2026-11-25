@@ -345,6 +345,7 @@ struct RuleOptions {
     taint: bool,
     public_api_taint: bool,
     cli_input_taint: bool,
+    stored_taint: bool,
     frameworks: Option<mir_analyzer::frameworks::FrameworkSet>,
 }
 
@@ -366,6 +367,7 @@ impl RuleOptions {
             taint: !cli.no_taint,
             public_api_taint: cli.taint_public_api || config.taint_public_api,
             cli_input_taint: cli.taint_cli_input || config.taint_cli_input,
+            stored_taint: cli.taint_stored || config.taint_stored,
             frameworks,
         }
     }
@@ -385,6 +387,7 @@ fn build_session(
         .with_taint_analysis(rules.taint)
         .with_public_api_taint(rules.public_api_taint)
         .with_cli_input_taint(rules.cli_input_taint)
+        .with_stored_taint(rules.stored_taint)
         .with_forbidden_functions(forbidden_functions);
     if let Some(frameworks) = rules.frameworks {
         session = session.with_frameworks(frameworks);

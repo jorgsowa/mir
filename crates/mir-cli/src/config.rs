@@ -82,6 +82,8 @@ pub struct Config {
     pub taint_public_api: bool,
     /// The `taintCliInput` root attribute: command-line input is a taint source.
     pub taint_cli_input: bool,
+    /// The `taintStored` root attribute: stored data is a taint source.
+    pub taint_stored: bool,
     /// External stub files to load (from `<stubs><file name="..."/>`).
     pub stub_files: Vec<String>,
     /// External stub directories to load (from `<stubs><directory name="..."/>`).
@@ -198,6 +200,8 @@ fn parse_xml(xml: &str) -> Result<Config, ConfigError> {
                         attr_value(&e, "taintCliInput").as_deref(),
                         Some("true" | "1")
                     );
+                    config.taint_stored =
+                        matches!(attr_value(&e, "taintStored").as_deref(), Some("true" | "1"));
                     // As in Psalm, findUnusedCode also sets unused-variable checks and
                     // findUnusedVariablesAndParams overrides it.
                     if let Some(v) = attr_value(&e, "findUnusedCode") {
@@ -874,6 +878,16 @@ mod tests {
                 .taint_cli_input
         );
         assert!(!Config::parse("<mir></mir>").unwrap().taint_cli_input);
+    }
+
+    #[test]
+    fn parses_taint_stored_root_attribute() {
+        assert!(
+            Config::parse(r#"<mir taintStored="true"></mir>"#)
+                .unwrap()
+                .taint_stored
+        );
+        assert!(!Config::parse("<mir></mir>").unwrap().taint_stored);
     }
 
     #[test]
