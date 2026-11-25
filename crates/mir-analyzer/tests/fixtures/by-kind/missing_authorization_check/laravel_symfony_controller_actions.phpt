@@ -5,7 +5,9 @@ check: `$this->authorize()`, `Gate`, `can()`, `denyAccessUnlessGranted()`, `#[Is
 a form request whose `authorize()` does more than return true, or middleware the
 constructor registers. Laravel 11+ controllers under `Http\Controllers` count without a framework base.
 An action that reads the current user is taken to scope the record
-to them; actions that only create or read records aren't reported.
+to them; actions that only create or read records aren't reported, nor are counter bumps
+(`increment()`) or changes to the signed-in user a `#[CurrentUser]` parameter injects. A route
+key typed `int` selects a record like a string one.
 ===config===
 <mir>
   <issueHandlers>
@@ -25,6 +27,7 @@ namespace Illuminate\Database\Eloquent {
     abstract class Model {
         public function save(): bool { return true; }
         public function delete(): bool { return true; }
+        public function increment(string $column, int $amount = 1): int { return 0; }
         public static function findOrFail(mixed $id): static { return new static(); }
     }
 }
@@ -62,6 +65,8 @@ namespace Symfony\Component\Routing\Attribute {
 namespace Symfony\Component\Security\Http\Attribute {
     #[\Attribute]
     class IsGranted { public function __construct(mixed $attribute) {} }
+    #[\Attribute]
+    class CurrentUser {}
 }
 
 namespace App\Models {
@@ -73,6 +78,9 @@ namespace App\Models {
 
 namespace App\Entity {
     class Comment {}
+    class User {
+        public function setName(string $name): void {}
+    }
 }
 
 namespace App\Http\Requests {
@@ -118,7 +126,15 @@ namespace App\Http\Controllers {
         }
 
         public function show(Post $post): string {
+            $post->increment('views');
             return $post->title;
+        }
+
+        public function rename(Request $request, int $id): void {
+//                      ^^^^^^ MissingAuthorizationCheck: App\Http\Controllers\PostController::rename() changes site state without an authorization check ($this->authorize(), a policy, can middleware or #[IsGranted]) for the record the URL selects — any user who can reach the route can trigger it
+            $post = Post::findOrFail($id);
+            $post->title = 'x';
+            $post->save();
         }
 
         public function store(Request $request): void {
@@ -149,7 +165,8 @@ namespace App\Controller {
     use App\Entity\Comment;
     use Symfony\Bundle\FrameworkBundle\Controller\AbstractController;
     use Symfony\Component\Routing\Attribute\Route;
-    use Symfony\Component\Security\Http\Attribute\IsGranted;
+    use App\Entity\User;
+    use Symfony\Component\Security\Http\Attribute\{CurrentUser, IsGranted};
 
     interface EntityManager {
         public function remove(object $entity): void;
@@ -170,6 +187,12 @@ namespace App\Controller {
         #[IsGranted('ROLE_ADMIN')]
         public function remove(Comment $comment): void {
             $this->em->remove($comment);
+            $this->em->flush();
+        }
+
+        #[Route('/profile')]
+        public function profile(#[CurrentUser] User $user): void {
+            $user->setName('x');
             $this->em->flush();
         }
 

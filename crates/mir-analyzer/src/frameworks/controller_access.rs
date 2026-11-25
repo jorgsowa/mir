@@ -21,6 +21,13 @@ const AUTHORIZING_ATTRIBUTES: &[&str] = &[
     "Illuminate\\Routing\\Attributes\\Controllers\\Middleware",
 ];
 
+/// Parameter attributes that inject the signed-in user, not a record the URL picks.
+const CURRENT_USER_ATTRIBUTES: &[&str] = &[
+    "Symfony\\Component\\Security\\Http\\Attribute\\CurrentUser",
+    "Illuminate\\Container\\Attributes\\CurrentUser",
+    "Illuminate\\Container\\Attributes\\Authenticated",
+];
+
 /// Calls that check what the user may do, or read who the user is: an action that looks at the
 /// current user is taken to scope the record to them.
 const ACCESS_CHECKS: &[&str] = &[
@@ -58,7 +65,8 @@ const LOADERS: &[&str] = &[
     "wherekey",
 ];
 
-/// Calls that change or delete a record.
+/// Calls that change or delete a record. Counter bumps (`increment('views')`) aren't: a read
+/// action records them for any visitor.
 const WRITERS: &[&str] = &[
     "save",
     "update",
@@ -69,8 +77,6 @@ const WRITERS: &[&str] = &[
     "persist",
     "flush",
     "fill",
-    "increment",
-    "decrement",
     "attach",
     "detach",
     "sync",
@@ -104,13 +110,11 @@ pub(crate) fn check_controller(
         {
             continue;
         }
-        let route_params: FxHashSet<&str> = crate::taint::route_text_params(&method.params)
-            .into_iter()
-            .collect();
-        let bound_record = method
-            .params
-            .iter()
-            .any(|p| param_class(p, db, file).is_some_and(|c| is_record_class(db, &c)));
+        let route_params = route_key_params(&method.params);
+        let bound_record = method.params.iter().any(|p| {
+            !has_attribute(&p.attributes, CURRENT_USER_ATTRIBUTES, db, file)
+                && param_class(p, db, file).is_some_and(|c| is_record_class(db, &c))
+        });
         let mut scan = Scan {
             route_params: &route_params,
             loads_by_route_param: false,
@@ -128,12 +132,42 @@ pub(crate) fn check_controller(
 }
 
 fn has_authorizing_attribute(attributes: &[Attribute], db: &dyn MirDatabase, file: &str) -> bool {
+    has_attribute(attributes, AUTHORIZING_ATTRIBUTES, db, file)
+}
+
+fn has_attribute(
+    attributes: &[Attribute],
+    names: &[&str],
+    db: &dyn MirDatabase,
+    file: &str,
+) -> bool {
     attributes.iter().any(|attr| {
         let name = crate::ast_ext::resolve_ast_name(&attr.name, db, file);
-        AUTHORIZING_ATTRIBUTES
+        names
             .iter()
             .any(|a| name.trim_start_matches('\\').eq_ignore_ascii_case(a))
     })
+}
+
+/// Parameters the router can fill with a record key from the URL: text and `int` parameters.
+fn route_key_params(params: &[php_ast::owned::Param]) -> FxHashSet<&str> {
+    use php_ast::ast::BuiltinType;
+    use php_ast::owned::{TypeHint, TypeHintKind};
+    fn key(hint: &TypeHint) -> bool {
+        match &hint.kind {
+            TypeHintKind::Keyword(
+                BuiltinType::String | BuiltinType::Mixed | BuiltinType::Int,
+                _,
+            ) => true,
+            TypeHintKind::Nullable(inner) => key(inner),
+            _ => false,
+        }
+    }
+    params
+        .iter()
+        .filter(|p| !p.variadic && p.type_hint.as_ref().is_none_or(key))
+        .filter_map(|p| p.name.as_str())
+        .collect()
 }
 
 /// A constructor registering middleware or a resource policy, or a static `middleware()`
