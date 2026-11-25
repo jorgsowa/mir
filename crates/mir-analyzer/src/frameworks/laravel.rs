@@ -180,3 +180,118 @@ fn builder_method_chains(db: &dyn MirDatabase, method_lower: &str) -> bool {
     };
     chains(ELOQUENT_BUILDER) || chains("Illuminate\\Database\\Query\\Builder")
 }
+
+pub(crate) const FORM_REQUEST: &str = "Illuminate\\Foundation\\Http\\FormRequest";
+
+/// A form request's validation rules, read from the literal array its `rules()` returns.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FormRules {
+    /// Taint of what `validated()` returns.
+    pub validated: crate::flow_state::KeyTaint,
+    /// Keys the rules restrict, with the kinds they make them safe for.
+    pub safe: Vec<(mir_types::Name, Taint)>,
+}
+
+/// The rules of `fqcn`, a form request whose `rules()` returns one literal array.
+pub fn form_request_rules(db: &dyn MirDatabase, fqcn: &str) -> Option<std::sync::Arc<FormRules>> {
+    if !crate::db::extends_or_implements(db, fqcn, FORM_REQUEST) {
+        return None;
+    }
+    let (declarer, method) =
+        crate::db::find_method_in_chain(db, crate::db::Fqcn::from_str(db, fqcn), "rules")?;
+    if declarer.eq_ignore_ascii_case(FORM_REQUEST) {
+        return None;
+    }
+    let file = db.lookup_source_file(method.location.as_ref()?.file.as_ref())?;
+    file_rules_methods(db, file)
+        .get(&mir_types::Name::new(&declarer))
+        .cloned()
+}
+
+/// The [`FormRules`] of each class in `file` whose `rules()` method returns one literal array.
+#[salsa::tracked]
+pub(crate) fn file_rules_methods(
+    db: &dyn MirDatabase,
+    file: crate::db::SourceFile,
+) -> std::sync::Arc<rustc_hash::FxHashMap<mir_types::Name, std::sync::Arc<FormRules>>> {
+    use php_ast::owned::{ClassMemberKind, StmtKind};
+    let path = std::sync::Arc::clone(file.path(db));
+    let version = crate::db::db_php_version(db);
+    let text = &file.text(db);
+    let parsed = db.batch_parse(&path, text, version).unwrap_or_else(|| {
+        std::sync::Arc::new(crate::recursion::parse_for_file(
+            &path,
+            text.as_ref(),
+            version,
+        ))
+    });
+    let mut out = rustc_hash::FxHashMap::default();
+    crate::body_analysis::for_each_file_scope_decl(&parsed.program.stmts, &mut |stmt| {
+        let StmtKind::Class(decl) = &stmt.kind else {
+            return;
+        };
+        let Some(name) = decl.name.as_ref().and_then(|n| n.as_str()) else {
+            return;
+        };
+        let rules = decl
+            .body
+            .members
+            .iter()
+            .find_map(|member| match &member.kind {
+                ClassMemberKind::Method(m)
+                    if m.name
+                        .as_str()
+                        .is_some_and(|n| n.eq_ignore_ascii_case("rules")) =>
+                {
+                    only_returned_array(m.body.as_deref()?)
+                }
+                _ => None,
+            });
+        let Some(rules) = rules else {
+            return;
+        };
+        let _scope = crate::db::ns_scope::enter(db, &path, stmt.span.start);
+        let class = mir_types::Name::new(&crate::db::prefix_file_namespace(db, &path, name));
+        out.insert(
+            class,
+            std::sync::Arc::new(FormRules {
+                validated: crate::taint::validated_key_taints(rules),
+                safe: crate::taint_guard::laravel_rule_safe_kinds(rules),
+            }),
+        );
+    });
+    std::sync::Arc::new(out)
+}
+
+/// The array literal a body returns, when its only `return` returns one.
+fn only_returned_array(body: &php_ast::owned::Block) -> Option<&php_ast::owned::Expr> {
+    use php_ast::owned::visitor::{walk_owned_stmt, OwnedVisitor};
+    use php_ast::owned::{ExprKind, Stmt, StmtKind};
+    use std::ops::ControlFlow;
+    struct Returns(usize);
+    impl OwnedVisitor for Returns {
+        type Break = ();
+        fn visit_stmt(&mut self, stmt: &Stmt) -> ControlFlow<()> {
+            match &stmt.kind {
+                StmtKind::Return(_) => self.0 += 1,
+                StmtKind::Function(_) | StmtKind::Class(_) => return ControlFlow::Continue(()),
+                _ => {}
+            }
+            walk_owned_stmt(self, stmt)
+        }
+        fn visit_expr(&mut self, _: &php_ast::owned::Expr) -> ControlFlow<()> {
+            ControlFlow::Continue(())
+        }
+    }
+    let mut returns = Returns(0);
+    for stmt in body.stmts.iter() {
+        let _ = returns.visit_stmt(stmt);
+    }
+    if returns.0 != 1 {
+        return None;
+    }
+    body.stmts.iter().find_map(|stmt| match &stmt.kind {
+        StmtKind::Return(Some(value)) if matches!(value.kind, ExprKind::Array(_)) => Some(&**value),
+        _ => None,
+    })
+}

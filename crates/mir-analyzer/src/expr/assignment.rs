@@ -366,8 +366,7 @@ fn assigned_key_taints(
             })
             .or_else(|| crate::taint::call_return_elements(value, ctx, db, file)),
         ExprKind::MethodCall(mc) => {
-            crate::taint::laravel_validation_rules(&mc.object, &mc.method, &mc.args, ctx, db, file)
-                .map(crate::taint::validated_key_taints)
+            crate::taint::validated_call_keys(&mc.object, &mc.method, &mc.args, ctx, db, file)
                 .or_else(|| crate::taint::call_return_elements(value, ctx, db, file))
         }
         ExprKind::NullsafeMethodCall(_) | ExprKind::StaticMethodCall(_) => {

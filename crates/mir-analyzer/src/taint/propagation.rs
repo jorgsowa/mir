@@ -1420,10 +1420,8 @@ pub fn expr_taint(
                     };
                 }
             }
-            if let Some(rules) =
-                laravel_validation_rules(&mc.object, &mc.method, &mc.args, ctx, db, file)
+            if let Some(keys) = validated_call_keys(&mc.object, &mc.method, &mc.args, ctx, db, file)
             {
-                let keys = validated_key_taints(rules);
                 return keys.keys.iter().fold(keys.rest, |acc, (_, t)| acc | *t);
             }
             // A tainted object's methods return its data (`$request->query->get('q')`).
@@ -1504,7 +1502,14 @@ pub fn expr_taint(
                     let validated = if is_laravel_request(db, fqcn.as_ref())
                         && matches!(
                             method_lower.as_str(),
-                            "input" | "get" | "query" | "post" | "string" | "str" | "json"
+                            "input"
+                                | "get"
+                                | "query"
+                                | "post"
+                                | "string"
+                                | "str"
+                                | "json"
+                                | "validated"
                         ) {
                         validated_input_safe_kinds(ctx, mc.args.first().and_then(|a| a.value()))
                     } else {

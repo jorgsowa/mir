@@ -1839,9 +1839,11 @@ pub fn laravel_rule_safe_kinds(rules: &Expr) -> Vec<(Name, Taint)> {
                 .iter()
                 .filter_map(|item| match &item.value().kind {
                     ExprKind::String(rule) => Some(rule.as_str()),
+                    _ if is_enumerating_rule_object(item.value()) => Some("in"),
                     _ => None,
                 })
                 .collect(),
+            _ if is_enumerating_rule_object(element.value()) => vec!["in"],
             _ => continue,
         };
         let safe = parts
@@ -1853,6 +1855,33 @@ pub fn laravel_rule_safe_kinds(rules: &Expr) -> Vec<(Name, Taint)> {
         }
     }
     keys
+}
+
+/// `Rule::in([...])`, `Rule::enum(Status::class)`, `new In([...])` or `new Enum(...)`: the value is
+/// one of a fixed set.
+fn is_enumerating_rule_object(rule: &Expr) -> bool {
+    let last = |name: &str| {
+        name.rsplit('\\')
+            .next()
+            .unwrap_or(name)
+            .to_ascii_lowercase()
+    };
+    match &rule.kind {
+        ExprKind::StaticMethodCall(call) => {
+            call.class
+                .kind
+                .name_bare()
+                .is_some_and(|class| last(class) == "rule")
+                && matches!(&call.method.kind, ExprKind::Identifier(m)
+                    if m.eq_ignore_ascii_case("in") || m.eq_ignore_ascii_case("enum"))
+        }
+        ExprKind::New(new) => new
+            .class
+            .kind
+            .name_bare()
+            .is_some_and(|class| matches!(last(class).as_str(), "in" | "enum")),
+        _ => false,
+    }
 }
 
 fn laravel_rule_kinds(rule: &str) -> Option<Taint> {

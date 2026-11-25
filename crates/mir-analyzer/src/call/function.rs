@@ -579,6 +579,11 @@ impl CallAnalyzer {
                 }
             }
         }
+        if fn_name_lower == "validator" && crate::frameworks::laravel::active(ea.db) {
+            if let Some(rules) = crate::taint::validation_rules_arg(&call.args) {
+                crate::taint::record_validated_input(ctx, rules);
+            }
+        }
         let values = crate::security_value::Values {
             ctx: &*ctx,
             db: ea.db,

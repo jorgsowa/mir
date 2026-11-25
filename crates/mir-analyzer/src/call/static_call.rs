@@ -487,6 +487,11 @@ impl CallAnalyzer {
         if crate::security::checks_trusted_hosts(ea.db, &fqcn, &method_name_lower) {
             ctx.trusted_hosts_checked = true;
         }
+        if crate::taint::is_validator_make(&fqcn, &method_name_lower) {
+            if let Some(rules) = crate::taint::validation_rules_arg(&call.args) {
+                crate::taint::record_validated_input(ctx, rules);
+            }
+        }
         if !is_self_static_or_parent_keyword {
             crate::taint::check_eloquent_mass_assignment(
                 ea,

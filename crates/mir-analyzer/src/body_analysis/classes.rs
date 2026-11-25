@@ -1394,6 +1394,7 @@ impl<'a> BodyAnalyzer<'a> {
         crate::taint::seed_param_labels(&mut ctx, &params, self.summarize_taint);
         // A summary stays about the arguments: callers of an action pass their own values.
         if self.db.taint_analysis() && !self.summarize_taint {
+            crate::taint::seed_form_request_rules(&mut ctx, &params, self.db);
             for name in crate::taint::route_params(method, fqcn, self.db, file) {
                 ctx.taint_var(name, crate::taint::ROUTE_PARAM_TAINT);
                 ctx.mark_value_origin(name, crate::flow_state::ValueOrigin::RequestInput);

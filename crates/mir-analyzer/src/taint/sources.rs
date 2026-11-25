@@ -1,6 +1,8 @@
 use super::*;
 use crate::ast_ext::ArgExt as _;
 use crate::ast_ext::ByteStringExt as _;
+use crate::ast_ext::NameBareExt as _;
+use crate::ast_ext::NameResolveExt as _;
 
 // ---------------------------------------------------------------------------
 // Superglobal names (without the $ prefix, as stored in FlowState::vars)
@@ -819,6 +821,100 @@ pub fn laravel_validation_rules<'e>(
     matches!(rules.kind, ExprKind::Array(_)).then_some(rules)
 }
 
+/// Per-key taint of the validated input a Laravel call returns: `validate()` of the request, a form
+/// request's `validated()`, or a validator's `validate()` or `validated()`.
+pub fn validated_call_keys(
+    object: &Expr,
+    method: &Expr,
+    args: &[php_ast::owned::Arg],
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Option<crate::flow_state::KeyTaint> {
+    if let Some(rules) = laravel_validation_rules(object, method, args, ctx, db, file) {
+        return Some(validated_key_taints(rules));
+    }
+    let ExprKind::Identifier(name) = &method.kind else {
+        return None;
+    };
+    if !args.is_empty()
+        || !(name.eq_ignore_ascii_case("validated") || name.eq_ignore_ascii_case("validate"))
+    {
+        return None;
+    }
+    if let Some(rules) = validator_rules(unwrap_parens(object), db, file) {
+        return Some(validated_key_taints(rules));
+    }
+    let receiver = crate::expr::assignment::resolve_chained_receiver_type(object, ctx, db, file)?;
+    receiver.types.iter().find_map(|atom| {
+        let mir_types::Atomic::TNamedObject { fqcn, .. } = atom else {
+            return None;
+        };
+        if name.eq_ignore_ascii_case("validated") {
+            if let Some(rules) = crate::frameworks::laravel::form_request_rules(db, fqcn) {
+                return Some(rules.validated.clone());
+            }
+        }
+        crate::db::extends_or_implements(db, fqcn, LARAVEL_VALIDATOR).then(|| {
+            crate::flow_state::KeyTaint {
+                rest: Taint::ALL,
+                keys: ctx
+                    .validated_input
+                    .iter()
+                    .map(|(key, safe)| (*key, Taint::ALL.without(*safe)))
+                    .collect(),
+                spread: Taint::NONE,
+            }
+        })
+    })
+}
+
+const LARAVEL_VALIDATOR: &str = "Illuminate\\Contracts\\Validation\\Validator";
+
+/// The literal rules of `Validator::make($data, [...])` or `validator($data, [...])`.
+pub fn validator_rules<'e>(
+    call: &'e Expr,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Option<&'e Expr> {
+    match &call.kind {
+        ExprKind::StaticMethodCall(smc) => {
+            let ExprKind::Identifier(method) = &smc.method.kind else {
+                return None;
+            };
+            let class = smc.class.kind.resolve_name_ref(db, file)?;
+            is_validator_make(&class, &method.to_ascii_lowercase())
+                .then(|| validation_rules_arg(&smc.args))
+                .flatten()
+        }
+        ExprKind::FunctionCall(fc)
+            if fc
+                .name
+                .kind
+                .name_bare()
+                .is_some_and(|n| n.eq_ignore_ascii_case("validator")) =>
+        {
+            validation_rules_arg(&fc.args)
+        }
+        _ => None,
+    }
+}
+
+/// `Validator::make()` through Laravel's facade or its global alias.
+pub fn is_validator_make(class: &str, method_lower: &str) -> bool {
+    method_lower == "make"
+        && matches!(
+            class.trim_start_matches('\\'),
+            "Illuminate\\Support\\Facades\\Validator" | "Validator"
+        )
+}
+
+/// The literal rules array a validator factory takes second.
+pub fn validation_rules_arg(args: &[php_ast::owned::Arg]) -> Option<&Expr> {
+    let rules = args.get(1)?.value()?;
+    matches!(rules.kind, ExprKind::Array(_)).then_some(rules)
+}
+
 /// Taint of what a Laravel `validate()` call returns: the validated keys, each stripped of
 /// the kinds its rules make it safe for.
 pub fn validated_key_taints(rules: &Expr) -> crate::flow_state::KeyTaint {
@@ -853,6 +949,32 @@ pub fn validated_input_safe_kinds(ctx: &FlowState, key: Option<&Expr>) -> Taint 
         .iter()
         .find(|(k, _)| k.as_str() == key.as_str())
         .map_or(Taint::NONE, |(_, safe)| *safe)
+}
+
+/// A form request parameter arrives validated: remember the keys its `rules()` made safe.
+pub fn seed_form_request_rules(
+    ctx: &mut FlowState,
+    params: &[mir_codebase::DeclaredParam],
+    db: &dyn crate::db::MirDatabase,
+) {
+    for param in params {
+        let ty = ctx.get_var(param.name.as_str());
+        for atom in &ty.types {
+            let mir_types::Atomic::TNamedObject { fqcn, .. } = atom else {
+                continue;
+            };
+            let Some(rules) = crate::frameworks::laravel::form_request_rules(db, fqcn) else {
+                continue;
+            };
+            let validated = std::sync::Arc::make_mut(&mut ctx.validated_input);
+            for (key, kinds) in &rules.safe {
+                match validated.iter_mut().find(|(k, _)| k == key) {
+                    Some((_, existing)) => *existing |= *kinds,
+                    None => validated.push((*key, *kinds)),
+                }
+            }
+        }
+    }
 }
 
 /// After a Laravel validation of the request passes, remember the keys its rules made safe.
