@@ -487,6 +487,16 @@ impl CallAnalyzer {
         if crate::security::checks_trusted_hosts(ea.db, &fqcn, &method_name_lower) {
             ctx.trusted_hosts_checked = true;
         }
+        if !is_self_static_or_parent_keyword {
+            crate::taint::check_eloquent_mass_assignment(
+                ea,
+                &fqcn,
+                &method_name_lower,
+                &call.args,
+                ctx,
+                span,
+            );
+        }
         if let Some((value, kind)) =
             crate::taint::static_method_sink_value(ea.db, &fqcn, &method_name_lower, &call.args)
         {

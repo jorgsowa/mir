@@ -1551,6 +1551,69 @@ pub fn check_mass_assignment(
     }
 }
 
+/// Report every request field handed to an Eloquent method that fills attributes from it:
+/// `User::create($request->all())` on a model whose `$guarded` is empty and that lists no
+/// `$fillable`, `forceFill()` and `forceCreate()` on any model, and a query builder's `update()`
+/// or `insert()`, which never consult the model's guard. The client can then set `is_admin`.
+pub fn check_eloquent_mass_assignment(
+    ea: &mut crate::expr::ExpressionAnalyzer<'_>,
+    fqcn: &str,
+    method_lower: &str,
+    args: &[php_ast::owned::Arg],
+    ctx: &FlowState,
+    span: php_ast::Span,
+) {
+    const MODEL: &str = "Illuminate\\Database\\Eloquent\\Model";
+    let is_a = |base: &str| {
+        fqcn.eq_ignore_ascii_case(base) || crate::db::extends_or_implements(ea.db, fqcn, base)
+    };
+    let model = is_a(MODEL);
+    let builder = is_a("Illuminate\\Database\\Eloquent\\Builder")
+        || is_a("Illuminate\\Database\\Query\\Builder");
+    if !model && !builder {
+        return;
+    }
+    let index = match method_lower {
+        "forcefill" | "forcecreate" | "forcecreatequietly" => 0,
+        "update" | "insert" if builder => 0,
+        "fill" | "create" | "createquietly" | "make" | "update" if model => 0,
+        "firstorcreate" | "firstornew" | "updateorcreate" if model => 1,
+        _ => return,
+    };
+    if !method_lower.starts_with("force") && model && !unguarded_model(ea.db, fqcn) {
+        return;
+    }
+    let Some(value) = args
+        .get(index)
+        .filter(|a| a.name.is_none() && !a.unpack())
+        .and_then(|a| a.value())
+    else {
+        return;
+    };
+    if crate::security::is_whole_request(value, ctx, ea.db, &ea.file) {
+        let issue = mir_issues::IssueKind::TaintedMassAssignment {
+            target: "model attributes".to_string(),
+        };
+        ea.emit_taint(issue, span, value, Taint::ALL, ctx);
+    }
+}
+
+/// A model whose `$guarded` is empty and whose `$fillable` lists nothing, so every attribute is
+/// mass assignable.
+fn unguarded_model(db: &dyn crate::db::MirDatabase, fqcn: &str) -> bool {
+    // `None` when no class in the chain declares the property.
+    let default_is_empty = |name: &str| {
+        let (declarer, prop) =
+            crate::db::find_property_in_chain(db, crate::db::Fqcn::from_str(db, fqcn), name)?;
+        let file = db.lookup_source_file(prop.location.as_ref()?.file.as_ref())?;
+        Some(
+            crate::db::fixed_props::file_empty_array_props(db, file)
+                .contains(&(mir_types::Name::new(&declarer), mir_types::Name::new(name))),
+        )
+    };
+    default_is_empty("guarded") == Some(true) && default_is_empty("fillable") != Some(false)
+}
+
 /// Report request data written to an entry of `$_ENV` or `$_SERVER` the app reads its
 /// environment from: `$_SERVER['APP_ENV'] = $request->query->get('env')`. Entries the client
 /// already controls, such as `$_SERVER['REQUEST_URI']`, and computed keys aren't reported.

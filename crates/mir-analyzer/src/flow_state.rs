@@ -134,6 +134,8 @@ pub enum ValueOrigin {
     RegexQuoted,
     /// A path checked to hold no `..`, so it can't climb out of a directory it's appended to.
     NoDotSegments,
+    /// Every field the client sent: `$request->all()`, `$_POST`.
+    RequestArray,
     /// HTML-escaped text that still holds raw `"` and `'`: `strip_tags()`, `ENT_NOQUOTES`.
     HtmlEscapedNoQuotes,
     /// HTML-escaped text that still holds raw `'`: `ENT_COMPAT`.

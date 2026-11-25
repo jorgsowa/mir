@@ -75,6 +75,47 @@ pub(crate) fn file_fixed_private_props(
     Arc::new(fixed)
 }
 
+/// `(class, property)` of each instance property declared with `[]` as its default.
+#[salsa::tracked]
+pub(crate) fn file_empty_array_props(
+    db: &dyn MirDatabase,
+    file: SourceFile,
+) -> Arc<FxHashSet<(Name, Name)>> {
+    let path = Arc::clone(file.path(db));
+    let version = crate::db::queries::db_php_version(db);
+    let text = &file.text(db);
+    let parsed = db.batch_parse(&path, text, version).unwrap_or_else(|| {
+        Arc::new(crate::recursion::parse_for_file(
+            &path,
+            text.as_ref(),
+            version,
+        ))
+    });
+    let mut empty = FxHashSet::default();
+    crate::body_analysis::for_each_file_scope_decl(&parsed.program.stmts, &mut |stmt| {
+        let StmtKind::Class(decl) = &stmt.kind else {
+            return;
+        };
+        let Some(name) = decl.name.as_ref().and_then(|n| n.as_str()) else {
+            return;
+        };
+        let _scope = crate::db::ns_scope::enter(db, &path, stmt.span.start);
+        let class = Name::new(&crate::db::prefix_file_namespace(db, &path, name));
+        for member in decl.body.members.iter() {
+            if let ClassMemberKind::Property(p) = &member.kind {
+                let is_empty = p
+                    .default
+                    .as_ref()
+                    .is_some_and(|d| matches!(&d.kind, ExprKind::Array(items) if items.is_empty()));
+                if is_empty && !p.modifiers.is_static {
+                    empty.insert((class, Name::new(p.name.as_str().unwrap_or(""))));
+                }
+            }
+        }
+    });
+    Arc::new(empty)
+}
+
 /// Literal string values by `(class, property key)`.
 pub(crate) type LiteralProps = Arc<FxHashMap<(Name, Name), Arc<[Arc<str>]>>>;
 

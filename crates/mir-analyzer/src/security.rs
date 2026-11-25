@@ -556,6 +556,9 @@ pub(crate) fn assigned_origins(
     if is_request_input(value, ctx, db) {
         origins = origins.with(ValueOrigin::RequestInput);
     }
+    if is_whole_request(value, ctx, db, file) {
+        origins = origins.with(ValueOrigin::RequestArray);
+    }
     let checks: [(OriginCheck, ValueOrigin); 6] = [
         (is_mac_digest, ValueOrigin::MacDigest),
         (is_weak_random, ValueOrigin::WeakRandom),
@@ -709,6 +712,38 @@ fn framework_request_read(
                         &crate::util::php_ident_lowercase(method.as_ref()),
                     )
                 })
+        }
+        _ => false,
+    }
+}
+
+/// Every field the client sent, whatever their names: `$_POST`, `$request->all()`, `input()` or
+/// `post()` without a key, `except([...])`, or a variable holding one. `only([...])` picks fields.
+pub(crate) fn is_whole_request(
+    expr: &Expr,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> bool {
+    let picks_all = |method: &Expr, args: &[php_ast::owned::Arg]| match &method.kind {
+        ExprKind::Identifier(m) => match crate::util::php_ident_lowercase(m.as_ref()).as_str() {
+            "all" | "input" | "post" | "query" | "json" => args.is_empty(),
+            "except" => true,
+            _ => false,
+        },
+        _ => false,
+    };
+    match &expr.kind {
+        ExprKind::Parenthesized(inner) => is_whole_request(inner, ctx, db, file),
+        ExprKind::Variable(v) => {
+            matches!(v.trim_start_matches('$'), "_GET" | "_POST" | "_REQUEST")
+                || ctx.has_value_origin(v, ValueOrigin::RequestArray)
+        }
+        ExprKind::MethodCall(mc) | ExprKind::NullsafeMethodCall(mc) => {
+            picks_all(&mc.method, &mc.args) && reads_framework_request(expr, ctx, db, file)
+        }
+        ExprKind::StaticMethodCall(sc) => {
+            picks_all(&sc.method, &sc.args) && reads_framework_request(expr, ctx, db, file)
         }
         _ => false,
     }

@@ -2462,6 +2462,7 @@ pub(crate) fn check_receiver_sinks(
             }
         }
     }
+    crate::taint::check_eloquent_mass_assignment(ea, fqcn, method_name_lower, args, ctx, span);
     let file = ea.file.clone();
     let values = crate::security_value::Values {
         ctx,
