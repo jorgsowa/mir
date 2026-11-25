@@ -442,7 +442,10 @@ pub fn may_be_method_sink(db: &dyn crate::db::MirDatabase, fqcn: &str, method_lo
         "createtemplate" => is_a("Twig\\Environment") || is_a("Smarty") || is_a("Smarty\\Smarty"),
         "fetch" | "display" => is_a("Smarty") || is_a("Smarty\\Smarty"),
         "redirect" => is_a("Symfony\\Bundle\\FrameworkBundle\\Controller\\AbstractController"),
-        _ => mail_header_method(db, fqcn, method_lower).is_some(),
+        _ => {
+            mail_header_method(db, fqcn, method_lower).is_some()
+                || crate::security::http_client_url_param(db, fqcn, method_lower).is_some()
+        }
     }
 }
 
@@ -608,8 +611,9 @@ fn xml_with_unsafe_flags<'e>(
 }
 
 /// The value a method call sinks when only some calls are sinks: XML that `DOMDocument::loadXML()`
-/// or `XMLReader::XML()` parses with unsafe flags, or template source that Twig's
-/// `createTemplate()` or a Smarty `string:`/`eval:` resource compiles into code.
+/// or `XMLReader::XML()` parses with unsafe flags, template source that Twig's
+/// `createTemplate()` or a Smarty `string:`/`eval:` resource compiles into code, or the URL an HTTP
+/// client fetches.
 pub fn method_sink_value<'e>(
     db: &dyn crate::db::MirDatabase,
     fqcn: &str,
@@ -637,6 +641,9 @@ pub fn method_sink_value<'e>(
             .take(header)
             .map(|v| (v, SinkKind::Header))
             .collect();
+    }
+    if let Some(url) = crate::security::client_request_url(db, fqcn, method_lower, args) {
+        return vec![(url, SinkKind::Ssrf)];
     }
     if is_a("Psr\\Log\\LoggerInterface") {
         let message = match method_lower {
@@ -681,8 +688,9 @@ pub fn method_sink_value<'e>(
 }
 
 /// The first argument of a static call that runs it: template source `Blade::render($template)`
-/// compiles, a command `Process::fromShellCommandline($command)` hands to a shell, or HTML
-/// `Markup::create($html)` marks safe to print.
+/// compiles, a command `Process::fromShellCommandline($command)` hands to a shell, a statement
+/// `DB::select($sql)` runs, a URL `Http::get($url)` fetches, or HTML `Markup::create($html)` marks
+/// safe to print.
 pub fn static_method_sink_value<'e>(
     db: &dyn crate::db::MirDatabase,
     fqcn: &str,
@@ -714,6 +722,22 @@ pub fn static_method_sink_kind(
         }
         "fromshellcommandline" if is_a("Symfony\\Component\\Process\\Process") => {
             Some(SinkKind::Shell)
+        }
+        _ if fqcn.eq_ignore_ascii_case("Illuminate\\Support\\Facades\\DB")
+            && LARAVEL_CONNECTION_SQL.contains(&method_lower) =>
+        {
+            Some(SinkKind::Sql)
+        }
+        // Models forward static calls to a fresh query builder: `User::whereRaw($sql)`.
+        _ if LARAVEL_BUILDER_RAW.contains(&method_lower)
+            && is_a("Illuminate\\Database\\Eloquent\\Model") =>
+        {
+            Some(SinkKind::Sql)
+        }
+        "get" | "post" | "put" | "patch" | "delete" | "head"
+            if fqcn.eq_ignore_ascii_case("Illuminate\\Support\\Facades\\Http") =>
+        {
+            Some(SinkKind::Ssrf)
         }
         // Drupal renders markup objects without escaping.
         "create" if is_a("Drupal\\Component\\Render\\MarkupInterface") => Some(SinkKind::Html),
@@ -834,13 +858,43 @@ pub fn output_stays_out_of_response(
     }
 }
 
-/// Return the sink kind for a *method* call on a known OOP database wrapper —
-/// `$pdo->query($sql)`, `$mysqli->prepare($sql)` — the dominant modern PHP
-/// idiom over the procedural `mysqli_query()` style `classify_sink` covers.
-/// Matches the class itself or any subclass (a custom `Database extends PDO`
-/// is just as much a sink).
 /// Database classes of PHP frameworks, with the methods taking an SQL statement first.
 const FRAMEWORK_SQL_METHODS: &[(&str, &[&str])] = &[
+    (
+        "Doctrine\\DBAL\\Connection",
+        &[
+            "query",
+            "exec",
+            "prepare",
+            "executequery",
+            "executestatement",
+            "executeupdate",
+            "fetchone",
+            "fetchassociative",
+            "fetchnumeric",
+            "fetchallassociative",
+            "fetchallnumeric",
+            "fetchallkeyvalue",
+            "fetchallassociativeindexed",
+            "fetchfirstcolumn",
+            "iterateassociative",
+            "iteratenumeric",
+            "iteratecolumn",
+        ],
+    ),
+    (
+        "Illuminate\\Database\\ConnectionInterface",
+        LARAVEL_CONNECTION_SQL,
+    ),
+    ("Illuminate\\Database\\Query\\Builder", LARAVEL_BUILDER_RAW),
+    (
+        "Illuminate\\Database\\Eloquent\\Builder",
+        LARAVEL_BUILDER_RAW,
+    ),
+    (
+        "Illuminate\\Database\\Eloquent\\Relations\\Relation",
+        LARAVEL_BUILDER_RAW,
+    ),
     ("yii\\db\\Connection", &["createcommand"]),
     ("yii\\db\\Command", &["setsql", "setrawsql"]),
     (
@@ -855,6 +909,35 @@ const FRAMEWORK_SQL_METHODS: &[(&str, &[&str])] = &[
     ),
     ("Joomla\\Database\\DatabaseDriver", &["setquery"]),
     ("JDatabaseDriver", &["setquery"]),
+];
+
+/// Laravel connection methods taking a raw statement first, also reached as `DB::select()`.
+const LARAVEL_CONNECTION_SQL: &[&str] = &[
+    "select",
+    "selectone",
+    "selectfromwriteconnection",
+    "selectresultsets",
+    "scalar",
+    "cursor",
+    "statement",
+    "affectingstatement",
+    "unprepared",
+    "insert",
+    "update",
+    "delete",
+    "raw",
+];
+
+/// Laravel query builder clauses taking raw SQL first: `$query->whereRaw($sql, $bindings)`.
+const LARAVEL_BUILDER_RAW: &[&str] = &[
+    "selectraw",
+    "fromraw",
+    "whereraw",
+    "orwhereraw",
+    "havingraw",
+    "orhavingraw",
+    "orderbyraw",
+    "groupbyraw",
 ];
 
 /// A Joomla query builder clause, whose SQL text starts outside quotes: `$query->order($sql)`.
@@ -892,106 +975,31 @@ const JOOMLA_QUERY_CLAUSES: &[&str] = &[
     "outerjoin",
 ];
 
+/// The sink kind of a method call on a database or XPath class, matching subclasses too: a
+/// custom `Database extends PDO` is as much a sink.
 pub fn classify_method_sink(
     db: &dyn crate::db::MirDatabase,
     fqcn: &str,
     method_name: &str,
 ) -> Option<SinkKind> {
     let method = crate::util::php_ident_lowercase(method_name);
-    if !matches!(
-        method.as_str(),
-        "query"
-            | "exec"
-            | "prepare"
-            | "real_query"
-            | "multi_query"
-            | "evaluate"
-            | "xpath"
-            | "execute_query"
-            | "querysingle"
-            | "executequery"
-            | "executestatement"
-            | "executeupdate"
-            | "fetchone"
-            | "fetchassociative"
-            | "fetchnumeric"
-            | "fetchallassociative"
-            | "fetchallnumeric"
-            | "fetchallkeyvalue"
-            | "fetchallassociativeindexed"
-            | "fetchfirstcolumn"
-            | "iterateassociative"
-            | "iteratenumeric"
-            | "iteratecolumn"
-            | "createcommand"
-            | "setsql"
-            | "setrawsql"
-            | "simplequery"
-            | "simple_query"
-            | "setquery"
-            | "createstatement"
-            | "execute"
-            | "get_var"
-            | "get_row"
-            | "get_col"
-            | "get_results"
-            | "insert"
-            | "replace"
-            | "update"
-            | "delete"
-            | "_insert_replace_helper"
-    ) && !JOOMLA_QUERY_CLAUSES.contains(&method.as_str())
-    {
-        return None;
-    }
-    let is_a = |base: &str| {
-        fqcn.eq_ignore_ascii_case(base) || crate::db::extends_or_implements(db, fqcn, base)
-    };
-
-    if is_a("PDO") && matches!(method.as_str(), "query" | "exec" | "prepare") {
-        return Some(SinkKind::Sql);
-    }
-    // WordPress: `prepare()` escapes its placeholder values, not the statement around them, and
-    // the write helpers take the table first.
-    if crate::frameworks::wordpress::is_sql_statement_method(db, fqcn, &method) {
-        return Some(SinkKind::Sql);
-    }
-    if is_a("mysqli")
-        && matches!(
-            method.as_str(),
-            "query" | "prepare" | "real_query" | "multi_query" | "execute_query"
-        )
-    {
-        return Some(SinkKind::Sql);
-    }
-    if is_a("mysqli_stmt") && method == "prepare" {
-        return Some(SinkKind::Sql);
-    }
-    if is_a("SQLite3")
-        && matches!(
-            method.as_str(),
-            "query" | "exec" | "prepare" | "querysingle"
-        )
-    {
-        return Some(SinkKind::Sql);
-    }
-    if is_a("Doctrine\\DBAL\\Connection")
+    let method = method.as_str();
+    let framework_method = FRAMEWORK_SQL_METHODS
+        .iter()
+        .any(|(_, methods)| methods.contains(&method));
+    if !framework_method
+        && !JOOMLA_QUERY_CLAUSES.contains(&method)
         && !matches!(
-            method.as_str(),
-            "real_query"
+            method,
+            "query"
+                | "exec"
+                | "prepare"
+                | "real_query"
                 | "multi_query"
                 | "evaluate"
                 | "xpath"
                 | "execute_query"
                 | "querysingle"
-                | "createcommand"
-                | "setsql"
-                | "setrawsql"
-                | "simplequery"
-                | "simple_query"
-                | "setquery"
-                | "createstatement"
-                | "execute"
                 | "get_var"
                 | "get_row"
                 | "get_col"
@@ -1002,18 +1010,43 @@ pub fn classify_method_sink(
                 | "delete"
                 | "_insert_replace_helper"
         )
-        && !JOOMLA_QUERY_CLAUSES.contains(&method.as_str())
     {
+        return None;
+    }
+    let is_a = |base: &str| {
+        fqcn.eq_ignore_ascii_case(base) || crate::db::extends_or_implements(db, fqcn, base)
+    };
+
+    if is_a("PDO") && matches!(method, "query" | "exec" | "prepare") {
+        return Some(SinkKind::Sql);
+    }
+    // WordPress: `prepare()` escapes its placeholder values, not the statement around them, and
+    // the write helpers take the table first.
+    if crate::frameworks::wordpress::is_sql_statement_method(db, fqcn, method) {
+        return Some(SinkKind::Sql);
+    }
+    if is_a("mysqli")
+        && matches!(
+            method,
+            "query" | "prepare" | "real_query" | "multi_query" | "execute_query"
+        )
+    {
+        return Some(SinkKind::Sql);
+    }
+    if is_a("mysqli_stmt") && method == "prepare" {
+        return Some(SinkKind::Sql);
+    }
+    if is_a("SQLite3") && matches!(method, "query" | "exec" | "prepare" | "querysingle") {
         return Some(SinkKind::Sql);
     }
     let framework_sql = FRAMEWORK_SQL_METHODS
         .iter()
-        .any(|(class, methods)| methods.contains(&method.as_str()) && is_a(class))
-        || is_joomla_query_clause(db, fqcn, &method);
+        .any(|(class, methods)| methods.contains(&method) && is_a(class))
+        || is_joomla_query_clause(db, fqcn, method);
     if framework_sql {
         return Some(SinkKind::Sql);
     }
-    if is_a("DOMXPath") && matches!(method.as_str(), "query" | "evaluate") {
+    if is_a("DOMXPath") && matches!(method, "query" | "evaluate") {
         return Some(SinkKind::Xpath);
     }
     if is_a("SimpleXMLElement") && method == "xpath" {

@@ -1003,10 +1003,15 @@ pub fn expr_taint(
             {
                 return operand(prefix) | operand(&op.right) | operand(name).without(Taint::SQL);
             }
-            let taint = operand(&op.left) | operand(&op.right);
             if !concat {
-                return taint;
+                return operand(&op.left) | operand(&op.right);
             }
+            let right = if has_url_query_delimiter(&op.left) {
+                operand(&op.right).without(Taint::SSRF)
+            } else {
+                operand(&op.right)
+            };
+            let taint = operand(&op.left) | right;
             let taint = if starts_with_fixed_url_origin(&op.left, ctx, db, file) {
                 taint.without(Taint::SSRF | Taint::FILE)
             } else {
@@ -1038,13 +1043,20 @@ pub fn expr_taint(
 
         ExprKind::InterpolatedString(_) | ExprKind::Heredoc(_) | ExprKind::ShellExec(_) => {
             use crate::ast_ext::StringPartsExt;
+            let mut in_query = false;
             let taint = expr
                 .kind
                 .string_parts()
                 .iter()
                 .fold(Taint::NONE, |acc, p| match p {
+                    StringPart::Expr(e) if in_query => {
+                        acc | stringified_taint(e, ctx, db, file).without(Taint::SSRF)
+                    }
                     StringPart::Expr(e) => acc | stringified_taint(e, ctx, db, file),
-                    StringPart::Literal(_) => acc,
+                    StringPart::Literal(l) => {
+                        in_query |= l.as_str().contains(['?', '#']);
+                        acc
+                    }
                     _ => acc,
                 });
             if matches!(expr.kind, ExprKind::ShellExec(_)) {
@@ -1222,9 +1234,30 @@ pub fn expr_taint(
                     return Taint::NONE;
                 }
                 if let Some(text) = format_text_args(&lower_name, &fc.args) {
-                    let taint = text
-                        .into_iter()
-                        .fold(Taint::NONE, |acc, e| acc | expr_taint(e, ctx, db, file));
+                    let before_query = match fc.args.first().and_then(|a| a.value()) {
+                        Some(Expr {
+                            kind: ExprKind::String(format),
+                            ..
+                        }) if lower_name == "sprintf" => {
+                            sprintf_values_before_url_query(format.as_str())
+                        }
+                        _ => None,
+                    };
+                    let value_index = |e: &Expr| {
+                        fc.args
+                            .iter()
+                            .skip(1)
+                            .position(|a| a.value().is_some_and(|v| std::ptr::eq(v, e)))
+                    };
+                    let taint = text.into_iter().fold(Taint::NONE, |acc, e| {
+                        let taint = expr_taint(e, ctx, db, file);
+                        match (before_query, value_index(e)) {
+                            (Some(before), Some(index)) if index >= before => {
+                                acc | taint.without(Taint::SSRF)
+                            }
+                            _ => acc | taint,
+                        }
+                    });
                     return if starts_with_fixed_url_origin(expr, ctx, db, file) {
                         taint.without(Taint::SSRF | Taint::FILE)
                     } else {

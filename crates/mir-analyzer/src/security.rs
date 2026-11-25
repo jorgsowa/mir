@@ -1997,28 +1997,42 @@ fn is_unescaped_request_value(
 }
 
 /// The URL argument of an outgoing HTTP request made through a client library: Symfony's
-/// `HttpClientInterface::request($method, $url)` or Guzzle's `request()` and `get()`.
+/// `HttpClientInterface::request($method, $url)`, Guzzle's `request()` and `get()`, or Laravel's
+/// `Http::withToken($t)->get($url)`.
 pub(crate) fn client_request_url<'a>(
     db: &dyn crate::db::MirDatabase,
     fqcn: &str,
     method_lower: &str,
     args: &'a [Arg],
 ) -> Option<&'a Expr> {
+    let (index, names) = http_client_url_param(db, fqcn, method_lower)?;
+    names.iter().find_map(|name| arg(args, index, name))
+}
+
+/// The position and possible names of the URL parameter of an HTTP client method.
+pub(crate) fn http_client_url_param(
+    db: &dyn crate::db::MirDatabase,
+    fqcn: &str,
+    method_lower: &str,
+) -> Option<(usize, &'static [&'static str])> {
     let is_a = |base: &str| {
         fqcn.eq_ignore_ascii_case(base) || crate::db::extends_or_implements(db, fqcn, base)
     };
+    let laravel = || is_a("Illuminate\\Http\\Client\\PendingRequest");
     match method_lower {
         "request" | "requestasync"
             if is_a("Symfony\\Contracts\\HttpClient\\HttpClientInterface")
                 || is_a("GuzzleHttp\\ClientInterface") =>
         {
-            arg(args, 1, "url").or_else(|| arg(args, 1, "uri"))
+            Some((1, &["url", "uri"]))
         }
         "get" | "post" | "put" | "patch" | "delete" | "head" | "options"
             if is_a("GuzzleHttp\\ClientInterface") =>
         {
-            arg(args, 0, "uri")
+            Some((0, &["uri"]))
         }
+        "get" | "post" | "put" | "patch" | "delete" | "head" if laravel() => Some((0, &["url"])),
+        "send" if laravel() => Some((1, &["url"])),
         _ => None,
     }
 }

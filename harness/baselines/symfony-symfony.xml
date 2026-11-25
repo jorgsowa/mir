@@ -1116,6 +1116,14 @@
       <code><![CDATA[return $this->surrogate;]]></code>
     </NullableReturnStatement>
   </file>
+  <file src="src/Symfony/Component/HttpKernel/HttpClientKernel.php">
+    <TaintedSsrf>
+      <code><![CDATA[$this->client->request($request->getMethod(), $request->getUri(), [
+            'headers' => $headers,
+            'body' => $body,
+        ] + $request->attributes->get('http_client_options', []))]]></code>
+    </TaintedSsrf>
+  </file>
   <file src="src/Symfony/Component/HttpKernel/HttpKernel.php">
     <NullableReturnStatement>
       <code><![CDATA[return $response;]]></code>

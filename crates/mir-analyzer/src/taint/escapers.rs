@@ -366,6 +366,36 @@ pub fn starts_with_fixed_url_origin(
     }
 }
 
+/// Whether a concatenation's literal text holds a `?` or `#`: what is appended after it lands
+/// in the URL's query or fragment, where it can't change the host.
+pub fn has_url_query_delimiter(expr: &Expr) -> bool {
+    let is_delimited = |text: &str| text.contains(['?', '#']);
+    match &expr.kind {
+        ExprKind::String(s) => is_delimited(s.as_str()),
+        ExprKind::Parenthesized(inner) => has_url_query_delimiter(inner),
+        ExprKind::Binary(b) if matches!(b.op, php_ast::ast::BinaryOp::Concat) => {
+            has_url_query_delimiter(&b.left) || has_url_query_delimiter(&b.right)
+        }
+        ExprKind::InterpolatedString(_) | ExprKind::Heredoc(_) => {
+            crate::ast_ext::StringPartsExt::string_parts(&expr.kind)
+                .iter()
+                .any(|part| matches!(part, StringPart::Literal(l) if is_delimited(l.as_str())))
+        }
+        _ => false,
+    }
+}
+
+/// How many values a `sprintf()` format places before its first `?` or `#`; the rest land in the
+/// URL's query or fragment.
+pub fn sprintf_values_before_url_query(format: &str) -> Option<usize> {
+    let end = format.find(['?', '#'])?;
+    if format.contains('$') {
+        return None;
+    }
+    let head = format[..end].replace("%%", "");
+    Some(head.matches('%').count())
+}
+
 /// Taint kinds a decoding builtin restores on already-tainted input.
 pub(super) fn unescaped_kinds(fn_name_lower: &str) -> Option<Taint> {
     Some(match fn_name_lower {
