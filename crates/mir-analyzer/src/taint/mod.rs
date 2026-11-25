@@ -20,16 +20,21 @@ use crate::flow_state::FlowState;
 /// parameter's, or a property's, guard's or array element's past the
 /// parameters, so a sanitizer applied to it is remembered per label. Slots are
 /// packed nine to a word, none straddling the two.
+///
+/// [`Taint::SQL_UNQUOTED`] doesn't fit in the words, so `unquoted_sql` holds it with one bit per
+/// slot, slot 0 first.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Taint {
     low: u128,
     high: u128,
+    unquoted_sql: u32,
 }
 
 const KIND_BITS: u32 = 14;
 const KIND_MASK: u128 = (1 << KIND_BITS) - 1;
 const SLOTS_PER_WORD: u32 = 9;
 pub const MAX_TRACKED_PARAMS: usize = 17;
+const ALL_SLOTS: u32 = (1 << (MAX_TRACKED_PARAMS + 1)) - 1;
 
 /// `kinds` copied into every slot of a word.
 const fn replicate_word(kinds: u128) -> u128 {
@@ -43,28 +48,45 @@ const fn replicate_word(kinds: u128) -> u128 {
     out
 }
 
+/// The `unquoted_sql` bits of every slot when `kinds` holds the kind, else none.
+const fn replicate_unquoted(kinds: Taint) -> u32 {
+    if kinds.unquoted_sql & 1 != 0 {
+        ALL_SLOTS
+    } else {
+        0
+    }
+}
+
 /// `kinds` in slot `slot`, the source slot being 0.
-const fn in_slot(slot: u32, kinds: u128) -> Taint {
-    let kinds = kinds & KIND_MASK;
+const fn in_slot(slot: u32, kinds: Taint) -> Taint {
+    let words = kinds.low & KIND_MASK;
+    let unquoted_sql = (kinds.unquoted_sql & 1) << slot;
     if slot < SLOTS_PER_WORD {
         Taint {
-            low: kinds << (slot * KIND_BITS),
+            low: words << (slot * KIND_BITS),
             high: 0,
+            unquoted_sql,
         }
     } else {
         Taint {
             low: 0,
-            high: kinds << ((slot - SLOTS_PER_WORD) * KIND_BITS),
+            high: words << ((slot - SLOTS_PER_WORD) * KIND_BITS),
+            unquoted_sql,
         }
     }
 }
 
 /// Kinds held in slot `slot`, the source slot being 0.
-const fn slot_kinds(taint: Taint, slot: u32) -> u128 {
-    if slot < SLOTS_PER_WORD {
+const fn slot_kinds(taint: Taint, slot: u32) -> Taint {
+    let low = if slot < SLOTS_PER_WORD {
         (taint.low >> (slot * KIND_BITS)) & KIND_MASK
     } else {
         (taint.high >> ((slot - SLOTS_PER_WORD) * KIND_BITS)) & KIND_MASK
+    };
+    Taint {
+        low,
+        high: 0,
+        unquoted_sql: (taint.unquoted_sql >> slot) & 1,
     }
 }
 
@@ -72,13 +94,31 @@ const fn kind(bit: u32) -> Taint {
     Taint {
         low: 1 << bit,
         high: 0,
+        unquoted_sql: 0,
     }
 }
 
 impl Taint {
-    pub const NONE: Taint = Taint { low: 0, high: 0 };
+    pub const NONE: Taint = Taint {
+        low: 0,
+        high: 0,
+        unquoted_sql: 0,
+    };
     pub const HTML: Taint = kind(0);
-    pub const SQL: Taint = kind(1);
+    /// Unsafe in SQL: [`Taint::SQL_QUOTED`] and [`Taint::SQL_UNQUOTED`]. Removing it removes both.
+    pub const SQL: Taint = Taint {
+        low: 1 << 1,
+        high: 0,
+        unquoted_sql: 1,
+    };
+    /// Unsafe inside a quoted SQL literal; quote escaping (`addslashes()`) removes only this.
+    pub const SQL_QUOTED: Taint = kind(1);
+    /// Unsafe in SQL outside quotes, where escaping quotes doesn't help: `id = $x`.
+    pub const SQL_UNQUOTED: Taint = Taint {
+        low: 0,
+        high: 0,
+        unquoted_sql: 1,
+    };
     pub const SHELL: Taint = kind(2);
     pub const HEADER: Taint = kind(3);
     pub const COOKIE: Taint = kind(4);
@@ -95,14 +135,17 @@ impl Taint {
     pub const ALL: Taint = Taint {
         low: KIND_MASK,
         high: 0,
+        unquoted_sql: 1,
     };
 
     pub const fn is_empty(self) -> bool {
-        self.low == 0 && self.high == 0
+        self.low == 0 && self.high == 0 && self.unquoted_sql == 0
     }
 
     pub const fn intersects(self, other: Taint) -> bool {
-        self.low & other.low != 0 || self.high & other.high != 0
+        self.low & other.low != 0
+            || self.high & other.high != 0
+            || self.unquoted_sql & other.unquoted_sql != 0
     }
 
     /// Remove `kinds` from the source slot and every parameter slot.
@@ -111,6 +154,7 @@ impl Taint {
         Taint {
             low: self.low & !mask,
             high: self.high & !mask,
+            unquoted_sql: self.unquoted_sql & !replicate_unquoted(kinds),
         }
     }
 
@@ -120,6 +164,7 @@ impl Taint {
         Taint {
             low: self.low & mask,
             high: self.high & mask,
+            unquoted_sql: self.unquoted_sql & replicate_unquoted(kinds),
         }
     }
 
@@ -127,8 +172,8 @@ impl Taint {
     pub fn restore(self, kinds: Taint) -> Taint {
         let mut out = self;
         for slot in 0..=MAX_TRACKED_PARAMS as u32 {
-            if slot_kinds(self, slot) != 0 {
-                out |= in_slot(slot, kinds.low);
+            if !slot_kinds(self, slot).is_empty() {
+                out |= in_slot(slot, kinds);
             }
         }
         out
@@ -139,6 +184,7 @@ impl Taint {
         Taint {
             low: self.low & !KIND_MASK,
             high: self.high,
+            unquoted_sql: self.unquoted_sql & !1,
         }
     }
 
@@ -147,12 +193,13 @@ impl Taint {
         Taint {
             low: self.low & KIND_MASK,
             high: 0,
+            unquoted_sql: self.unquoted_sql & 1,
         }
     }
 
     /// The label seeded into parameter `index` for summary analysis.
     pub const fn param(index: usize) -> Taint {
-        in_slot(index as u32 + 1, KIND_MASK)
+        in_slot(index as u32 + 1, Taint::ALL)
     }
 
     /// This value without parameter `index`'s label.
@@ -162,15 +209,12 @@ impl Taint {
 
     /// Kinds of parameter `index`'s label this value still carries.
     pub const fn param_kinds(self, index: usize) -> Taint {
-        Taint {
-            low: slot_kinds(self, index as u32 + 1),
-            high: 0,
-        }
+        slot_kinds(self, index as u32 + 1)
     }
 
     /// `kinds` in label slot `slot`.
     pub const fn label(slot: usize, kinds: Taint) -> Taint {
-        in_slot(slot as u32 + 1, kinds.low)
+        in_slot(slot as u32 + 1, kinds)
     }
 
     /// Every kind of each label slot this value carries.
@@ -184,6 +228,7 @@ impl Taint {
         Taint {
             low: self.low & other.low,
             high: self.high & other.high,
+            unquoted_sql: self.unquoted_sql & other.unquoted_sql,
         }
     }
 
@@ -191,7 +236,13 @@ impl Taint {
         Taint {
             low: self.low & !other.low,
             high: self.high & !other.high,
+            unquoted_sql: self.unquoted_sql & !other.unquoted_sql,
         }
+    }
+
+    /// Quote-escaped: unsafe outside SQL quotes only.
+    pub const fn is_sql_quote_escaped(self) -> bool {
+        self.intersects(Taint::SQL_UNQUOTED) && !self.intersects(Taint::SQL_QUOTED)
     }
 }
 
@@ -201,6 +252,7 @@ impl std::ops::BitOr for Taint {
         Taint {
             low: self.low | rhs.low,
             high: self.high | rhs.high,
+            unquoted_sql: self.unquoted_sql | rhs.unquoted_sql,
         }
     }
 }
@@ -209,6 +261,7 @@ impl std::ops::BitOrAssign for Taint {
     fn bitor_assign(&mut self, rhs: Taint) {
         self.low |= rhs.low;
         self.high |= rhs.high;
+        self.unquoted_sql |= rhs.unquoted_sql;
     }
 }
 

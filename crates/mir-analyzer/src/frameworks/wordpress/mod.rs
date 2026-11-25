@@ -52,7 +52,7 @@ pub(crate) fn sanitized_kinds(db: &dyn MirDatabase, fn_name_lower: &str) -> Opti
         "esc_url_raw" | "sanitize_url" => Taint::HEADER | Taint::COOKIE,
         "sanitize_text_field" | "sanitize_user" => Taint::HTML | Taint::HEADER | Taint::COOKIE,
         "sanitize_email" => Taint::HEADER | Taint::COOKIE,
-        "esc_sql" => Taint::SQL,
+        "esc_sql" => Taint::SQL_QUOTED,
         // Keeps URL characters only, and only http(s) URLs to hosts the site allows.
         "wp_validate_redirect" => Taint::HTML | Taint::HEADER | Taint::COOKIE | Taint::SSRF,
         // Core hooks `sanitize_title_with_dashes` onto the `sanitize_title` filter.
@@ -66,11 +66,6 @@ pub(crate) fn sanitized_kinds(db: &dyn MirDatabase, fn_name_lower: &str) -> Opti
         _ => return None,
     };
     active(db).then_some(kinds)
-}
-
-/// `esc_sql()` escapes quotes only, so its result is safe only between quotes.
-pub(crate) fn is_quote_escaper(db: &dyn MirDatabase, fn_name_lower: &str) -> bool {
-    fn_name_lower == "esc_sql" && active(db)
 }
 
 /// `sanitize_file_name()` keeps the client's extension; `wp_check_filetype()` checks it.
@@ -219,7 +214,8 @@ pub(crate) fn wpdb_method_kinds(
 ) -> Option<Taint> {
     let kinds = match method_lower {
         // The statement's own taint is reported at the call; values become quoted literals.
-        "prepare" | "_escape" | "escape" | "_real_escape" => Taint::SQL,
+        "prepare" => Taint::SQL,
+        "_escape" | "escape" | "_real_escape" => Taint::SQL_QUOTED,
         // Rows come from the database, not from the statement.
         "query"
         | "get_var"

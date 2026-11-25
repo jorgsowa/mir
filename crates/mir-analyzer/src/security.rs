@@ -531,7 +531,7 @@ pub(crate) fn assigned_origins(
             origins = origins.with(ValueOrigin::CookieInput);
         }
     }
-    if let Some(origin) = crate::taint::assigned_value_origin(value, db) {
+    if let Some(origin) = crate::taint::assigned_value_origin(value) {
         origins = origins.with(origin);
     }
     if reads_cookie(value) {
@@ -1259,57 +1259,6 @@ fn is_shell_escaped(expr: &Expr, ctx: &FlowState) -> bool {
 // SQL quoting
 // ---------------------------------------------------------------------------
 
-/// Escapers that only escape quote characters, so their result is safe only between quotes.
-const SQL_QUOTE_ESCAPERS: &[&str] = &[
-    "addslashes",
-    "mysqli_real_escape_string",
-    "mysqli_escape_string",
-    "mysql_real_escape_string",
-    "mysql_escape_string",
-    "pg_escape_string",
-    "sqlite_escape_string",
-    "db2_escape_string",
-];
-
-/// An `addslashes()`-like call, or `$mysqli->real_escape_string()`.
-pub(crate) fn is_sql_quote_escape_call(expr: &Expr, db: &dyn crate::db::MirDatabase) -> bool {
-    match &expr.kind {
-        ExprKind::FunctionCall(fc) => {
-            named_one_of(&fc.name, SQL_QUOTE_ESCAPERS)
-                || fc.name.kind.name_bare().is_some_and(|n| {
-                    crate::frameworks::wordpress::is_quote_escaper(db, &n.to_ascii_lowercase())
-                })
-        }
-        ExprKind::MethodCall(mc) => matches!(&mc.method.kind,
-            ExprKind::Identifier(m) if m.eq_ignore_ascii_case("real_escape_string")
-                || m.eq_ignore_ascii_case("escape_string")),
-        _ => false,
-    }
-}
-
-/// Whether `value` is quote-escaped: an escaping call, Joomla's `$db->escape()`, or a variable
-/// assigned an escaping call.
-fn is_sql_quote_escaped(
-    value: &Expr,
-    ctx: &FlowState,
-    db: &dyn crate::db::MirDatabase,
-    file: &str,
-) -> bool {
-    match &value.kind {
-        ExprKind::Variable(name) => ctx.has_value_origin(name, ValueOrigin::SqlQuoteEscaped),
-        ExprKind::MethodCall(mc) if matches!(&mc.method.kind, ExprKind::Identifier(m) if m.eq_ignore_ascii_case("escape")) => {
-            crate::expr::assignment::resolve_chained_receiver_type(&mc.object, ctx, db, file)
-                .is_some_and(|ty| {
-                    ty.types.iter().any(|atom| {
-                        matches!(atom, mir_types::Atomic::TNamedObject { fqcn, .. }
-                            if crate::taint::is_joomla_database_driver(db, fqcn))
-                    })
-                })
-        }
-        _ => is_sql_quote_escape_call(value, db),
-    }
-}
-
 /// Report quote-escaped request data that starts a query builder clause or follows clause text
 /// not opening a quote: `$query->order($db->escape($_GET['o']))`. SQL-looking text is left to
 /// [`check_unquoted_sql_escape`], which checks each concatenation.
@@ -1340,10 +1289,9 @@ pub(crate) fn check_unquoted_clause_escape(
             Some(CommandPart::Value(_)) => false,
         };
         if unquoted
-            && is_sql_quote_escaped(value, ctx, ea.db, &ea.file)
-            && !crate::taint::expr_taint(value, ctx, ea.db, &ea.file)
+            && crate::taint::expr_taint(value, ctx, ea.db, &ea.file)
                 .concrete()
-                .is_empty()
+                .is_sql_quote_escaped()
         {
             ea.emit(
                 mir_issues::IssueKind::UnquotedSqlEscape,
@@ -1391,11 +1339,49 @@ pub(crate) fn check_unquoted_sql_escape(
         else {
             continue;
         };
-        if is_sql_quote_escaped(value, ctx, ea.db, &ea.file)
-            && opens_unquoted_sql_value(before)
-            && !crate::taint::expr_taint(value, ctx, ea.db, &ea.file)
+        if opens_unquoted_sql_value(before)
+            && crate::taint::expr_taint(value, ctx, ea.db, &ea.file)
                 .concrete()
-                .is_empty()
+                .is_sql_quote_escaped()
+        {
+            ea.emit(
+                mir_issues::IssueKind::UnquotedSqlEscape,
+                mir_issues::Severity::Warning,
+                value.span,
+            );
+        }
+    }
+}
+
+/// Report a quote-escaped `%s` argument of `sprintf()` that follows SQL text not opening a quote:
+/// `sprintf("SELECT * FROM t WHERE id = %s", addslashes($_GET['id']))`.
+pub(crate) fn check_unquoted_sql_format(
+    ea: &mut crate::expr::ExpressionAnalyzer<'_>,
+    args: &[php_ast::owned::Arg],
+    ctx: &FlowState,
+) {
+    let mut parts = Vec::new();
+    if !crate::taint::literal_format_parts(args, &mut parts) {
+        return;
+    }
+    let text: String = parts
+        .iter()
+        .filter_map(|p| match p {
+            CommandPart::Text(t) => Some(*t),
+            CommandPart::Value(_) => None,
+        })
+        .collect();
+    if !looks_like_sql(&text) {
+        return;
+    }
+    for pair in parts.windows(2) {
+        let [CommandPart::Text(before), CommandPart::Value(value)] = pair else {
+            continue;
+        };
+        if opens_unquoted_sql_value(before)
+            && crate::taint::expr_taint(value, ctx, ea.db, &ea.file)
+                .concrete()
+                .is_sql_quote_escaped()
         {
             ea.emit(
                 mir_issues::IssueKind::UnquotedSqlEscape,

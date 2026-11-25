@@ -39,7 +39,8 @@ pub(super) fn annotated_param_sinks(
                 param: params
                     .iter()
                     .position(|p| p.name.as_ref() == name.as_ref())?,
-                kinds: taint_sink_kind(kind),
+                // A quoted literal is the safe place for quote-escaped text.
+                kinds: taint_sink_kind(kind).difference(Taint::SQL_UNQUOTED),
                 issue: taint_sink_issue(kind),
                 via: None,
                 at: None,
@@ -193,7 +194,7 @@ impl SinkKind {
     pub fn taint(self) -> Taint {
         match self {
             SinkKind::Html => Taint::HTML,
-            SinkKind::Sql => Taint::SQL,
+            SinkKind::Sql => Taint::SQL_QUOTED,
             SinkKind::Shell => Taint::SHELL,
             SinkKind::File => Taint::FILE,
             SinkKind::Unserialize => Taint::UNSERIALIZE,
@@ -1341,13 +1342,10 @@ pub fn reaches_sink(
 /// The origin a value has, if it is `fopen()` on a literal path naming a file (not an output
 /// stream like `php://output`), a `realpath()`, `escapeshellarg()` or `preg_quote()` result, or a
 /// client socket.
-pub fn assigned_value_origin(value: &Expr, db: &dyn crate::db::MirDatabase) -> Option<ValueOrigin> {
+pub fn assigned_value_origin(value: &Expr) -> Option<ValueOrigin> {
     let mut value = unwrap_parens(value);
     while let ExprKind::ErrorSuppress(inner) = &value.kind {
         value = unwrap_parens(inner);
-    }
-    if crate::security::is_sql_quote_escape_call(value, db) {
-        return Some(ValueOrigin::SqlQuoteEscaped);
     }
     if let Some(quotes) = crate::security::html_escape_call_quotes(value) {
         return Some(quotes.origin());
@@ -1794,6 +1792,24 @@ fn shell_command_parts<'e>(
         }
         _ => crate::security::command_parts(expr, out),
     }
+}
+
+/// The parts of `sprintf()` arguments whose format is a literal string, without named or
+/// unpacked arguments. Returns whether they could be split.
+pub(crate) fn literal_format_parts<'e>(
+    args: &'e [php_ast::owned::Arg],
+    out: &mut Vec<crate::security::CommandPart<'e>>,
+) -> bool {
+    if args.iter().any(|a| a.unpack() || a.name.is_some()) {
+        return false;
+    }
+    let Some(ExprKind::String(format)) = args.first().and_then(|a| a.value()).map(|f| &f.kind)
+    else {
+        return false;
+    };
+    let values: Vec<&Expr> = args[1..].iter().filter_map(|a| a.value()).collect();
+    format_parts(format.as_str(), &values, out);
+    true
 }
 
 /// The literal text and `%s` arguments of a `sprintf()` format; other conversions print a number.

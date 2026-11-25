@@ -616,6 +616,9 @@ impl CallAnalyzer {
         }
 
         crate::security::check_builtin_call(ea, &fn_name_lower, &call.args, ctx, span);
+        if fn_name_lower == "sprintf" {
+            crate::security::check_unquoted_sql_format(ea, &call.args, ctx);
+        }
         crate::frameworks::wordpress::check_hook_registration(
             ea,
             &fn_name_lower,

@@ -134,8 +134,6 @@ pub enum ValueOrigin {
     RegexQuoted,
     /// A path checked to hold no `..`, so it can't climb out of a directory it's appended to.
     NoDotSegments,
-    /// An `addslashes()` or `mysqli_real_escape_string()` result, safe only inside SQL quotes.
-    SqlQuoteEscaped,
     /// HTML-escaped text that still holds raw `"` and `'`: `strip_tags()`, `ENT_NOQUOTES`.
     HtmlEscapedNoQuotes,
     /// HTML-escaped text that still holds raw `'`: `ENT_COMPAT`.

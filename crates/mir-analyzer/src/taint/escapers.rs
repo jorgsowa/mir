@@ -229,18 +229,17 @@ fn named_filter_taint(
 pub(super) fn sanitized_kinds(fn_name_lower: &str) -> Option<Taint> {
     Some(match fn_name_lower {
         "htmlspecialchars" | "htmlentities" | "strip_tags" => Taint::HTML,
+        // Quotes are escaped, not added: safe only inside an SQL literal.
         "addslashes"
         | "mysqli_real_escape_string"
         | "mysqli_escape_string"
-        | "mysqli_quote_string"
         | "mysql_real_escape_string"
         | "mysql_escape_string"
         | "pg_escape_string"
-        | "pg_escape_literal"
-        | "pg_escape_identifier"
         | "pg_escape_bytea"
         | "sqlite_escape_string"
-        | "db2_escape_string" => Taint::SQL,
+        | "db2_escape_string" => Taint::SQL_QUOTED,
+        "mysqli_quote_string" | "pg_escape_literal" | "pg_escape_identifier" => Taint::SQL,
         "escapeshellarg" | "escapeshellcmd" => Taint::SHELL,
         "ldap_escape" => Taint::LDAP,
         // Output is a PHP literal that evaluates back to the value.
@@ -563,16 +562,20 @@ pub(super) fn sanitized_method_kinds(
         return Some(kinds);
     }
     let escapes_sql = match method_lower {
-        "quote" => is_a("PDO") || is_joomla_database_driver(db, fqcn),
-        "real_escape_string" | "escape_string" | "quote_string" => is_a("mysqli"),
-        "escapestring" => is_a("SQLite3"),
+        "quote" if is_a("PDO") => Some(Taint::SQL),
+        "quote_string" if is_a("mysqli") => Some(Taint::SQL),
+        "real_escape_string" | "escape_string" if is_a("mysqli") => Some(Taint::SQL_QUOTED),
+        "escapestring" if is_a("SQLite3") => Some(Taint::SQL_QUOTED),
         // Joomla's `quote()` escapes and wraps in quotes; `quoteName()` doubles the name quote.
-        // Joomla's `escape()` escapes quotes only; outside quotes it's `UnquotedSqlEscape`.
-        "q" | "quotename" | "qn" | "escape" => is_joomla_database_driver(db, fqcn),
-        _ => false,
+        "quote" | "q" | "quotename" | "qn" if is_joomla_database_driver(db, fqcn) => {
+            Some(Taint::SQL)
+        }
+        // Joomla's `escape()` escapes quotes only.
+        "escape" if is_joomla_database_driver(db, fqcn) => Some(Taint::SQL_QUOTED),
+        _ => None,
     };
-    if escapes_sql {
-        return Some(Taint::SQL);
+    if escapes_sql.is_some() {
+        return escapes_sql;
     }
     let escapes_html = (matches!(
         method_lower,
