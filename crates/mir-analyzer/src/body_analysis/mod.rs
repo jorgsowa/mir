@@ -1611,6 +1611,56 @@ fn docblock_type_unresolvable(ty: &mir_types::Type, template_names: &[&str]) -> 
     })
 }
 
+/// A parameter whose `@param` names only unknown classes keeps its native class hint instead.
+fn keep_native_class_hints(
+    ctx: &mut crate::flow_state::FlowState,
+    ast_params: &[php_ast::owned::Param],
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) {
+    for p in ast_params {
+        let (Some(name), Some(hint)) = (p.name.as_str(), p.type_hint.as_ref()) else {
+            continue;
+        };
+        let Some(native) = crate::taint::named_type(hint) else {
+            continue;
+        };
+        let native = crate::ast_ext::resolve_ast_name(native, db, file);
+        let native = native.trim_start_matches('\\');
+        let known = |class: &str| {
+            crate::db::find_class_like_ref(db, crate::db::Fqcn::from_str(db, class)).is_some()
+        };
+        if native.is_empty() || !known(native) {
+            continue;
+        }
+        let ty = ctx.get_var(name);
+        let mut classes = ty.types.iter().filter_map(|a| match a {
+            mir_types::Atomic::TNamedObject { fqcn, .. } => Some(fqcn),
+            _ => None,
+        });
+        let only_unknown_classes = ty.from_docblock
+            && ty.types.iter().all(|a| {
+                matches!(
+                    a,
+                    mir_types::Atomic::TNamedObject { .. } | mir_types::Atomic::TNull
+                )
+            })
+            && classes.clone().next().is_some()
+            && classes.all(|class| !class.contains("::") && !known(class.as_str()));
+        if !only_unknown_classes {
+            continue;
+        }
+        let mut native_ty = Type::single(mir_types::Atomic::TNamedObject {
+            fqcn: mir_types::Name::from(native),
+            type_params: Arc::from([]),
+        });
+        if ty.is_nullable() {
+            native_ty.add_type(mir_types::Atomic::TNull);
+        }
+        ctx.set_var(name, native_ty);
+    }
+}
+
 /// Push one `Variable` symbol per parameter declaration into `all_symbols`.
 /// Called immediately after [`seed_param_locations`] at every function/method body entry.
 #[allow(clippy::too_many_arguments)]

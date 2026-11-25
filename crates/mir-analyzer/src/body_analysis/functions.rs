@@ -190,6 +190,7 @@ impl<'a> BodyAnalyzer<'a> {
         ctx.current_function_fqn = fqn.clone();
         ctx.fn_throws_void = resolved.as_ref().is_some_and(|(_, s)| s.throws_void);
         seed_param_locations(&mut ctx, &decl.params, source, source_map);
+        keep_native_class_hints(&mut ctx, &decl.params, self.db, file);
         crate::taint::seed_param_labels(&mut ctx, &params, self.summarize_taint);
         crate::taint::seed_object_guards(&mut ctx, &params, &[], &decl.body.stmts, self.db, file);
         if self.db.taint_analysis() && self.db.public_api_taint() && !self.summarize_taint {

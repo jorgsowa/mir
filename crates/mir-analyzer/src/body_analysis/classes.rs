@@ -1390,6 +1390,7 @@ impl<'a> BodyAnalyzer<'a> {
         }
 
         seed_param_locations(&mut ctx, &method.params, source, source_map);
+        keep_native_class_hints(&mut ctx, &method.params, self.db, file);
         crate::taint::seed_param_labels(&mut ctx, &params, self.summarize_taint);
         // A summary stays about the arguments: callers of an action pass their own values.
         if self.db.taint_analysis() && !self.summarize_taint {
