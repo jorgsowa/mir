@@ -1785,6 +1785,15 @@ fn resolve_method_return<'a>(
         ) {
             crate::taint::record_validated_input(ctx, rules);
         }
+        crate::taint::check_method_template_render(
+            ea,
+            fqcn,
+            &method_name_lower,
+            &call.object,
+            &call.args,
+            ctx,
+            span,
+        );
         if let Some((location, key)) =
             crate::taint_guard::this_method(&call.object, &call.method, ctx, ea.db)
         {

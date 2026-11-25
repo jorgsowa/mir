@@ -275,6 +275,7 @@ mod sinks;
 mod sources;
 mod stored;
 mod summaries;
+mod templates;
 mod thrown;
 mod trace;
 
@@ -288,5 +289,6 @@ pub use self::sinks::*;
 pub use self::sources::*;
 pub use self::stored::*;
 pub use self::summaries::*;
+pub use self::templates::*;
 pub use self::thrown::*;
 pub use self::trace::*;

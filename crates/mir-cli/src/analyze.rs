@@ -54,7 +54,7 @@ pub fn run_composer_flow(
     let mut session = build_session(
         version,
         config.memoize_method_call_results,
-        RuleOptions::of(cli, config),
+        RuleOptions::of(cli, config).rooted(composer_root),
         config.forbidden_functions.clone(),
         cache_dir,
         stub_files,
@@ -223,7 +223,7 @@ pub fn run_plain_flow(
     let mut session = build_session(
         version,
         config.memoize_method_call_results,
-        RuleOptions::of(cli, config),
+        RuleOptions::of(cli, config).rooted(config_base),
         config.forbidden_functions.clone(),
         cache_dir,
         stub_files,
@@ -340,16 +340,23 @@ fn resolve_php_version(config: &Config) -> PhpVersion {
 }
 
 /// Which rules a run applies: taint analysis, and the frameworks whose functions it knows.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct RuleOptions {
     taint: bool,
     public_api_taint: bool,
     cli_input_taint: bool,
     stored_taint: bool,
     frameworks: Option<mir_analyzer::frameworks::FrameworkSet>,
+    /// Where the project's Blade and Twig templates live.
+    template_root: Option<PathBuf>,
 }
 
 impl RuleOptions {
+    fn rooted(mut self, root: &std::path::Path) -> Self {
+        self.template_root = Some(root.to_path_buf());
+        self
+    }
+
     fn of(cli: &Cli, config: &Config) -> Self {
         let frameworks = config.frameworks.as_ref().map(|names| {
             names
@@ -369,6 +376,7 @@ impl RuleOptions {
             cli_input_taint: cli.taint_cli_input || config.taint_cli_input,
             stored_taint: cli.taint_stored || config.taint_stored,
             frameworks,
+            template_root: None,
         }
     }
 }
@@ -391,6 +399,9 @@ fn build_session(
         .with_forbidden_functions(forbidden_functions);
     if let Some(frameworks) = rules.frameworks {
         session = session.with_frameworks(frameworks);
+    }
+    if let Some(root) = &rules.template_root {
+        session = session.with_template_root(root);
     }
     // User stubs must be configured BEFORE the cache is opened: the cache epoch
     // folds in the user-stub fingerprint, so it has to see them at open time.

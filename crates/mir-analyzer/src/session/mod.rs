@@ -42,6 +42,7 @@ pub struct AnalysisSession {
     public_api_taint: bool,
     cli_input_taint: bool,
     stored_taint: bool,
+    template_root: Option<PathBuf>,
     frameworks: Option<crate::frameworks::FrameworkSet>,
     forbidden_functions: Vec<String>,
     pub(crate) user_stub_files: Vec<PathBuf>,
@@ -218,6 +219,7 @@ impl AnalysisSession {
             public_api_taint: false,
             cli_input_taint: false,
             stored_taint: false,
+            template_root: None,
             frameworks: None,
             forbidden_functions: Vec::new(),
             user_stub_files: Vec::new(),
@@ -465,6 +467,14 @@ impl AnalysisSession {
         if self.stored_taint {
             user_stub_fp ^= 0x7374_6f72_6564_7461;
         }
+        // Rendering code is checked against the templates it renders.
+        if let Some(root) = self
+            .template_root
+            .as_deref()
+            .filter(|_| self.taint_analysis)
+        {
+            user_stub_fp ^= crate::taint::templates_fingerprint(root).rotate_left(17);
+        }
         if let Some(frameworks) = self.frameworks {
             user_stub_fp ^= 0x6672_616d_0000_0000 | u64::from(frameworks.bits());
         }
@@ -574,6 +584,14 @@ impl AnalysisSession {
     pub fn with_stored_taint(mut self, enabled: bool) -> Self {
         self.stored_taint = enabled;
         self.db.salsa.set_stored_taint(enabled);
+        self
+    }
+
+    /// The project root whose Blade (`resources/views`) and Twig (`templates`) templates rendering
+    /// code is checked against; cached results go stale when one changes. Call before
+    /// [`Self::with_cache_dir`].
+    pub fn with_template_root(mut self, root: &std::path::Path) -> Self {
+        self.template_root = Some(root.to_path_buf());
         self
     }
 

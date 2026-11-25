@@ -245,8 +245,8 @@ impl crate::expr::ExpressionAnalyzer<'_> {
     ) {
         let mut issue = self.build_issue(kind, mir_issues::Severity::Error, span);
         issue.taint_trace = self.taint_trace(value, kinds, ctx);
-        if let (Some(via), Some(trace)) = (via, issue.taint_trace.as_deref()) {
-            let mut steps = trace.to_vec();
+        if let Some(via) = via {
+            let mut steps = issue.taint_trace.as_deref().unwrap_or_default().to_vec();
             steps.push(mir_issues::TaintStep {
                 label: format!("reaches {via}"),
                 location: self.span_location(span),
