@@ -80,6 +80,8 @@ pub struct Config {
     pub memoize_method_call_results: bool,
     /// The `taintPublicApi` root attribute: public API parameters are taint sources.
     pub taint_public_api: bool,
+    /// The `taintCliInput` root attribute: command-line input is a taint source.
+    pub taint_cli_input: bool,
     /// External stub files to load (from `<stubs><file name="..."/>`).
     pub stub_files: Vec<String>,
     /// External stub directories to load (from `<stubs><directory name="..."/>`).
@@ -190,6 +192,10 @@ fn parse_xml(xml: &str) -> Result<Config, ConfigError> {
                     );
                     config.taint_public_api = matches!(
                         attr_value(&e, "taintPublicApi").as_deref(),
+                        Some("true" | "1")
+                    );
+                    config.taint_cli_input = matches!(
+                        attr_value(&e, "taintCliInput").as_deref(),
                         Some("true" | "1")
                     );
                     // As in Psalm, findUnusedCode also sets unused-variable checks and
@@ -858,6 +864,16 @@ mod tests {
                 .taint_public_api
         );
         assert!(!Config::parse("<mir></mir>").unwrap().taint_public_api);
+    }
+
+    #[test]
+    fn parses_taint_cli_input_root_attribute() {
+        assert!(
+            Config::parse(r#"<mir taintCliInput="true"></mir>"#)
+                .unwrap()
+                .taint_cli_input
+        );
+        assert!(!Config::parse("<mir></mir>").unwrap().taint_cli_input);
     }
 
     #[test]

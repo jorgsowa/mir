@@ -652,6 +652,100 @@ pub(super) fn reads_raw_request_body(fn_name_lower: &str, args: &[php_ast::owned
     )
 }
 
+/// Console input classes, with the methods returning what the user passed or typed.
+const CLI_INPUT_METHODS: &[(&str, &[&str])] = &[
+    (
+        "Symfony\\Component\\Console\\Input\\InputInterface",
+        &[
+            "getargument",
+            "getarguments",
+            "getoption",
+            "getoptions",
+            "getfirstargument",
+            "getparameteroption",
+        ],
+    ),
+    (
+        "Symfony\\Component\\Console\\Helper\\QuestionHelper",
+        &["ask"],
+    ),
+    (
+        "Symfony\\Component\\Console\\Style\\StyleInterface",
+        &["ask", "askhidden", "choice"],
+    ),
+    (
+        "Illuminate\\Console\\Command",
+        &[
+            "argument",
+            "arguments",
+            "option",
+            "options",
+            "ask",
+            "secret",
+            "anticipate",
+            "askwithcompletion",
+            "choice",
+        ],
+    ),
+    (
+        "Composer\\IO\\IOInterface",
+        &["ask", "askandvalidate", "askandhideanswer", "select"],
+    ),
+];
+
+/// With command-line input as a source: a console argument, option or answer, such as Symfony's
+/// `$input->getArgument('path')` or Laravel's `$this->option('name')`.
+pub fn is_cli_input_method(
+    db: &dyn crate::db::MirDatabase,
+    fqcn: &str,
+    method_lower: &str,
+) -> bool {
+    db.cli_input_taint()
+        && CLI_INPUT_METHODS.iter().any(|(class, methods)| {
+            methods.contains(&method_lower)
+                && (fqcn.eq_ignore_ascii_case(class)
+                    || crate::db::extends_or_implements(db, fqcn, class))
+        })
+}
+
+/// With command-line input as a source: `getopt()`, `readline()`, and reads of STDIN or
+/// `php://stdin`.
+pub fn reads_cli_input(
+    db: &dyn crate::db::MirDatabase,
+    fn_name_lower: &str,
+    args: &[php_ast::owned::Arg],
+) -> bool {
+    if !db.cli_input_taint() {
+        return false;
+    }
+    let first = args.first().and_then(|a| a.value()).map(|v| &v.kind);
+    match fn_name_lower {
+        "getopt" | "readline" => true,
+        "fgets"
+        | "fgetc"
+        | "fread"
+        | "fgetcsv"
+        | "fscanf"
+        | "stream_get_line"
+        | "stream_get_contents" => {
+            first.and_then(crate::ast_ext::NameBareExt::name_bare) == Some("STDIN")
+        }
+        "file_get_contents" | "file" => matches!(first,
+            Some(ExprKind::String(path)) if path.as_str().eq_ignore_ascii_case("php://stdin")),
+        _ => false,
+    }
+}
+
+/// With command-line input as a source: `$argv`, or `$_SERVER['argv']` when `name` is `_SERVER`
+/// and `key` is `argv`.
+pub fn is_cli_argv(db: &dyn crate::db::MirDatabase, name: &str, key: Option<&str>) -> bool {
+    db.cli_input_taint()
+        && match key {
+            None => name == "argv",
+            Some(key) => name == "_SERVER" && key == "argv",
+        }
+}
+
 /// Functions returning a socket remote clients connect or send to, so they choose what it reads.
 pub fn opens_client_connection(fn_name_lower: &str) -> bool {
     matches!(

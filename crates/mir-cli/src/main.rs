@@ -118,6 +118,10 @@ struct Cli {
     #[arg(long)]
     taint_public_api: bool,
 
+    /// Treat command-line input ($argv, getopt(), STDIN, console arguments) as tainted
+    #[arg(long)]
+    taint_cli_input: bool,
+
     /// Report the opt-in issue kinds of an audit profile, such as `deserialization`
     #[arg(long, value_enum)]
     audit: Vec<AuditProfile>,

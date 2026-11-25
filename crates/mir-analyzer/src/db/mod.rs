@@ -37,6 +37,11 @@ pub trait MirDatabase: salsa::Database {
     /// session; reads are not tracked by salsa.
     fn public_api_taint(&self) -> bool;
 
+    /// Whether command-line input (`$argv`, `getopt()`, STDIN, console arguments and options) is a
+    /// taint source, for auditing console programs. Fixed for the life of a session; reads are not
+    /// tracked by salsa.
+    fn cli_input_taint(&self) -> bool;
+
     /// The frameworks whose function rules apply: those the configuration names, or else those
     /// detected in the files ingested so far. Reads are not tracked by salsa.
     fn frameworks(&self) -> crate::frameworks::FrameworkSet;

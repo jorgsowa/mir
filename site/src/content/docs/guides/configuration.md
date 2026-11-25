@@ -52,6 +52,7 @@ You can also point to a config file explicitly with `-c`. An existing
 | `<findUnusedVariables>` | Enable unused-variable checking (`true`/`false`). Default: `false`. |
 | `memoizeMethodCallResults` attribute | Assume repeated zero-argument method calls on the same object return the same value, so narrowing `$a->b()` holds for later calls. Default: `false`. |
 | `taintPublicApi` attribute | Treat the string, array and untyped parameters of public functions and methods as taint sources, to audit a library that has no request entry points of its own. Same as `--taint-public-api`. Default: `false`. |
+| `taintCliInput` attribute | Treat command-line input as taint sources, to audit a console program: `$argv`, `$_SERVER['argv']`, `getopt()`, `readline()`, STDIN reads, Symfony Console arguments, options and answers, Laravel command arguments and options, and Composer `IOInterface::ask*()`. Same as `--taint-cli-input`. Default: `false`. |
 | `<stubs>` | Extra stub files (`<file name="..."/>`) or directories (`<directory name="..."/>`) to load. Stubs take precedence over vendor definitions. |
 | `<frameworks>` | `<framework name="..."/>` entries (`wordpress`, `laravel`) whose function rules apply, such as WordPress's escaping functions, `apply_filters()`, hook handlers and `wpdb`, or Laravel's `e()`, `request()` and route closures. Without the element, a framework is detected from code written for it: WordPress from `add_action(`, `add_filter(`, `ABSPATH` or a plugin or theme header, Laravel from `Illuminate\` names. An empty `<frameworks/>` applies none. Rules keyed on a framework class (`Request`, `wpdb` objects) apply wherever the class is used. |
 | `<forbiddenFunctions>` | `<function name="..."/>` entries reported as `ForbiddenCode` when called. |
@@ -113,6 +114,7 @@ CLI flags always override values from the config file.
 | `--find-dead-code` | from config | Report unused code, like `<findUnusedCode>true</findUnusedCode>`. |
 | `--no-taint` | off | Skip taint analysis. |
 | `--taint-public-api` | off | Treat parameters of public functions and methods as taint sources. |
+| `--taint-cli-input` | off | Treat command-line input (`$argv`, `getopt()`, STDIN, console arguments and options) as taint sources. |
 | `--audit <PROFILE>` | none | Report an audit profile's opt-in issue kinds: `deserialization` (see [Deserialization review](#deserialization-review)) or `access-control` (WordPress handlers without capability or nonce checks, `MissingAuthorizationCheck`). |
 | `--baseline <FILE>` | auto | Suppress known issues from a baseline XML. Auto-discovers `mir-baseline.xml`. |
 | `--set-baseline [FILE]` | `mir-baseline.xml` | Write all current issues to a baseline file and exit. |

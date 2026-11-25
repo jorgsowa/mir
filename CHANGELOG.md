@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `--taint-cli-input` (or `taintCliInput="true"` on the config root) treats command-line input as a taint source, to audit console programs: `$argv`, `$_SERVER['argv']`, `getopt()`, `readline()`, reads of STDIN or `php://stdin`, Symfony Console `getArgument()`, `getOption()` and question answers, Laravel command `argument()`, `option()`, `ask()` and `secret()`, and Composer's `IOInterface::ask*()`.
 - Where an uploaded file is saved is a file sink: the directory and name of Symfony's `File::move()` and Laravel's `storeAs()` and `storePubliclyAs()`. A name built from the client's file name or extension can save a script under a public directory.
 - In a Laravel app, the global aliases Laravel registers by default (`DB`, `Route`, `Auth`, `Http`, `Str` and the rest) stand for their facades and classes when the program declares no class of that name, so `use DB;` and `\DB::select()` reach the facade's sinks instead of reporting `UndefinedClass`.
 - Laravel raw SQL is a sink: `DB::select()`, `statement()`, `unprepared()`, `raw()` and the other connection methods taking a statement, on the facade or a `ConnectionInterface`, and the `*Raw()` clauses (`whereRaw()`, `orderByRaw()`, `selectRaw()`, ...) of the query builder, Eloquent builders and relations, and models called statically (`User::whereRaw($sql)`). Bound values stay unreported.

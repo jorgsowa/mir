@@ -40,6 +40,7 @@ pub struct AnalysisSession {
     memoize_method_call_results: bool,
     taint_analysis: bool,
     public_api_taint: bool,
+    cli_input_taint: bool,
     frameworks: Option<crate::frameworks::FrameworkSet>,
     forbidden_functions: Vec<String>,
     pub(crate) user_stub_files: Vec<PathBuf>,
@@ -214,6 +215,7 @@ impl AnalysisSession {
             memoize_method_call_results: false,
             taint_analysis: true,
             public_api_taint: false,
+            cli_input_taint: false,
             frameworks: None,
             forbidden_functions: Vec::new(),
             user_stub_files: Vec::new(),
@@ -455,6 +457,9 @@ impl AnalysisSession {
         if self.public_api_taint {
             user_stub_fp ^= 0x7075_626c_6963_6170;
         }
+        if self.cli_input_taint {
+            user_stub_fp ^= 0x636c_695f_696e_7075;
+        }
         if let Some(frameworks) = self.frameworks {
             user_stub_fp ^= 0x6672_616d_0000_0000 | u64::from(frameworks.bits());
         }
@@ -548,6 +553,14 @@ impl AnalysisSession {
     pub fn with_public_api_taint(mut self, enabled: bool) -> Self {
         self.public_api_taint = enabled;
         self.db.salsa.set_public_api_taint(enabled);
+        self
+    }
+
+    /// Treat command-line input (`$argv`, `getopt()`, STDIN, console arguments and options) as a
+    /// taint source (off by default). Call before [`Self::with_cache_dir`].
+    pub fn with_cli_input_taint(mut self, enabled: bool) -> Self {
+        self.cli_input_taint = enabled;
+        self.db.salsa.set_cli_input_taint(enabled);
         self
     }
 

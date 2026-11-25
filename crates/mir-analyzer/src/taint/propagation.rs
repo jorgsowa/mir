@@ -823,7 +823,7 @@ pub fn expr_taint(
     match &expr.kind {
         ExprKind::Variable(name) => {
             let n = name.trim_start_matches('$');
-            if is_superglobal(n) {
+            if is_superglobal(n) || is_cli_argv(db, n, None) {
                 return Taint::ALL;
             }
             if ctx.tainted_vars.is_empty() && !ctx.has_dynamic_tainted_var_def {
@@ -863,6 +863,14 @@ pub fn expr_taint(
         }
 
         ExprKind::ArrayAccess(aa) => {
+            if let (ExprKind::Variable(name), Some(key)) = (
+                &aa.array.kind,
+                crate::expr::assignment::literal_key_name(aa.index.as_ref()),
+            ) {
+                if is_cli_argv(db, name.trim_start_matches('$'), Some(key.as_str())) {
+                    return Taint::ALL;
+                }
+            }
             if is_trusted_superglobal_field(aa) {
                 Taint::NONE
             } else if let Some(key) = server_dynamic_key(aa) {
@@ -887,7 +895,7 @@ pub fn expr_taint(
                     .is_some_and(|ty| shape_entry_is_safe(ty, key))
                 {
                     Taint::NONE
-                } else if is_superglobal(n) {
+                } else if is_superglobal(n) || is_cli_argv(db, n, None) {
                     ctx.key_taints(n).map_or(Taint::ALL, |keys| keys.get(key))
                 } else {
                     param_element_labels(n, key, ctx.key_taint(n, key), ctx)
@@ -1148,6 +1156,7 @@ pub fn expr_taint(
                     })
                 };
                 if reads_raw_request_body(&lower_name, &fc.args)
+                    || reads_cli_input(db, &lower_name, &fc.args)
                     || reads_client_connection(&lower_name, &fc.args, ctx)
                     || reads_request_header_env(&lower_name, &fc.args)
                     || is_laravel_request_helper_call(fc, db, file)
@@ -1464,6 +1473,9 @@ pub fn expr_taint(
                 }
                 if is_psr7_route_attribute_read(db, fqcn.as_ref(), &method_lower, &mc.args) {
                     return ROUTE_PARAM_TAINT;
+                }
+                if is_cli_input_method(db, fqcn.as_ref(), &method_lower) {
+                    return Taint::ALL;
                 }
                 if !route_object
                     && is_framework_request_source(db, fqcn.as_ref(), &method_lower)

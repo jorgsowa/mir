@@ -661,7 +661,8 @@ impl<'a> Scan<'a> {
     fn inspect(&self, expr: &Expr) -> Inspect {
         match &expr.kind {
             ExprKind::Variable(name)
-                if crate::taint::is_superglobal(name.trim_start_matches('$')) =>
+                if crate::taint::is_superglobal(name.trim_start_matches('$'))
+                    || crate::taint::is_cli_argv(self.db, name.trim_start_matches('$'), None) =>
             {
                 Inspect::Source
             }
@@ -669,6 +670,7 @@ impl<'a> Scan<'a> {
             ExprKind::ArrayAccess(aa) if crate::taint::is_globals_superglobal_alias(aa) => {
                 Inspect::Source
             }
+            ExprKind::ArrayAccess(aa) if self.reads_server_argv(aa) => Inspect::Source,
             ExprKind::ArrayAccess(aa) if crate::taint::is_trusted_superglobal_field(aa) => {
                 Inspect::SkipChildren
             }
@@ -706,6 +708,7 @@ impl<'a> Scan<'a> {
                 let lower =
                     crate::util::php_ident_lowercase(name.global.unwrap_or(&name.qualified));
                 if crate::taint::is_source_function(&lower)
+                    || crate::taint::reads_cli_input(self.db, &lower, &fc.args)
                     || crate::taint::opens_client_connection(&lower)
                     || crate::frameworks::laravel::is_request_helper_source(
                         self.db, &lower, &fc.args,
@@ -957,6 +960,16 @@ impl Scan<'_> {
         }
     }
 
+    /// `$_SERVER['argv']`, while command-line input is a source.
+    fn reads_server_argv(&self, aa: &php_ast::owned::ArrayAccessExpr) -> bool {
+        let ExprKind::Variable(name) = &aa.array.kind else {
+            return false;
+        };
+        crate::expr::assignment::literal_key_name(aa.index.as_ref()).is_some_and(|key| {
+            crate::taint::is_cli_argv(self.db, name.trim_start_matches('$'), Some(key.as_str()))
+        })
+    }
+
     /// A sink, or a call whose target (and so whether it is a sink) is unknown here.
     fn is_sink(&self, expr: &Expr) -> bool {
         match &expr.kind {
@@ -1070,7 +1083,8 @@ fn callee_reads_source(db: &dyn MirDatabase, from: &str, callee: &Callee) -> boo
     match callee {
         Callee::Method(class, method)
             if crate::taint::is_framework_request_source(db, class.as_str(), method.as_str())
-                || crate::taint::is_framework_state_source(db, class.as_str(), method.as_str()) =>
+                || crate::taint::is_framework_state_source(db, class.as_str(), method.as_str())
+                || crate::taint::is_cli_input_method(db, class.as_str(), method.as_str()) =>
         {
             true
         }
