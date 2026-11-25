@@ -192,7 +192,7 @@ impl Walk<'_> {
                 Node::Raw { line, text } => {
                     let taint = self.taint(text, &ctx);
                     let tainted = taint.intersects(Taint::HTML)
-                        && !(analyzed && self.taint(text, &own).intersects(Taint::HTML));
+                        && !(analyzed && self.own_taint(text, &own).intersects(Taint::HTML));
                     if tainted {
                         let shown = match self.engine {
                             Engine::Blade => format!("{{!! {} !!}}", text.trim()),
@@ -208,7 +208,7 @@ impl Walk<'_> {
                     let taint = self.taint(source, &ctx);
                     ctx.set_var(name, mir_types::Type::mixed());
                     ctx.taint_var(name, taint);
-                    let own_taint = self.taint(source, &own);
+                    let own_taint = self.own_taint(source, &own);
                     own.set_var(name, mir_types::Type::mixed());
                     own.taint_var(name, own_taint);
                 }
@@ -245,12 +245,20 @@ impl Walk<'_> {
 
     fn taint(&self, text: &str, ctx: &FlowState) -> Taint {
         match self.engine {
-            Engine::Blade => self.blade_taint(text, ctx),
+            Engine::Blade => self.blade_taint(text, ctx, self.rest),
             Engine::Twig => self.twig_taint(text, ctx),
         }
     }
 
-    fn blade_taint(&self, text: &str, ctx: &FlowState) -> Taint {
+    /// Taint the template's own analysis sees: the caller's unkeyed data isn't bound there.
+    fn own_taint(&self, text: &str, own: &FlowState) -> Taint {
+        match self.engine {
+            Engine::Blade => self.blade_taint(text, own, Taint::NONE),
+            Engine::Twig => self.twig_taint(text, own),
+        }
+    }
+
+    fn blade_taint(&self, text: &str, ctx: &FlowState, rest: Taint) -> Taint {
         let snippet = format!("<?php ({});", text);
         let parsed = crate::recursion::parse(&snippet);
         if !parsed.errors.is_empty() {
@@ -263,10 +271,10 @@ impl Walk<'_> {
             return Taint::NONE;
         };
         let mut ctx = ctx.clone();
-        if !self.rest.is_empty() {
+        if !rest.is_empty() {
             for name in php_variables(text) {
                 if !ctx.var_is_defined(&name) {
-                    ctx.taint_var(&name, self.rest);
+                    ctx.taint_var(&name, rest);
                 }
             }
         }
