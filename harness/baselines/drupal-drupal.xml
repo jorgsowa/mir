@@ -245,14 +245,6 @@
       <code><![CDATA[return $default_commands;]]></code>
     </InvalidReturnType>
   </file>
-  <file src="core/lib/Drupal/Core/Command/GenerateTheme.php">
-    <TaintedShell>
-      <code><![CDATA[self::getStarterKitVersion(
-        $starterkit,
-        $io
-      )]]></code>
-    </TaintedShell>
-  </file>
   <file src="core/lib/Drupal/Core/Command/InstallCommand.php">
     <NullableReturnStatement>
       <code><![CDATA[return key($profiles);]]></code>
@@ -2745,11 +2737,6 @@
       <code><![CDATA[LOCALE_NOT_CUSTOMIZED]]></code>
     </UndefinedConstant>
   </file>
-  <file src="core/modules/media/src/Controller/OEmbedIframeController.php">
-    <TaintedSsrf>
-      <code><![CDATA[$this->urlResolver->getResourceUrl($url, $max_width, $max_height)]]></code>
-    </TaintedSsrf>
-  </file>
   <file src="core/modules/media/src/Entity/Media.php">
     <InvalidArgument>
       <code><![CDATA[$constraint_options]]></code>
@@ -2814,9 +2801,6 @@
     <TaintedFile>
       <code><![CDATA[$this->fileSystem->saveData((string) $response->getBody(), $local_thumbnail_uri, FileExists::Replace)]]></code>
     </TaintedFile>
-    <TaintedSsrf>
-      <code><![CDATA[$this->httpClient->request('GET', $remote_thumbnail_url)]]></code>
-    </TaintedSsrf>
   </file>
   <file src="core/modules/media_library/src/Form/FileUploadForm.php">
     <InvalidPropertyAssignment>
