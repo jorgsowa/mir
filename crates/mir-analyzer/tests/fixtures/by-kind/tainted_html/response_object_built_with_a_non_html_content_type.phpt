@@ -1,7 +1,8 @@
 ===description===
 A response object built with a literal JSON or plain-text `Content-Type` header doesn't render its body as HTML when
 it later sends its headers in a loop and echoes the body. One built with an HTML content type, or without a literal
-content type, keeps the body reported; the header loop still reports a tainted `Location`.
+content type, keeps the body reported; the header loop still reports a tainted `Location`. A class that never sends
+its headers keeps the body reported whatever content type it was built with.
 ===config===
 <mir>
   <issueHandlers>
@@ -74,4 +75,18 @@ function redirect(): void {
     $response = Response::redirect($_SERVER['REQUEST_URI']);
     $response->send();
 //  ^^^^^^^^^^^^^^^^^ TaintedHeader: Tainted HTTP header — possible header injection or open redirect
+}
+
+final class View {
+    public function __construct(public string $title, public array $headers) {}
+
+    public function render(): void {
+        echo "<h1>{$this->title}</h1>";
+    }
+}
+
+function view(): void {
+    $view = new View($_GET['t'], ['Content-Type' => 'text/plain']);
+    $view->render();
+//  ^^^^^^^^^^^^^^^ TaintedHtml: Tainted HTML output — possible XSS
 }

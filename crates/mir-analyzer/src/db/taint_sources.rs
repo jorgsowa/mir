@@ -81,6 +81,8 @@ struct DeclFacts {
     checks_trusted_hosts: bool,
     /// The body's first statement is a `throw`.
     throws_first: bool,
+    /// The body calls `header()`.
+    sends_headers: bool,
 }
 
 impl DeclFacts {
@@ -96,6 +98,7 @@ impl DeclFacts {
             && !self.returns_host_derived
             && !self.checks_trusted_hosts
             && !self.throws_first
+            && !self.sends_headers
     }
 }
 
@@ -932,6 +935,11 @@ impl OwnedVisitor for Scan<'_> {
     }
 
     fn visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+        if let ExprKind::FunctionCall(fc) = &expr.kind {
+            self.facts.sends_headers |= fc.name.kind.function_ref(self.db, self.path).is_some_and(
+                |name| name.global.unwrap_or(&name.qualified).eq_ignore_ascii_case("header"),
+            );
+        }
         if let ExprKind::StaticMethodCall(smc) = &expr.kind {
             if matches!(&smc.method.kind, ExprKind::Identifier(m) if m.eq_ignore_ascii_case("getTrustedHosts"))
             {
@@ -1457,6 +1465,28 @@ pub(crate) fn method_returns_mac_digest(
     decl_fact(db, method_decl(db, from, owner, method_lower), |facts| {
         facts.returns_mac_digest
     })
+}
+
+/// Whether a method of `class` or one of its ancestors calls `header()`.
+pub(crate) fn class_sends_headers(db: &dyn MirDatabase, from: &str, class: &str) -> bool {
+    let here = crate::db::Fqcn::from_str(db, class);
+    crate::db::class_ancestors_by_fqcn(db, here)
+        .iter()
+        .any(|owner| {
+            let Some(sf) = crate::db::class_like_loc(db, crate::db::Fqcn::from_str(db, owner))
+                .map(|loc| loc.file())
+                .filter(|sf| super::inferred_types::summarizable(db, *sf, from))
+            else {
+                return false;
+            };
+            let owner = Name::new(owner);
+            file_source_facts(db, sf)
+                .decls
+                .iter()
+                .any(|((class, method), facts)| {
+                    *class == owner && method.is_some() && facts.sends_headers
+                })
+        })
 }
 
 /// Whether some `return` of the user function `fqn` gives a value built from the `Host` header.

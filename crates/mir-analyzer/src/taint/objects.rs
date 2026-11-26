@@ -1193,9 +1193,12 @@ pub fn constructed_prop_taints(
         "parent" => ctx.parent_fqcn.clone(),
         resolved => Some(std::sync::Arc::from(resolved)),
     };
-    let Some((owner, ctor)) = class.and_then(|class| {
+    let Some(class) = class else {
+        return Vec::new();
+    };
+    let Some((owner, ctor)) =
         crate::db::find_method_in_chain(db, crate::db::Fqcn::from_str(db, &class), "__construct")
-    }) else {
+    else {
         return Vec::new();
     };
     if matches!(owner.as_ref(), "Exception" | "Error") {
@@ -1232,12 +1235,13 @@ pub fn constructed_prop_taints(
                 acc | demanding_taint(expr_taint(e, ctx, db, file), ctx)
             }),
     };
-    // A response built with a JSON or plain-text content type doesn't render what it holds as HTML.
+    // A response built with a JSON or plain-text content type, which it sends, doesn't render what it holds as HTML.
     let rendered_safe = if new
         .args
         .iter()
         .filter_map(|a| a.value())
         .any(literal_headers_non_html)
+        && crate::db::taint_sources::class_sends_headers(db, file, &class)
     {
         Taint::HTML
     } else {
