@@ -621,7 +621,122 @@ pub fn returned_prop_taints(
     if !chain_passes_taint(expr, ctx, db, file) {
         return Vec::new();
     }
-    let Some(callee) = object_returning_callee(expr, ctx, db, file) else {
+    // A fluent chain is walked once from its root outwards, carrying each call's declared type.
+    let mut hops: Vec<&Expr> = Vec::new();
+    let mut root = unwrap_parens(expr);
+    while let ExprKind::MethodCall(mc) | ExprKind::NullsafeMethodCall(mc) = &root.kind {
+        hops.push(root);
+        root = unwrap_parens(&mc.object);
+    }
+    let Some(innermost) = hops.pop() else {
+        let callee = object_returning_callee(root, ctx, db, file);
+        return call_returned_props(root, callee, Vec::new(), ctx, db, file);
+    };
+    let callee = object_returning_callee(innermost, ctx, db, file);
+    let mut props = match callee {
+        Some(_) => call_returned_props(
+            innermost,
+            callee,
+            object_prop_taints(root, ctx, db, file),
+            ctx,
+            db,
+            file,
+        ),
+        None => Vec::new(),
+    };
+    if hops.is_empty() {
+        return props;
+    }
+    let mut ty = chained_object_type(root, ctx, db, file)
+        .map(|root_ty| declared_call_type(&root_ty, innermost, db));
+    while let Some(hop) = hops.pop() {
+        let (ExprKind::MethodCall(mc) | ExprKind::NullsafeMethodCall(mc)) = &hop.kind else {
+            return Vec::new();
+        };
+        let receiver_ty = ty.unwrap_or_else(mir_types::Type::empty);
+        let callee = match chain_classes(&receiver_ty).as_slice() {
+            [class] => object_returning_method(class, &mc.method, db, file),
+            _ => None,
+        };
+        props = match callee {
+            Some(_) => call_returned_props(hop, callee, props, ctx, db, file),
+            None => Vec::new(),
+        };
+        ty = Some(declared_call_type(&receiver_ty, hop, db));
+    }
+    props
+}
+
+/// Classes a chained receiver of declared type `ty` may be, as [`receiver_classes`] and its
+/// [`chained_receiver_classes`] fallback see them.
+fn chain_classes(ty: &mir_types::Type) -> Vec<std::sync::Arc<str>> {
+    use mir_types::Atomic;
+    let named: Vec<std::sync::Arc<str>> = ty
+        .types
+        .iter()
+        .filter_map(|atom| match atom {
+            Atomic::TNamedObject { fqcn, .. } => Some(std::sync::Arc::from(fqcn.as_ref())),
+            _ => None,
+        })
+        .collect();
+    if !named.is_empty() {
+        return named;
+    }
+    ty.types
+        .iter()
+        .filter_map(|atom| match atom {
+            Atomic::TStaticObject { fqcn } | Atomic::TSelf { fqcn } => {
+                Some(std::sync::Arc::from(fqcn.as_ref()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// Declared return type of the method call `call` on a receiver of declared type `receiver`.
+fn declared_call_type(
+    receiver: &mir_types::Type,
+    call: &Expr,
+    db: &dyn crate::db::MirDatabase,
+) -> mir_types::Type {
+    use mir_types::Atomic;
+    let mut result = mir_types::Type::empty();
+    let (ExprKind::MethodCall(mc) | ExprKind::NullsafeMethodCall(mc)) = &call.kind else {
+        return result;
+    };
+    let ExprKind::Identifier(name) = &mc.method.kind else {
+        return result;
+    };
+    let lower = crate::util::php_ident_lowercase(name);
+    for atom in &receiver.types {
+        if let Atomic::TNamedObject { fqcn, .. }
+        | Atomic::TSelf { fqcn }
+        | Atomic::TStaticObject { fqcn }
+        | Atomic::TParent { fqcn } = atom
+        {
+            let found = crate::db::find_method_respecting_precedence(
+                db,
+                crate::db::Fqcn::from_str(db, fqcn.as_ref()),
+                &lower,
+            );
+            if let Some(ty) = found.and_then(|(_, m)| m.return_type.as_deref().cloned()) {
+                result.merge_with(&ty);
+            }
+        }
+    }
+    result
+}
+
+/// Properties of the object the call `expr` to `callee` returns, given its receiver's.
+fn call_returned_props(
+    expr: &Expr,
+    callee: Option<ObjectCallee>,
+    receiver_props: Vec<(mir_types::Name, Taint)>,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Vec<(mir_types::Name, Taint)> {
+    let Some(callee) = callee else {
         return Vec::new();
     };
     let (args, receiver): (&[php_ast::owned::Arg], Option<&Expr>) = match &unwrap_parens(expr).kind
@@ -631,9 +746,6 @@ pub fn returned_prop_taints(
         ExprKind::StaticMethodCall(smc) => (&smc.args, None),
         _ => return Vec::new(),
     };
-    let receiver_props = receiver
-        .map(|r| object_prop_taints(r, ctx, db, file))
-        .unwrap_or_default();
     // Like a receiver's, a returned object's properties only demand summaries for source data.
     let passed = receiver_props
         .iter()
@@ -724,6 +836,51 @@ enum ObjectCallee {
     ),
 }
 
+/// Whether a callee declared at `location` has a summary that may return an object.
+fn summarized_object_returner(
+    location: Option<&mir_types::Location>,
+    annotated: bool,
+    return_type: Option<&mir_types::Type>,
+    file: &str,
+) -> bool {
+    !annotated
+        && CalleeBody::of(location, file) == CalleeBody::Summarized
+        && return_type.is_none_or(may_be_object)
+}
+
+/// The summarized method `name` of `class`, when it may return an object built from its
+/// arguments or its receiver.
+fn object_returning_method(
+    class: &str,
+    name: &Expr,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Option<ObjectCallee> {
+    let ExprKind::Identifier(name) = &name.kind else {
+        return None;
+    };
+    let lower = crate::util::php_ident_lowercase(name);
+    let (owner, m) =
+        crate::db::find_method_respecting_precedence(db, crate::db::Fqcn::from_str(db, class), &lower)?;
+    if m.is_abstract
+        || !summarized_object_returner(
+            m.location.as_ref(),
+            m.taint.is_some(),
+            m.return_type.as_deref(),
+            file,
+        )
+        || crate::db::is_interface(db, owner.as_ref())
+        || !crate::db::taint_sources::method_returns_object(db, file, owner.as_ref(), &lower)
+    {
+        return None;
+    }
+    Some(ObjectCallee::Method(
+        std::sync::Arc::from(owner.as_ref()),
+        lower,
+        m.params.clone(),
+    ))
+}
+
 /// The summarized user function or method a call runs, when it may return an object built from
 /// its arguments or its receiver.
 fn object_returning_callee(
@@ -732,48 +889,16 @@ fn object_returning_callee(
     db: &dyn crate::db::MirDatabase,
     file: &str,
 ) -> Option<ObjectCallee> {
-    let usable = |location: Option<&mir_types::Location>,
-                  annotated: bool,
-                  return_type: Option<&mir_types::Type>| {
-        !annotated
-            && CalleeBody::of(location, file) == CalleeBody::Summarized
-            && return_type.is_none_or(may_be_object)
-    };
-    let method = |class: &str, name: &Expr| {
-        let ExprKind::Identifier(name) = &name.kind else {
-            return None;
-        };
-        let lower = crate::util::php_ident_lowercase(name);
-        let (owner, m) = crate::db::find_method_respecting_precedence(
-            db,
-            crate::db::Fqcn::from_str(db, class),
-            &lower,
-        )?;
-        if m.is_abstract
-            || !usable(
-                m.location.as_ref(),
-                m.taint.is_some(),
-                m.return_type.as_deref(),
-            )
-            || crate::db::is_interface(db, owner.as_ref())
-            || !crate::db::taint_sources::method_returns_object(db, file, owner.as_ref(), &lower)
-        {
-            return None;
-        }
-        Some(ObjectCallee::Method(
-            std::sync::Arc::from(owner.as_ref()),
-            lower,
-            m.params.clone(),
-        ))
-    };
+    let method = |class: &str, name: &Expr| object_returning_method(class, name, db, file);
     match &unwrap_parens(expr).kind {
         ExprKind::FunctionCall(fc) => {
             let name = fc.name.kind.function_ref(db, file)?;
             let (_, f) = name.find(db, file)?;
-            if !usable(
+            if !summarized_object_returner(
                 f.location.as_ref(),
                 f.taint.is_some(),
                 f.return_type.as_deref(),
+                file,
             ) || !crate::db::taint_sources::function_returns_object(db, file, f.fqn.as_ref())
             {
                 return None;

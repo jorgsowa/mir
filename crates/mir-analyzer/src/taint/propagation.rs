@@ -2073,7 +2073,7 @@ pub(super) fn chained_receiver_classes(
 }
 
 /// Declared type of a receiver, also when the chain starts at a function call or a `new`.
-fn chained_object_type(
+pub(super) fn chained_object_type(
     expr: &Expr,
     ctx: &FlowState,
     db: &dyn crate::db::MirDatabase,
