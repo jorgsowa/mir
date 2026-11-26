@@ -860,8 +860,11 @@ fn object_returning_method(
         return None;
     };
     let lower = crate::util::php_ident_lowercase(name);
-    let (owner, m) =
-        crate::db::find_method_respecting_precedence(db, crate::db::Fqcn::from_str(db, class), &lower)?;
+    let (owner, m) = crate::db::find_method_respecting_precedence(
+        db,
+        crate::db::Fqcn::from_str(db, class),
+        &lower,
+    )?;
     if m.is_abstract
         || !summarized_object_returner(
             m.location.as_ref(),

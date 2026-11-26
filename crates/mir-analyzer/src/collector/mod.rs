@@ -2448,7 +2448,10 @@ impl<'a> DefinitionCollector<'a> {
 
     /// The global variable types a function's `@global Type $name` tags declare, also registered
     /// for `global` statements in functions that declare none.
-    fn collect_doc_globals(&mut self, doc: &crate::parser::ParsedDocblock) -> Box<[(Arc<str>, Type)]> {
+    fn collect_doc_globals(
+        &mut self,
+        doc: &crate::parser::ParsedDocblock,
+    ) -> Box<[(Arc<str>, Type)]> {
         let globals: Box<[(Arc<str>, Type)]> = doc
             .globals
             .iter()

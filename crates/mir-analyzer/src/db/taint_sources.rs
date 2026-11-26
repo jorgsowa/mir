@@ -936,9 +936,15 @@ impl OwnedVisitor for Scan<'_> {
 
     fn visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
         if let ExprKind::FunctionCall(fc) = &expr.kind {
-            self.facts.sends_headers |= fc.name.kind.function_ref(self.db, self.path).is_some_and(
-                |name| name.global.unwrap_or(&name.qualified).eq_ignore_ascii_case("header"),
-            );
+            self.facts.sends_headers |=
+                fc.name
+                    .kind
+                    .function_ref(self.db, self.path)
+                    .is_some_and(|name| {
+                        name.global
+                            .unwrap_or(&name.qualified)
+                            .eq_ignore_ascii_case("header")
+                    });
         }
         if let ExprKind::StaticMethodCall(smc) = &expr.kind {
             if matches!(&smc.method.kind, ExprKind::Identifier(m) if m.eq_ignore_ascii_case("getTrustedHosts"))
