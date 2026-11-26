@@ -541,6 +541,15 @@ pub(crate) fn resolve_chained_receiver_type(
     db: &dyn MirDatabase,
     file: &str,
 ) -> Option<Type> {
+    crate::recursion::ensure_stack(|| resolve_receiver_hop(expr, ctx, db, file))
+}
+
+fn resolve_receiver_hop(
+    expr: &Expr,
+    ctx: &FlowState,
+    db: &dyn MirDatabase,
+    file: &str,
+) -> Option<Type> {
     match &expr.kind {
         ExprKind::Variable(name) => Some(ctx.get_var(name)),
         // `self::$repo->getInput()` — a static-property hop in the middle of

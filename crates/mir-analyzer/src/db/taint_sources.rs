@@ -546,7 +546,24 @@ impl<'a> Scan<'a> {
     /// The class an expression evaluates to, from declared types only.
     fn class_of(&self, expr: &Expr) -> Option<Name> {
         let db = self.db;
-        match &expr.kind {
+        // Resolved from the chain's root outwards, so a long fluent chain doesn't recurse.
+        let mut steps: Vec<&Expr> = Vec::new();
+        let mut root = expr;
+        loop {
+            match &root.kind {
+                ExprKind::Parenthesized(inner) | ExprKind::Clone(inner) => root = inner,
+                ExprKind::PropertyAccess(pa) | ExprKind::NullsafePropertyAccess(pa) => {
+                    steps.push(root);
+                    root = &pa.object;
+                }
+                ExprKind::MethodCall(mc) | ExprKind::NullsafeMethodCall(mc) => {
+                    steps.push(root);
+                    root = &mc.object;
+                }
+                _ => break,
+            }
+        }
+        let mut class = match &root.kind {
             ExprKind::Variable(name) => {
                 let name = name.trim_start_matches('$');
                 if name == "this" {
@@ -555,28 +572,31 @@ impl<'a> Scan<'a> {
                     self.locals.get(name).copied()
                 }
             }
-            ExprKind::Parenthesized(inner) | ExprKind::Clone(inner) => self.class_of(inner),
             ExprKind::New(n) => self.class_name(&n.class),
-            ExprKind::PropertyAccess(pa) | ExprKind::NullsafePropertyAccess(pa) => {
-                let class = self.class_of(&pa.object)?;
-                let prop = crate::expr::helpers::extract_string_from_expr(&pa.property)?;
-                let (owner, def) = crate::db::find_property_in_chain(
-                    db,
-                    crate::db::Fqcn::from_str(db, class.as_str()),
-                    &prop,
-                )?;
-                self.declared_class(def.ty.as_deref(), Name::new(&owner))
-            }
-            ExprKind::MethodCall(mc) | ExprKind::NullsafeMethodCall(mc) => {
-                let class = self.class_of(&mc.object)?;
-                self.method_return_class(class, &mc.method)
-            }
             ExprKind::StaticMethodCall(smc) => {
                 let class = self.class_name(&smc.class)?;
                 self.method_return_class(class, &smc.method)
             }
             _ => None,
+        }?;
+        for step in steps.into_iter().rev() {
+            class = match &step.kind {
+                ExprKind::PropertyAccess(pa) | ExprKind::NullsafePropertyAccess(pa) => {
+                    let prop = crate::expr::helpers::extract_string_from_expr(&pa.property)?;
+                    let (owner, def) = crate::db::find_property_in_chain(
+                        db,
+                        crate::db::Fqcn::from_str(db, class.as_str()),
+                        &prop,
+                    )?;
+                    self.declared_class(def.ty.as_deref(), Name::new(&owner))?
+                }
+                ExprKind::MethodCall(mc) | ExprKind::NullsafeMethodCall(mc) => {
+                    self.method_return_class(class, &mc.method)?
+                }
+                _ => return None,
+            };
         }
+        Some(class)
     }
 
     fn method_return_class(&self, class: Name, method: &Expr) -> Option<Name> {

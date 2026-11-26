@@ -196,6 +196,16 @@ pub fn object_prop_taints(
     db: &dyn crate::db::MirDatabase,
     file: &str,
 ) -> Vec<(mir_types::Name, Taint)> {
+    // Recurses once per call in a fluent chain, through the receiver's returned properties.
+    crate::recursion::ensure_stack(|| own_object_prop_taints(expr, ctx, db, file))
+}
+
+fn own_object_prop_taints(
+    expr: &Expr,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Vec<(mir_types::Name, Taint)> {
     match &unwrap_parens(expr).kind {
         ExprKind::Variable(var) => {
             let var = mir_types::Name::from(var.trim_start_matches('$'));

@@ -618,6 +618,9 @@ pub fn returned_prop_taints(
     db: &dyn crate::db::MirDatabase,
     file: &str,
 ) -> Vec<(mir_types::Name, Taint)> {
+    if !chain_passes_taint(expr, ctx, db, file) {
+        return Vec::new();
+    }
     let Some(callee) = object_returning_callee(expr, ctx, db, file) else {
         return Vec::new();
     };
@@ -676,6 +679,37 @@ pub fn returned_prop_taints(
         }
     }
     props
+}
+
+/// Whether some call of the chain `expr` ends, or the object the chain starts at, passes data a
+/// summary demands; a returned object's properties hold only what is passed in.
+fn chain_passes_taint(
+    expr: &Expr,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> bool {
+    let passes = |args: &[php_ast::owned::Arg]| {
+        !demanding_taint(args_value_taint(args, ctx, db, file), ctx).is_empty()
+    };
+    let mut current = expr;
+    loop {
+        match &unwrap_parens(current).kind {
+            ExprKind::MethodCall(mc) | ExprKind::NullsafeMethodCall(mc) => {
+                if passes(&mc.args) {
+                    return true;
+                }
+                current = &mc.object;
+            }
+            ExprKind::FunctionCall(fc) => return passes(&fc.args),
+            ExprKind::StaticMethodCall(smc) => return passes(&smc.args),
+            _ => {
+                return object_prop_taints(current, ctx, db, file)
+                    .iter()
+                    .any(|(_, taint)| !demanding_taint(*taint, ctx).is_empty())
+            }
+        }
+    }
 }
 
 enum ObjectCallee {
