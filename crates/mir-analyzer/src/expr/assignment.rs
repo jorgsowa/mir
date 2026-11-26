@@ -904,6 +904,16 @@ impl<'a> ExpressionAnalyzer<'a> {
                                 &a.value, ctx, self.db, &self.file,
                             );
                             ctx.mark_value_origins(name.as_ref(), origins);
+                            let scope = crate::taint_guard::GuardScope {
+                                ctx,
+                                db: self.db,
+                                file: &self.file,
+                            };
+                            if let Some(payload) =
+                                crate::taint_guard::signed_payload_var(&a.value, scope)
+                            {
+                                ctx.mark_signed_payload(name.as_ref(), payload);
+                            }
                         }
                         if a.by_ref {
                             ctx.alias_var(name.as_ref());

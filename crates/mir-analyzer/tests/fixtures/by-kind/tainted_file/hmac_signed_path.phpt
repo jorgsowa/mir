@@ -1,8 +1,10 @@
 ===description===
 A path that matched its signature from the program's own signing method in
 `hash_equals()` was produced by whoever holds the key, as an image style's
-derivative token is. An unkeyed hash such as `md5()` proves nothing: anyone can
-compute it.
+derivative token is, also when the signature was assigned to a variable first.
+An unkeyed hash such as `md5()` proves nothing: anyone can compute it, and a
+signature no longer covers its path once the path is reassigned or when only one
+branch computed it.
 ===config===
 <mir>
   <issueHandlers>
@@ -51,6 +53,39 @@ final class Downloads {
             throw new \RuntimeException('Invalid token');
         }
         return (string) file_get_contents($path);
+    }
+
+    public function assignedFirst(): string {
+        $path = (string) $_GET['file'];
+        $signature = $this->sign($path);
+        if (!hash_equals($signature, (string) $_GET['token'])) {
+            throw new \RuntimeException('Invalid token');
+        }
+        return (string) file_get_contents($path);
+    }
+
+    public function reassignedAfterSigning(): string {
+        $path = (string) $_GET['file'];
+        $signature = $this->sign($path);
+        $path = (string) $_GET['other'];
+        if (!hash_equals($signature, (string) $_GET['token'])) {
+            throw new \RuntimeException('Invalid token');
+        }
+        return (string) file_get_contents($path);
+//                      ^^^^^^^^^^^^^^^^^^^^^^^^ TaintedFile: Tainted file path — possible path traversal
+    }
+
+    public function signedOnOneBranch(bool $sign): string {
+        $path = (string) $_GET['file'];
+        $signature = (string) $_GET['token'];
+        if ($sign) {
+            $signature = $this->sign($path);
+        }
+        if (!hash_equals($signature, (string) $_GET['token'])) {
+            throw new \RuntimeException('Invalid token');
+        }
+        return (string) file_get_contents($path);
+//                      ^^^^^^^^^^^^^^^^^^^^^^^^ TaintedFile: Tainted file path — possible path traversal
     }
 
     public function unkeyed(): string {

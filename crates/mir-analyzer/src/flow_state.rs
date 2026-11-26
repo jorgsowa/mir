@@ -509,6 +509,9 @@ pub struct FlowState {
     /// Variables whose last assigned value has a known origin.
     pub value_origins: Arc<FxHashMap<Name, OriginSet>>,
 
+    /// Variables holding a keyed signature the program made of another variable, `$mac = sign($url)`.
+    pub signed_payloads: Arc<FxHashMap<Name, Name>>,
+
     /// Label slots standing for parameters the body proves objects, shared by
     /// every branch of the body; see `taint::seed_object_guards`.
     pub object_guard_slots: Option<Arc<std::sync::Mutex<ObjectGuardSlots>>>,
@@ -1019,6 +1022,7 @@ impl FlowState {
             param_wholes: Arc::default(),
             plain_vars: Arc::default(),
             value_origins: Arc::default(),
+            signed_payloads: Arc::default(),
             object_guard_slots: None,
             tainted_props: Arc::default(),
             local_props: Arc::default(),
@@ -2100,6 +2104,32 @@ impl FlowState {
         if self.value_origins.contains_key(&sym) {
             Arc::make_mut(&mut self.value_origins).remove(&sym);
         }
+        // A new value of the signed variable no longer matches its signature either.
+        if self
+            .signed_payloads
+            .iter()
+            .any(|(signature, payload)| *signature == sym || *payload == sym)
+        {
+            Arc::make_mut(&mut self.signed_payloads)
+                .retain(|signature, payload| *signature != sym && *payload != sym);
+        }
+    }
+
+    pub fn mark_signed_payload(&mut self, signature: &str, payload: &str) {
+        Arc::make_mut(&mut self.signed_payloads).insert(
+            Name::from(signature.trim_start_matches('$')),
+            Name::from(payload.trim_start_matches('$')),
+        );
+    }
+
+    /// The variable `signature` holds a keyed signature of.
+    pub fn signed_payload(&self, signature: &str) -> Option<Name> {
+        if self.signed_payloads.is_empty() {
+            return None;
+        }
+        self.signed_payloads
+            .get(&Name::from(signature.trim_start_matches('$')))
+            .copied()
     }
 
     pub fn mark_value_origin(&mut self, name: &str, origin: ValueOrigin) {
@@ -3480,6 +3510,20 @@ impl FlowState {
                     .collect(),
             );
         }
+        if !Arc::ptr_eq(&if_ctx.signed_payloads, &else_ctx.signed_payloads) {
+            result.signed_payloads = Arc::new(
+                if_ctx
+                    .signed_payloads
+                    .iter()
+                    .filter(|(signature, payload)| {
+                        else_ctx.signed_payloads.get(*signature) == Some(*payload)
+                    })
+                    .map(|(signature, payload)| (*signature, *payload))
+                    .collect(),
+            );
+        } else {
+            result.signed_payloads = Arc::clone(&if_ctx.signed_payloads);
+        }
         for branch in [&if_ctx, &else_ctx] {
             if !Arc::ptr_eq(&branch.tainted_props, &result.tainted_props) {
                 for (key, taint) in branch.tainted_props.iter() {
@@ -4113,6 +4157,7 @@ impl FlowState {
         diff_map_keys(&self.param_wholes, &other.param_wholes, &mut names);
         diff_set(&self.plain_vars, &other.plain_vars, &mut names);
         diff_map_keys(&self.value_origins, &other.value_origins, &mut names);
+        diff_map_keys(&self.signed_payloads, &other.signed_payloads, &mut names);
         diff_map_keys(&self.escaped_vars, &other.escaped_vars, &mut names);
         diff_set(&self.captured_vars, &other.captured_vars, &mut names);
         diff_set(

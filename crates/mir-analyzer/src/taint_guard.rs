@@ -963,7 +963,7 @@ fn guard_of_call<'e>(call: &'e Expr, scope: GuardScope<'_>) -> Option<(Guarded<'
         let payload = mac_checked_payload(&fc.args, scope)?;
         // The holder of the key produced the payload, as it would its own path or URL.
         let safe = Taint::UNSERIALIZE | Taint::FILE | Taint::SSRF;
-        return Some((guarded_subject(payload)?, safe, false));
+        return Some((payload, safe, false));
     }
     let (safe, subject) = match lower.as_str() {
         "preg_match" => (
@@ -1734,18 +1734,43 @@ pub fn apply_asserting_helper(
 /// The data of a `hash_hmac` side of `hash_equals`: matching proves whoever holds the key made it.
 /// A signing function or method of the program's own, `$this->sign($payload)`, counts as keyed;
 /// a builtin such as `md5()` doesn't, since anyone can compute it.
-fn mac_checked_payload<'e>(args: &'e [Arg], scope: GuardScope<'_>) -> Option<&'e Expr> {
+/// A variable assigned such a signature earlier stands for the call.
+fn mac_checked_payload<'e>(args: &'e [Arg], scope: GuardScope<'_>) -> Option<Guarded<'e>> {
     let [known, user] = args else {
         return None;
     };
+    [known, user].into_iter().find_map(|arg| {
+        let value = arg.value()?;
+        if let ExprKind::Variable(var) = &value.kind {
+            return scope
+                .ctx
+                .signed_payload(var)
+                .map(|payload| Guarded::Var(payload.as_str()));
+        }
+        guarded_subject(signed_value_payload(value, scope)?)
+    })
+}
+
+/// The variable whose keyed signature `value` computes, `hash_hmac('sha256', $url, $key)` or
+/// `$this->sign($url)`.
+pub(crate) fn signed_payload_var<'e>(value: &'e Expr, scope: GuardScope<'_>) -> Option<&'e str> {
+    match &signed_value_payload(value, scope)?.kind {
+        ExprKind::Variable(var) => Some(var),
+        _ => None,
+    }
+}
+
+/// The data `value` signs with a key: a `hash_hmac` call, or a signing function or method of
+/// the program's own.
+fn signed_value_payload<'e>(value: &'e Expr, scope: GuardScope<'_>) -> Option<&'e Expr> {
     let untainted = |arg: &Arg| {
         arg.name.is_none()
             && arg.value().is_some_and(|v| {
                 crate::taint::expr_taint(v, scope.ctx, scope.db, scope.file).is_empty()
             })
     };
-    [known, user].into_iter().find_map(|arg| {
-        match &arg.value()?.kind {
+    {
+        match &value.kind {
             ExprKind::FunctionCall(fc)
                 if fc.name.kind.name_bare()?.eq_ignore_ascii_case("hash_hmac") =>
             {
@@ -1771,8 +1796,7 @@ fn mac_checked_payload<'e>(args: &'e [Arg], scope: GuardScope<'_>) -> Option<&'e
             ExprKind::StaticMethodCall(smc) => signed_payload(&smc.args, &untainted),
             _ => None,
         }
-        .filter(|payload| guarded_subject(payload).is_some())
-    })
+    }
 }
 
 /// The first argument of a signing call, when the rest (a key or salt) aren't tainted.

@@ -160,6 +160,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A path or URL compared with `hash_equals()` against the program's own signature of it is trusted also when the signature was assigned to a variable first (`$hash = $this->helper->getHash($url); if (!hash_equals($hash, $token)) { throw ...; }`). Drupal's oEmbed iframe controller is no longer reported. Reassigning the variable signed, or signing on one branch only, keeps it tainted.
 - A taint issue for data an object holds in a property and a method it calls sends (`$response->send()` echoing `$this->body`) shows where the object got the data and the sink inside the method: `$_SERVER['REQUEST_URI'] → handle(...) → $response → reaches $name . ': ' . $value in Response::send()`. The trace was empty before.
 - An object built with literal headers giving a non-HTML `Content-Type` (`new self($body, 200, ['Content-Type' => 'application/json'])`) no longer reports its properties as `TaintedHtml` when a method echoes them after sending its headers in a loop. A class with no method calling `header()` still reports them.
 - A `@param` naming only classes that don't exist no longer replaces the parameter's native class hint inside the function, so `@param FormRequest $request` on `find(Request $request)` keeps `$request` a request and its input tainted.
