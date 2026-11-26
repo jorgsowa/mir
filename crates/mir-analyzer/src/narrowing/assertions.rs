@@ -149,7 +149,49 @@ fn apply_assertions(
         }
     }
 
+    // As in PHPStan, an opposite-branch class assertion also holds negated (`is_wp_error()` false
+    // means not `WP_Error`), unless the callee states that branch itself.
+    let opposite_kind = if is_true {
+        AssertionKind::AssertIfFalse
+    } else {
+        AssertionKind::AssertIfTrue
+    };
+    for assertion in assertions.iter().filter(|a| {
+        a.kind == opposite_kind
+            && !a.negated
+            && is_class_only(&a.ty)
+            && !assertions.iter().any(|b| {
+                b.kind == expected_kind && b.param == a.param && b.param_key == a.param_key
+            })
+    }) {
+        let negated = mir_codebase::definitions::Assertion {
+            kind: expected_kind.clone(),
+            negated: true,
+            ..assertion.clone()
+        };
+        if apply_one_assertion(
+            &negated,
+            params,
+            call_args,
+            receiver,
+            ctx,
+            template_bindings.as_ref(),
+            db,
+            file,
+        ) {
+            applied = true;
+        }
+    }
+
     applied
+}
+
+fn is_class_only(ty: &Type) -> bool {
+    !ty.types.is_empty()
+        && ty
+            .types
+            .iter()
+            .all(|a| matches!(a, Atomic::TNamedObject { .. }))
 }
 
 /// Apply a single already-selected assertion to its matching argument(s) —
