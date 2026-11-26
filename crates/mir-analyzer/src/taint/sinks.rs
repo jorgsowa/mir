@@ -1326,6 +1326,19 @@ fn declares_non_html_type(
     })
 }
 
+/// An array literal of response headers whose `Content-Type` is one HTML can't run in.
+pub(super) fn literal_headers_non_html(expr: &Expr) -> bool {
+    let ExprKind::Array(elements) = &unwrap_parens(expr).kind else {
+        return false;
+    };
+    elements.iter().any(|el| {
+        matches!(
+            el.key.as_ref().map(|k| &k.kind),
+            Some(ExprKind::String(key)) if key.as_str().eq_ignore_ascii_case("content-type")
+        ) && matches!(&el.value().kind, ExprKind::String(media) if is_non_html_media(media.as_str()))
+    })
+}
+
 /// A media type (with any parameters) a browser won't render as HTML.
 fn is_non_html_media(media: &str) -> bool {
     let media = media

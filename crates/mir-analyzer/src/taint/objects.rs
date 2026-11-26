@@ -1232,11 +1232,23 @@ pub fn constructed_prop_taints(
                 acc | demanding_taint(expr_taint(e, ctx, db, file), ctx)
             }),
     };
+    // A response built with a JSON or plain-text content type doesn't render what it holds as HTML.
+    let rendered_safe = if new
+        .args
+        .iter()
+        .filter_map(|a| a.value())
+        .any(literal_headers_non_html)
+    {
+        Taint::HTML
+    } else {
+        Taint::NONE
+    };
     summary
         .prop_writes
         .iter()
         .filter(|(key, _)| !key.as_str().starts_with('$'))
         .map(|(key, taint)| (*key, resolve_labels(*taint, arg_taint)))
+        .map(|(key, taint)| (key, taint.without(rendered_safe)))
         .filter(|(_, taint)| !taint.is_empty())
         .collect()
 }
