@@ -253,6 +253,7 @@ struct FixtureConfig {
 
 /// Run the full analyzer on an inline PHP string and return all unsuppressed issues.
 pub fn check(src: &str) -> Vec<Issue> {
+    ensure_worker_stack();
     run_analyzer(&[("test.php", src)], &FixtureConfig::default())
 }
 
@@ -1068,6 +1069,7 @@ fn count_occurrences(haystack: &str, needle: &str) -> usize {
 ///
 /// Set `UPDATE_FIXTURES=1` to rewrite the expect section with actual output.
 pub fn run_fixture(path: &str) {
+    ensure_worker_stack();
     let bytes =
         std::fs::read(path).unwrap_or_else(|e| panic!("failed to read fixture {path}: {e}"));
     let (content, latin1) = match String::from_utf8(bytes) {
@@ -1400,6 +1402,17 @@ fn fixture_stub_cache_dir() -> std::path::PathBuf {
 /// `MIR_TEST_NO_SESSION_POOL=1` (the fresh-session path then runs per fixture).
 static SESSION_POOL: Mutex<Vec<(PhpVersion, AnalysisSession)>> = Mutex::new(Vec::new());
 
+/// Gives rayon's global pool the CLI's worker stack: tests share it, and a worker blocked in one
+/// test's analysis runs other tests' jobs on top of its own stack.
+fn ensure_worker_stack() {
+    static POOL: std::sync::Once = std::sync::Once::new();
+    POOL.call_once(|| {
+        let _ = rayon::ThreadPoolBuilder::new()
+            .stack_size(crate::recursion::STACK_SIZE)
+            .build_global();
+    });
+}
+
 fn session_pool_enabled() -> bool {
     std::env::var_os("MIR_TEST_NO_SESSION_POOL").is_none()
         && std::env::var_os("MIR_TEST_NO_STUB_CACHE").is_none()
@@ -1438,6 +1451,7 @@ static TEST_SESSION_POOL: Mutex<Vec<AnalysisSession>> = Mutex::new(Vec::new());
 /// loading, `set_file_text` before the index exists, cumulative work counters,
 /// cache attachment, `with_*` builders — must use [`AnalysisSession::new`].
 pub fn fresh_session(version: PhpVersion) -> TestSession {
+    ensure_worker_stack();
     let pooled = session_pool_enabled()
         .then(|| {
             let mut pool = TEST_SESSION_POOL.lock();
