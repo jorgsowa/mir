@@ -368,8 +368,12 @@ const OTHER_FRAMEWORK_REQUESTS: &[(&str, &[&str])] = &[
 /// Kinds a request accessor's result can't carry.
 pub(super) fn request_source_safe_kinds(method_lower: &str) -> Taint {
     match method_lower {
-        // Symfony rejects hosts with characters outside `[-a-zA-Z0-9_.:\[\]]`, so no `/`.
-        "gethost" | "gethttphost" => Taint::FILE,
+        // Symfony rejects hosts with characters outside `[-a-zA-Z0-9_.:\[\]]`: no `/` or shell
+        // metacharacter. A URL aimed at the request's own host is HostHeaderInjection, not SSRF.
+        "gethost" | "gethttphost" => Taint::FILE | Taint::SHELL | Taint::SSRF,
+        "getschemeandhttphost" => Taint::SHELL | Taint::SSRF,
+        // The base path is where the site sits under that host, as every absolute URL it builds starts.
+        "getbasepath" | "getbaseurl" => Taint::SSRF,
         _ => Taint::NONE,
     }
 }
