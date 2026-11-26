@@ -91,6 +91,51 @@ pub fn taint_trail(
     }
 }
 
+/// How `kinds` of source data reach the properties of the object `expr` evaluates to, source first.
+pub fn object_trail(
+    expr: &Expr,
+    kinds: Taint,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+    source: &str,
+) -> Vec<crate::flow_state::TrailStep> {
+    let args: &[php_ast::owned::Arg] = match &unwrap_parens(expr).kind {
+        ExprKind::Variable(name) => {
+            let sym = mir_types::Name::from(name.trim_start_matches('$'));
+            return ctx
+                .taint_trails
+                .get(&sym)
+                .map(|trail| trail.to_vec())
+                .unwrap_or_default();
+        }
+        ExprKind::New(new) => &new.args,
+        ExprKind::FunctionCall(fc) => &fc.args,
+        ExprKind::MethodCall(mc) | ExprKind::NullsafeMethodCall(mc) => &mc.args,
+        ExprKind::StaticMethodCall(smc) => &smc.args,
+        _ => return taint_trail(expr, kinds, ctx, db, file, source),
+    };
+    let mut trail = args
+        .iter()
+        .filter_map(|a| a.value())
+        .map(|arg| taint_trail(arg, kinds, ctx, db, file, source))
+        .find(|trail| !trail.is_empty())
+        .unwrap_or_default();
+    let callee = if trail.is_empty() {
+        source_reading_callee(expr, ctx, db, file)
+    } else {
+        None
+    };
+    trail.push(crate::flow_state::TrailStep {
+        callee,
+        ..trail_step(expr, source)
+    });
+    if trail.len() > MAX_TRAIL_STEPS {
+        trail.drain(1..trail.len() - (MAX_TRAIL_STEPS - 1));
+    }
+    trail
+}
+
 /// The program's own function or method a call runs, when its summary returns source data.
 fn source_reading_callee(
     call: &Expr,
@@ -200,6 +245,13 @@ impl crate::expr::ExpressionAnalyzer<'_> {
         ctx: &FlowState,
     ) -> Option<Box<[mir_issues::TaintStep]>> {
         let trail = taint_trail(value, kinds, ctx, self.db, &self.file, self.source);
+        self.trace_steps(&trail)
+    }
+
+    fn trace_steps(
+        &self,
+        trail: &[crate::flow_state::TrailStep],
+    ) -> Option<Box<[mir_issues::TaintStep]>> {
         (!trail.is_empty()).then(|| {
             trail
                 .iter()
@@ -243,8 +295,35 @@ impl crate::expr::ExpressionAnalyzer<'_> {
         ctx: &FlowState,
         via: Option<&str>,
     ) {
+        let trace = self.taint_trace(value, kinds, ctx);
+        self.emit_traced(kind, span, trace, via);
+    }
+
+    /// Emit a taint issue for data a property of the object `receiver` holds reaching a sink
+    /// inside the method called on it, which `via` describes.
+    pub fn emit_receiver_taint_via(
+        &mut self,
+        kind: mir_issues::IssueKind,
+        span: php_ast::Span,
+        receiver: &Expr,
+        kinds: Taint,
+        ctx: &FlowState,
+        via: Option<&str>,
+    ) {
+        let trail = object_trail(receiver, kinds, ctx, self.db, &self.file, self.source);
+        let trace = self.trace_steps(&trail);
+        self.emit_traced(kind, span, trace, via);
+    }
+
+    fn emit_traced(
+        &mut self,
+        kind: mir_issues::IssueKind,
+        span: php_ast::Span,
+        trace: Option<Box<[mir_issues::TaintStep]>>,
+        via: Option<&str>,
+    ) {
         let mut issue = self.build_issue(kind, mir_issues::Severity::Error, span);
-        issue.taint_trace = self.taint_trace(value, kinds, ctx);
+        issue.taint_trace = trace;
         if let Some(via) = via {
             let mut steps = issue.taint_trace.as_deref().unwrap_or_default().to_vec();
             steps.push(mir_issues::TaintStep {

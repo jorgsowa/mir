@@ -976,6 +976,27 @@ impl<'a> ExpressionAnalyzer<'a> {
                             .unwrap_or(rhs_taint);
                             ctx.set_element_key_names(name, element_keys);
                         }
+                        // An object whose properties alone carry source data keeps how they got it.
+                        let trail = trail.or_else(|| {
+                            let held = crate::taint::object_prop_taints(
+                                &a.target, ctx, self.db, &self.file,
+                            )
+                            .into_iter()
+                            .fold(Taint::NONE, |acc, (_, taint)| acc | taint)
+                            .concrete();
+                            (!held.is_empty())
+                                .then(|| {
+                                    crate::taint::object_trail(
+                                        &a.value,
+                                        held,
+                                        ctx,
+                                        self.db,
+                                        &self.file,
+                                        self.source,
+                                    )
+                                })
+                                .filter(|trail| !trail.is_empty())
+                        });
                         if let Some(trail) = trail {
                             std::sync::Arc::make_mut(&mut ctx.taint_trails).insert(
                                 mir_types::Name::from(name.trim_start_matches('$')),

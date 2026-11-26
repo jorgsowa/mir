@@ -105,11 +105,23 @@ pub fn check_call_sinks(
                 }
                 None => receiver_prop_taint(Some(receiver), prop, ctx, ea.db, &ea.file),
             };
-            ea.taint_summary
-                .record_param_sinks(taint, sink.kinds, &sink.issue);
+            ea.taint_summary.record_param_sinks_via(
+                taint,
+                sink.kinds,
+                &sink.issue,
+                None,
+                sink.via.clone(),
+            );
             if taint.concrete().intersects(sink.kinds) && !emitted.contains(&sink.issue) {
                 emitted.push(sink.issue.clone());
-                ea.emit_taint(sink.issue.clone(), span, receiver, sink.kinds, ctx);
+                ea.emit_receiver_taint_via(
+                    sink.issue.clone(),
+                    span,
+                    receiver,
+                    sink.kinds,
+                    ctx,
+                    sink.via.as_deref(),
+                );
             }
             continue;
         }

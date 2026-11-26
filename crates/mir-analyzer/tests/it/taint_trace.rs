@@ -100,3 +100,32 @@ fn long_trails_keep_the_source_and_the_latest_steps() {
     assert_eq!(trace[0], ("$_GET['q']".to_string(), 3));
     assert_eq!(trace[5], ("$g".to_string(), 9));
 }
+
+#[test]
+fn trace_follows_an_object_property_into_the_method_that_sends_it() {
+    let src = "<?php\nfinal class Page {\n    public function __construct(private string $body) {}\n    public function render(): void { echo $this->body; }\n}\nfunction make(string $b): Page { return new Page($b); }\nfunction page(): void {\n    $p = make($_GET['q']);\n    $p->render();\n}\n";
+    assert_eq!(
+        traces(src),
+        vec![vec![
+            ("$_GET['q']".to_string(), 8),
+            ("make($_GET['q'])".to_string(), 8),
+            ("$p".to_string(), 8),
+            ("reaches $this->body in Page::render()".to_string(), 9),
+        ]]
+    );
+}
+
+#[test]
+fn trace_follows_a_constructed_object_into_its_method() {
+    let src = "<?php\nfinal class Page {\n    public function __construct(private string $body) {}\n    public function render(): void { echo $this->body; }\n}\nfunction page(): void {\n    $p = new Page($_GET['q']);\n    $q = $p;\n    $q->render();\n}\n";
+    assert_eq!(
+        traces(src),
+        vec![vec![
+            ("$_GET['q']".to_string(), 7),
+            ("new Page($_GET['q'])".to_string(), 7),
+            ("$p".to_string(), 7),
+            ("$q".to_string(), 8),
+            ("reaches $this->body in Page::render()".to_string(), 9),
+        ]]
+    );
+}
