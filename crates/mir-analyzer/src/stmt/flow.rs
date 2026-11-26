@@ -1127,6 +1127,35 @@ impl<'a> StatementsAnalyzer<'a> {
     // Global declaration
     // -----------------------------------------------------------------------
 
+    /// The type the enclosing function's or method's own `@global` tag gives global `name`.
+    fn declared_global_type(&self, name: &str, ctx: &crate::flow_state::FlowState) -> Option<Type> {
+        let find = |globals: &[(std::sync::Arc<str>, Type)]| {
+            globals
+                .iter()
+                .find(|(global, _)| global.as_ref() == name)
+                .map(|(_, ty)| ty.clone())
+        };
+        match (ctx.self_fqcn.as_deref(), ctx.current_method_name.as_deref()) {
+            (Some(fqcn), Some(method)) => {
+                let (_, def) = crate::db::find_method_in_chain(
+                    self.db,
+                    crate::db::Fqcn::from_str(self.db, fqcn),
+                    &crate::util::php_ident_lowercase(method),
+                )?;
+                find(&def.globals)
+            }
+            _ => {
+                let fqn = ctx.current_function_fqn.as_deref()?;
+                let def = crate::db::find_function_from(
+                    self.db,
+                    &self.file,
+                    crate::db::Fqcn::from_str(self.db, fqn),
+                )?;
+                find(&def.globals)
+            }
+        }
+    }
+
     pub(super) fn analyze_global_stmt(
         &mut self,
         vars: &[php_ast::owned::Expr],
@@ -1166,8 +1195,8 @@ impl<'a> StatementsAnalyzer<'a> {
                     ));
                 }
                 let ty = self
-                    .db
-                    .global_var_type(var_name)
+                    .declared_global_type(var_name, ctx)
+                    .or_else(|| self.db.global_var_type(var_name))
                     .unwrap_or_else(Type::mixed);
                 self.record_symbol_for_var(var.span, var_name, ty.clone());
                 ctx.set_var(var_name, ty);

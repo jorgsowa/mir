@@ -2381,6 +2381,7 @@ impl<'a> DefinitionCollector<'a> {
                     docstring: None,
                     tag_descriptions: None,
                     is_virtual: true,
+                    globals: Default::default(),
                     taint_sink_params: vec![],
                     is_taint_source: false,
                     taint: None,
@@ -2445,14 +2446,16 @@ impl<'a> DefinitionCollector<'a> {
         }
     }
 
-    /// Register the global variable types a function's `@global Type $name` tags declare.
-    fn collect_doc_globals(&mut self, doc: &crate::parser::ParsedDocblock) {
-        for (name, ty) in &doc.globals {
-            let resolved = self.resolve_union_doc(ty.clone());
-            self.slice
-                .global_vars
-                .push((Arc::from(name.as_str()), resolved));
-        }
+    /// The global variable types a function's `@global Type $name` tags declare, also registered
+    /// for `global` statements in functions that declare none.
+    fn collect_doc_globals(&mut self, doc: &crate::parser::ParsedDocblock) -> Box<[(Arc<str>, Type)]> {
+        let globals: Box<[(Arc<str>, Type)]> = doc
+            .globals
+            .iter()
+            .map(|(name, ty)| (Arc::from(name.as_str()), self.resolve_union_doc(ty.clone())))
+            .collect();
+        self.slice.global_vars.extend(globals.iter().cloned());
+        globals
     }
 
     /// Scan a list of statements and register any `@var`-annotated `global`
@@ -2799,7 +2802,7 @@ impl<'a> DefinitionCollector<'a> {
         class_template_params: &[TemplateParam],
     ) -> Option<MethodDef> {
         let doc = self.parse_callable_docblock(m.doc_comment.as_ref());
-        self.collect_doc_globals(&doc);
+        let globals = self.collect_doc_globals(&doc);
 
         if let Some(c) = m.doc_comment.as_ref() {
             self.emit_docblock_issues(&doc, c.span.start);
@@ -3303,6 +3306,7 @@ impl<'a> DefinitionCollector<'a> {
                 Some(Arc::from(doc.description.as_str()))
             },
             tag_descriptions: self.tag_descriptions(&doc),
+            globals,
             taint_sink_params: doc
                 .taint_sinks
                 .iter()

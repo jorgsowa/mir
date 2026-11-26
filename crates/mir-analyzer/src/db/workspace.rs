@@ -709,15 +709,29 @@ pub fn workspace_global_vars(db: &dyn MirDatabase) -> GlobalVarMap {
     let _ = db.workspace_revision().revision(db);
 
     let files = db.all_source_files();
-    let mut out: FxHashMap<Arc<str>, mir_types::Type> = FxHashMap::default();
+    // `None` once two declarations disagree: no one type holds in every function importing it.
+    let mut out: FxHashMap<Arc<str>, Option<mir_types::Type>> = FxHashMap::default();
     for file in files.iter() {
         let defs = collect_file_definitions(db, *file);
         for (name, ty) in &defs.slice.global_vars {
             let gname: Arc<str> = Arc::from(name.strip_prefix('$').unwrap_or(name.as_ref()));
-            out.entry(gname).or_insert_with(|| ty.clone());
+            match out.entry(gname) {
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(Some(ty.clone()));
+                }
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                    if entry.get().as_ref().is_some_and(|held| held != ty) {
+                        entry.insert(None);
+                    }
+                }
+            }
         }
     }
-    GlobalVarMap(Arc::new(out))
+    GlobalVarMap(Arc::new(
+        out.into_iter()
+            .filter_map(|(name, ty)| Some((name, ty?)))
+            .collect(),
+    ))
 }
 
 #[cfg(test)]

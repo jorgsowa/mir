@@ -567,6 +567,9 @@ pub struct MethodDef {
     /// methods must not be required as concrete interface implementations.
     #[serde(default)]
     pub is_virtual: bool,
+    /// `@global Type $name`: the types of the globals the body imports, named without `$`.
+    #[serde(default)]
+    pub globals: Box<[(Arc<str>, Type)]>,
     /// Parameters declared as taint sinks via `@taint-sink <kind> $param`.
     /// Each entry is `(param_name_without_dollar, sink_kind_string)`.
     #[serde(default)]
@@ -1094,6 +1097,9 @@ pub struct FunctionDef {
     /// no tag carries a description.
     #[serde(default)]
     pub tag_descriptions: Option<Arc<TagDescriptions>>,
+    /// `@global Type $name`: the types of the globals the body imports, named without `$`.
+    #[serde(default)]
+    pub globals: Box<[(Arc<str>, Type)]>,
     /// Parameters declared as taint sinks via `@taint-sink <kind> $param`.
     /// Each entry is `(param_name_without_dollar, sink_kind_string)`.
     #[serde(default)]

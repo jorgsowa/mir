@@ -73,7 +73,7 @@ impl DefinitionCollector<'_> {
         };
 
         let doc = self.parse_callable_docblock(decl.doc_comment.as_ref());
-        self.collect_doc_globals(&doc);
+        let globals = self.collect_doc_globals(&doc);
         let doc_span = decl
             .doc_comment
             .as_ref()
@@ -402,6 +402,7 @@ impl DefinitionCollector<'_> {
             location: Some(self.location(stmt_span.start, stmt_span.end)),
             docstring,
             tag_descriptions: self.tag_descriptions(&doc),
+            globals,
             taint_sink_params: doc
                 .taint_sinks
                 .iter()
