@@ -288,6 +288,13 @@ pub(crate) fn literal_default_type(
     if let Some(s) = quoted {
         return Some(mir_types::Type::single(Atomic::TLiteralString(s.into())));
     }
+    if matches!(text.to_ascii_lowercase().as_str(), "[]" | "array()") {
+        return Some(mir_types::Type::single(Atomic::TKeyedArray {
+            properties: std::sync::Arc::default(),
+            is_open: false,
+            is_list: true,
+        }));
+    }
     let atomic = match text.to_ascii_lowercase().as_str() {
         "true" => Atomic::TTrue,
         "false" => Atomic::TFalse,
@@ -358,7 +365,9 @@ fn resolve_conditional_dyn(
                 continue;
             }
         }
-        match resolve_class_subject_branch(data, db, templates, lookup) {
+        match resolve_class_subject_branch(data, db, templates, lookup)
+            .or_else(|| resolve_shape_subject_branch(data, db, templates, lookup))
+        {
             Some(branch) => resolved.merge_with(&branch),
             None => resolved
                 .merge_with(&mir_types::Type::single(atomic).resolve_conditional_returns(lookup)),
@@ -423,6 +432,68 @@ fn resolve_class_subject_branch(
             .iter()
             .all(|a| subject.types.iter().all(|s| provably_disjoint(db, a, s)));
         if !disjoint {
+            return None;
+        }
+        data.if_false.clone()
+    };
+    Some(resolve_conditional_dyn(branch, db, templates, lookup))
+}
+
+/// The chosen branch of a conditional whose subject is a closed or open `array{...}` shape, as in
+/// `($args is array{exit: false} ? void : never)`. Only a closed argument shape picks the false branch.
+fn resolve_shape_subject_branch(
+    data: &mir_types::atomic::ConditionalData,
+    db: &dyn crate::db::MirDatabase,
+    templates: Option<&rustc_hash::FxHashMap<mir_types::Name, mir_types::Type>>,
+    lookup: &dyn Fn(&str) -> Option<mir_types::Type>,
+) -> Option<mir_types::Type> {
+    use mir_types::Atomic;
+    let [Atomic::TKeyedArray {
+        properties: subject,
+        ..
+    }] = data.subject.types.as_slice()
+    else {
+        return None;
+    };
+    let arg_ty = lookup(data.param_name.as_ref()?.as_ref())?;
+    let [Atomic::TKeyedArray {
+        properties: arg,
+        is_open: false,
+        ..
+    }] = arg_ty.types.as_slice()
+    else {
+        return None;
+    };
+    let branch = if crate::subtype::is_subtype(db, &arg_ty, &data.subject) {
+        data.if_true.clone()
+    } else {
+        let is_literal = |t: &mir_types::Type| {
+            !t.types.is_empty()
+                && t.types.iter().all(|a| {
+                    matches!(
+                        a,
+                        Atomic::TLiteralInt(_)
+                            | Atomic::TLiteralString(_)
+                            | Atomic::TTrue
+                            | Atomic::TFalse
+                            | Atomic::TNull
+                    )
+                })
+        };
+        // A required subject key the argument lacks, or holds a literal outside the key's type.
+        let mismatch = subject.iter().any(|(key, want)| {
+            !want.optional
+                && match arg.get(key) {
+                    None => true,
+                    Some(have) => {
+                        !have.optional
+                            && is_literal(&have.ty)
+                            && is_literal(&want.ty)
+                            && !crate::subtype::is_subtype(db, &have.ty, &want.ty)
+                    }
+                }
+        });
+        if !mismatch {
             return None;
         }
         data.if_false.clone()
