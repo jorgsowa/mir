@@ -2187,6 +2187,9 @@ pub(super) fn parse_conditional_type(s: &str) -> Option<Type> {
     // outer conditional at the wrong position.
     let (is_pos, is_marker_len, negated) = find_is_marker_at_depth(s)?;
     let param_raw = s[..is_pos].trim();
+    if is_type_operator_subject(param_raw) {
+        return parse_unresolvable_conditional(&s[is_pos + is_marker_len..]);
+    }
 
     // Accept either `$identifier` (regular param) or a bare identifier (template name).
     let param_name_str: &str = if let Some(name) = param_raw.strip_prefix('$') {
@@ -2229,6 +2232,32 @@ pub(super) fn parse_conditional_type(s: &str) -> Option<Type> {
                 .unwrap_or_else(|| parse_type_string(if_false_str)),
         }),
     }))
+}
+
+/// A conditional subject such as `value-of<T>` or `key-of<T>`, which no argument lookup can resolve.
+fn is_type_operator_subject(subject: &str) -> bool {
+    subject.ends_with('>')
+        && subject.split_once('<').is_some_and(|(head, _)| {
+            !head.is_empty()
+                && head
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        })
+}
+
+/// Either branch of `<subject> is X ? A : B` after the `is` marker, as `A|B`.
+fn parse_unresolvable_conditional(after_is: &str) -> Option<Type> {
+    let after_is = after_is.trim();
+    let q_pos = find_char_at_depth(after_is, '?')?;
+    let rest = after_is[q_pos + 1..].trim();
+    let colon_pos = find_char_at_depth(rest, ':')?;
+    let true_str = rest[..colon_pos].trim();
+    let false_str = rest[colon_pos + 1..].trim();
+    let mut ty = parse_type_string(true_str);
+    ty.merge_with(
+        &parse_conditional_type(false_str).unwrap_or_else(|| parse_type_string(false_str)),
+    );
+    Some(ty)
 }
 
 /// Finds the leftmost ` is not ` or ` is ` marker in `s` at nesting depth 0
