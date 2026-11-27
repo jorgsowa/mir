@@ -430,6 +430,12 @@ fn resolve_part(
                     super::summaries::arg_element_taint(arg, key, ctx, db, file)
                 }
                 (Some(_), None, Some(keys)) => keys.rest,
+                // An object returned unchanged keeps its properties apart.
+                (Some(arg), _, None)
+                    if returned_object_arg(summary, *slot, params, args, ctx).is_some() =>
+                {
+                    expr_taint(arg, ctx, db, file)
+                }
                 (Some(arg), _, None) => value_taint(arg, ctx, db, file),
                 (None, ..) => resolve(Taint::label(*slot, kinds)),
             };

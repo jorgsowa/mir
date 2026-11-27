@@ -1027,6 +1027,13 @@ impl<'a> ExpressionAnalyzer<'a> {
                                     Taint::NONE
                                 } else {
                                     rhs_taint
+                                        | match crate::taint::unwrap_parens(&a.value).kind {
+                                            // A stored object carries what its properties hold.
+                                            ExprKind::Variable(_) => crate::taint::held_prop_taint(
+                                                &a.value, ctx, self.db, &self.file,
+                                            ),
+                                            _ => Taint::NONE,
+                                        }
                                 };
                                 ctx.set_prop_taint_through_aliases(obj_var, &prop_name, stored);
                                 if !a.by_ref {

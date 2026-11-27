@@ -3556,9 +3556,6 @@
     </InvalidReturnType>
   </file>
   <file src="core/modules/system/src/Form/ModulesListForm.php">
-    <TaintedUnserialize>
-      <code><![CDATA[$this->buildRow($modules, $module, $distribution)]]></code>
-    </TaintedUnserialize>
     <UndefinedFunction>
       <code><![CDATA[drupal_install_profile_distribution_name()]]></code>
       <code><![CDATA[drupal_check_module($module)]]></code>
@@ -4176,10 +4173,6 @@
     </InvalidReturnType>
   </file>
   <file src="core/modules/views/src/Plugin/views/row/RssFields.php">
-    <TaintedUnserialize>
-      <code><![CDATA[$this->getAbsoluteUrl($this->getField($row_index, $this->options['link_field']))]]></code>
-      <code><![CDATA[$this->getAbsoluteUrl($item_guid)]]></code>
-    </TaintedUnserialize>
     <UndefinedProperty>
       <code><![CDATA[namespaces]]></code>
     </UndefinedProperty>

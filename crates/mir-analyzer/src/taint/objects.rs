@@ -818,6 +818,13 @@ fn call_returned_props(
         });
         add(*prop, resolved);
     }
+    for slot in 0..params.len() {
+        if let Some(arg) = returned_object_arg(&summary, slot, &params, args, ctx) {
+            for (prop, taint) in object_prop_taints(arg, ctx, db, file) {
+                add(prop, taint);
+            }
+        }
+    }
     if summary.returns_receiver {
         for (prop, taint) in receiver_props {
             add(prop, taint);

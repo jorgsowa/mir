@@ -163,13 +163,44 @@ pub(super) fn receiver_prop_taint(
         return Taint::NONE;
     };
     match &unwrap_parens(receiver).kind {
-        ExprKind::Variable(var) => ctx.prop_taint(var, prop.as_str()),
+        ExprKind::Variable(var) => {
+            ctx.prop_taint(var, prop.as_str()) | param_receiver_prop_taint(var, prop, ctx, db)
+        }
         ExprKind::New(new) => constructed_prop_taint(new, prop.as_str(), ctx, db, file),
         _ => object_prop_taints(receiver, ctx, db, file)
             .into_iter()
             .filter(|(name, _)| *name == prop)
             .fold(Taint::NONE, |acc, (_, taint)| acc | taint),
     }
+}
+
+/// While summarizing, the label of `prop` of the parameter object `var` holds whole.
+fn param_receiver_prop_taint(
+    var: &str,
+    prop: mir_types::Name,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+) -> Taint {
+    if !is_concrete_param_receiver(var, ctx, db) {
+        return Taint::NONE;
+    }
+    param_prop_labels(var, prop, ctx.var_taint(var), ctx)
+}
+
+/// Whether `var` holds a parameter's object whole, of a concrete class rather than an interface.
+fn is_concrete_param_receiver(var: &str, ctx: &FlowState, db: &dyn crate::db::MirDatabase) -> bool {
+    if !ctx.summarizing_taint || ctx.param_wholes(var).is_empty() {
+        return false;
+    }
+    let ty = ctx.get_var(var);
+    !ty.types.is_empty()
+        && ty.types.iter().all(|atom| match atom {
+            mir_types::Atomic::TNamedObject { fqcn, .. } => {
+                crate::db::find_class_like(db, crate::db::Fqcn::from_str(db, fqcn))
+                    .is_some_and(|class| !class.is_abstract() && !class.is_trait())
+            }
+            _ => false,
+        })
 }
 
 /// Taint the object `receiver` evaluates to holds under `key` of property `prop`.
@@ -265,7 +296,8 @@ pub(super) fn receiver_demands_summary(
         }
         Some(ExprKind::Variable(var)) => {
             let var = mir_types::Name::from(var.trim_start_matches('$'));
-            (ctx.summarizing_taint && var.as_str() == "this")
+            (ctx.summarizing_taint
+                && (var.as_str() == "this" || is_concrete_param_receiver(var.as_str(), ctx, db)))
                 || ctx
                     .tainted_props
                     .iter()
@@ -361,6 +393,27 @@ pub(super) fn user_call_taint(
         taint = args_taint(args, ctx, db, file);
     }
     taint.without(escaped).restore(unescaped)
+}
+
+/// The object variable a call passes for parameter slot `slot` when the callee returns it unchanged.
+pub(super) fn returned_object_arg<'a>(
+    summary: &TaintSummary,
+    slot: usize,
+    params: &[mir_codebase::DeclaredParam],
+    args: &'a [php_ast::owned::Arg],
+    ctx: &FlowState,
+) -> Option<&'a Expr> {
+    if slot >= params.len() || !summary.return_parts.intersects(Taint::param(slot)) {
+        return None;
+    }
+    let [arg] = param_arg_exprs(params, args, slot)[..] else {
+        return None;
+    };
+    let ExprKind::Variable(var) = &unwrap_parens(arg).kind else {
+        return None;
+    };
+    let ty = ctx.get_var(var);
+    (!ty.types.is_empty() && holds_only_objects(&ty)).then_some(arg)
 }
 
 /// Whether what a call passes for parameter `param` is truthy, its default when left out.
@@ -520,7 +573,7 @@ pub fn value_taint(
 }
 
 /// Whether every value of `ty` is an object, `null` or `false`; untyped values may be objects.
-fn holds_only_objects(ty: &mir_types::Type) -> bool {
+pub(super) fn holds_only_objects(ty: &mir_types::Type) -> bool {
     use mir_types::Atomic;
     ty.types.iter().all(|atom| {
         matches!(
@@ -1525,6 +1578,9 @@ fn own_expr_taint(
             let mut taint = Taint::NONE;
             let mut receiver_flows = true;
             let (mut ignoring_receiver, mut objects) = (0, 0);
+            // Its summary returns the properties a scalar result is built from.
+            let param_receiver = matches!(&unwrap_parens(&mc.object).kind,
+                ExprKind::Variable(var) if is_concrete_param_receiver(var, ctx, db));
             for atom in &recv_ty.types {
                 // A fluent `with*()` call returns `static`, the receiver's own class.
                 let fqcn = match atom {
@@ -1591,10 +1647,16 @@ fn own_expr_taint(
                 let here = crate::db::Fqcn::from_str(db, fqcn.as_ref());
                 match crate::db::find_method_respecting_precedence(db, here, &method_lower) {
                     Some((_, m)) => {
-                        receiver_flows &= !m
-                            .return_type
-                            .as_deref()
-                            .is_some_and(|ty| ty.is_void() || is_injection_safe_type(ty));
+                        receiver_flows &= !m.return_type.as_deref().is_some_and(|ty| {
+                            ty.is_void()
+                                || is_injection_safe_type(ty)
+                                || (param_receiver
+                                    && !ty.types.is_empty()
+                                    && !type_may_hold_object(ty)
+                                    && !m.is_abstract
+                                    && CalleeBody::of(m.location.as_ref(), file)
+                                        == CalleeBody::Summarized)
+                        });
                     }
                     None => {
                         taint |=

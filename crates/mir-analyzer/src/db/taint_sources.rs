@@ -922,7 +922,9 @@ impl OwnedVisitor for Scan<'_> {
                 self.facts.returns_host_derived |=
                     crate::security::host_derived_expr(value, &|_| false);
                 let is_this = matches!(&value.kind, ExprKind::Variable(v) if v.trim_start_matches('$') == "this");
-                let is_object = self.class_of(value).is_some();
+                // An untyped variable may hold the object a parameter passed in.
+                let is_object =
+                    self.class_of(value).is_some() || matches!(&value.kind, ExprKind::Variable(_));
                 let value = self.value_facts(value);
                 self.facts.returns_object |= is_this || (is_object && value.reads_param);
                 self.facts.returns_param |= value.reads_param;

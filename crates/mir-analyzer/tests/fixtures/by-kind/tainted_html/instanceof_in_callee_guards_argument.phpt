@@ -25,7 +25,7 @@ argument, still does.
 <?php
 class File {
     public string $name = '';
-    public function path(): string { return ''; }
+    public function path(): string { return $this->name; }
 }
 class Upload extends File {}
 

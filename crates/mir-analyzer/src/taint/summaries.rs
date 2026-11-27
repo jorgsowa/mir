@@ -874,6 +874,10 @@ impl TaintSummary {
         if let Some((prop, key)) = self.prop_element(slot) {
             return receiver_prop_key_taint(receiver, prop, key, ctx, db, file);
         }
+        // An object returned unchanged keeps its properties apart, as the result's own.
+        if let Some(arg) = returned_object_arg(self, slot, params, args, ctx) {
+            return expr_taint(arg, ctx, db, file);
+        }
         match self.prop_label(slot) {
             Some(prop) => receiver_prop_taint(receiver, prop, ctx, db, file),
             None => self
@@ -1443,11 +1447,24 @@ pub(super) fn arg_prop_taint(
     }
     let whole = expr_taint(arg, ctx, db, file);
     let whole = match &unwrap_parens(arg).kind {
+        // A `string|Foo` value's taint may be the string's alone, while `Foo` tracks its properties.
+        ExprKind::Variable(var) if only_classes_beside_scalars(&ctx.get_var(var)) => Taint::NONE,
         // A parameter passed on whole: its own property of the same name.
         ExprKind::Variable(var) => param_prop_labels(var, prop, whole, ctx),
         _ => whole,
     };
     whole | receiver_prop_taint(Some(arg), prop, ctx, db, file)
+}
+
+/// Whether `ty` holds values other than objects, and only declared classes among its objects.
+fn only_classes_beside_scalars(ty: &mir_types::Type) -> bool {
+    use mir_types::Atomic;
+    !holds_only_objects(ty)
+        && ty.types.iter().all(|atom| match atom {
+            Atomic::TObject | Atomic::TMixed | Atomic::TTemplateParam { .. } => false,
+            Atomic::TNamedObject { fqcn, .. } => !fqcn.as_str().eq_ignore_ascii_case("stdClass"),
+            _ => true,
+        })
 }
 
 /// Taint an argument passes as the value under `key`: that element of a literal array or of a
