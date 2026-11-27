@@ -183,6 +183,7 @@ impl TaintSummary {
             && self.param_sinks.is_empty()
             && self.prop_writes.is_empty()
             && self.return_props.is_empty()
+            && !self.returns_receiver
             && self.out_params.is_empty()
     }
 
@@ -1116,6 +1117,14 @@ pub fn finish_summary(summary: &mut TaintSummary, ctx: &FlowState, source: &str)
         .chain(&summary.return_props)
         .map(|(_, taint)| taint)
         .chain(summary.out_params.iter().map(|(_, taint)| taint))
+        .chain(
+            summary
+                .out_param_keys
+                .iter()
+                .filter_map(|(_, keys)| keys.as_deref())
+                .flatten()
+                .map(|(_, taint)| taint),
+        )
         .fold(summary.returns | summary.throws, |acc, taint| acc | *taint);
     summary.object_guards = ctx
         .object_guards()

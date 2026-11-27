@@ -827,6 +827,15 @@ pub fn expr_taint(
     db: &dyn crate::db::MirDatabase,
     file: &str,
 ) -> Taint {
+    crate::recursion::ensure_stack(|| own_expr_taint(expr, ctx, db, file))
+}
+
+fn own_expr_taint(
+    expr: &Expr,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Taint {
     if !db.taint_analysis() {
         return Taint::NONE;
     }
