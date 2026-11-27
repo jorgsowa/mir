@@ -33,6 +33,7 @@ pub(crate) use mutation_free::{expr_has_visible_side_effect, has_visible_side_ef
 pub(crate) use r#enum::{enum_case_value_key, php_value_type_name};
 pub(crate) use resolution::fill_self_static_parent;
 mod function;
+mod global_writes;
 mod interface;
 mod literal_types;
 mod mutation_free;
@@ -1109,6 +1110,9 @@ pub struct DefinitionCollector<'a> {
     own_constants: Option<OwnConstants>,
     /// `class_alias(original, alias)` calls with literal names: lowercase alias → (original, alias, call site).
     class_aliases: FxHashMap<String, (Arc<str>, Arc<str>, Location)>,
+    global_writes: global_writes::GlobalWrites,
+    /// Nesting of the file-scope statement being visited; 0 for a top-level one.
+    stmt_depth: u32,
 }
 
 pub(super) struct OwnConstants {
@@ -1163,6 +1167,8 @@ impl<'a> DefinitionCollector<'a> {
             accumulated_imports: ImportMaps::default(),
             ns_blocks: Vec::new(),
             static_writes: literal_types::StaticWrites::default(),
+            global_writes: Default::default(),
+            stmt_depth: 0,
             own_constants: None,
             class_aliases: FxHashMap::default(),
         }
@@ -1260,6 +1266,7 @@ impl<'a> DefinitionCollector<'a> {
     /// `file_namespace()` and the `file_*_imports()` queries can derive them via
     /// `collect_file_definitions`. Called at the end of `collect_slice`.
     fn finalize_slice(&mut self) {
+        self.slice.global_writes = std::mem::take(&mut self.global_writes).into_sorted();
         // A class declared under an alias's name is an IDE stub (`if (false) { class X {} }`):
         // at runtime the alias is the original class.
         for (alias_lower, (original, alias, location)) in std::mem::take(&mut self.class_aliases) {
@@ -2641,6 +2648,20 @@ impl<'a> OwnedVisitor for DefinitionCollector<'a> {
     }
 
     fn visit_stmt(&mut self, stmt: &php_ast::owned::Stmt) -> ControlFlow<()> {
+        if self.stmt_depth == 0
+            && !matches!(
+                stmt.kind,
+                StmtKind::Namespace(_)
+                    | StmtKind::Use(_)
+                    | StmtKind::Function(_)
+                    | StmtKind::Class(_)
+                    | StmtKind::Interface(_)
+                    | StmtKind::Trait(_)
+                    | StmtKind::Enum(_)
+            )
+        {
+            self.collect_global_writes(std::slice::from_ref(stmt), true);
+        }
         match &stmt.kind {
             StmtKind::Namespace(ns) => {
                 let new_ns = ns
@@ -2780,7 +2801,12 @@ impl<'a> OwnedVisitor for DefinitionCollector<'a> {
             // Closures and anonymous classes live in expressions, which `visit_expr`
             // (below) deliberately does not descend into — so a function declared
             // inside a closure is not wrongly registered at file scope.
-            _ => return crate::recursion::walk_stmt(self, stmt),
+            _ => {
+                self.stmt_depth += 1;
+                let flow = crate::recursion::walk_stmt(self, stmt);
+                self.stmt_depth -= 1;
+                return flow;
+            }
         }
         ControlFlow::Continue(())
     }

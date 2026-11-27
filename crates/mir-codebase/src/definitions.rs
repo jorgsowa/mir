@@ -1174,6 +1174,10 @@ pub struct StubSlice {
     /// `global_vars` table by `ingest_stub_slice` when `file` is `Some`.
     #[serde(default)]
     pub global_vars: Vec<(Arc<str>, Type)>,
+    /// Global variables this file writes, by name: the class every write stores a `new` object
+    /// of, or `None` once a write stores anything else.
+    #[serde(default)]
+    pub global_writes: Vec<(Arc<str>, Option<Type>)>,
     /// The first namespace declared in this file (e.g. `"App\\Service"`).
     /// Populated by `DefinitionCollector`; ingested into the salsa db's
     /// `file_namespaces` table by `ingest_stub_slice` when `file` is `Some`.

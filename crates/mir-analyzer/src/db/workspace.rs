@@ -727,9 +727,46 @@ pub fn workspace_global_vars(db: &dyn MirDatabase) -> GlobalVarMap {
             }
         }
     }
+    let written = workspace_written_globals(db);
+    for (name, ty) in written.0.iter() {
+        out.entry(name.clone()).or_insert_with(|| Some(ty.clone()));
+    }
     GlobalVarMap(Arc::new(
         out.into_iter()
             .filter_map(|(name, ty)| Some((name, ty?)))
+            .collect(),
+    ))
+}
+
+/// Globals every write in the program sets to a `new` object of one class: that class, or
+/// `null` before the code writing it runs.
+#[salsa::tracked]
+pub fn workspace_written_globals(db: &dyn MirDatabase) -> GlobalVarMap {
+    let _ = db.workspace_revision().revision(db);
+    let mut written: FxHashMap<Arc<str>, Option<mir_types::Type>> = FxHashMap::default();
+    for file in db.all_source_files().iter() {
+        let defs = collect_file_definitions(db, *file);
+        for (name, ty) in &defs.slice.global_writes {
+            match written.entry(name.clone()) {
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    entry.insert(ty.clone());
+                }
+                std::collections::hash_map::Entry::Occupied(mut entry) => {
+                    if entry.get() != ty {
+                        entry.insert(None);
+                    }
+                }
+            }
+        }
+    }
+    GlobalVarMap(Arc::new(
+        written
+            .into_iter()
+            .filter_map(|(name, ty)| {
+                let mut ty = ty?;
+                ty.add_type(mir_types::Atomic::TNull);
+                Some((name, ty))
+            })
             .collect(),
     ))
 }

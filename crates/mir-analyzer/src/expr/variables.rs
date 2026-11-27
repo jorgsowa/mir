@@ -81,7 +81,13 @@ impl<'a> ExpressionAnalyzer<'a> {
         let ty = if name_str == "this" && !ctx.var_is_defined_sym(sym) {
             Type::never()
         } else {
-            ctx.get_var_sym(sym)
+            let ty = ctx.get_var_sym(sym);
+            // At file scope a variable no statement here assigned is the global itself.
+            if ty.is_mixed() && !ctx.in_function_like && !ctx.assigned_vars.contains(&sym) {
+                self.db.global_var_type(name_str).unwrap_or(ty)
+            } else {
+                ty
+            }
         };
         if self.collect_symbols || self.collect_resolved_navigation_facts {
             self.record_symbol(

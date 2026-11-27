@@ -430,6 +430,7 @@ impl DefinitionCollector<'_> {
 
         // Scan the function body for `@var`-annotated global declarations.
         self.scan_stmts_for_global_vars(&decl.body.stmts);
+        self.collect_global_writes(&decl.body.stmts, false);
         self.scan_stmts_for_defines(&decl.body.stmts);
     }
 

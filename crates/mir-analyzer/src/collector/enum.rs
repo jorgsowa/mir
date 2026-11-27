@@ -212,6 +212,7 @@ impl DefinitionCollector<'_> {
                     }
                     if let Some(body) = &m.body {
                         self.scan_stmts_for_defines(&body.stmts);
+                        self.collect_global_writes(&body.stmts, false);
                     }
                 }
                 EnumMemberKind::ClassConst(c) => {
