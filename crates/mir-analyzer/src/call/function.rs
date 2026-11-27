@@ -161,6 +161,27 @@ impl CallAnalyzer {
                         if callee_ty.is_mixed() {
                             ea.emit(IssueKind::MixedFunctionCall, Severity::Info, span);
                         }
+                        let runtime_name =
+                            !callee_ty.is_empty() && callee_ty.types.iter().all(|t| t.is_string());
+                        if callee_ty.is_mixed() || runtime_name {
+                            crate::taint::check_untraced_call(ea, ctx, &call.args, span, |ea| {
+                                let reason = if runtime_name {
+                                    format!(
+                                        "the function name in {} is chosen at runtime",
+                                        crate::taint::untraced_dynamic_call(ea.source, &call.name)
+                                            .trim_end_matches("()")
+                                    )
+                                } else {
+                                    crate::taint::unknown_type_reason(
+                                        ea.db, &ea.file, ea.source, &call.name, ctx,
+                                    )
+                                };
+                                (
+                                    crate::taint::untraced_dynamic_call(ea.source, &call.name),
+                                    reason,
+                                )
+                            });
+                        }
 
                         if ctx.is_in_pure_fn && invoked_type_is_impure(ea, &callee_ty) {
                             let fn_name = match &call.name.kind {
@@ -1877,20 +1898,27 @@ impl CallAnalyzer {
             return return_ty;
         }
 
-        report_undefined_function(
+        if report_undefined_function(
             ea,
             fn_name,
             &resolved_fn_name,
             ctx,
             span,
             call_user_func_string_arg,
-        );
+        ) {
+            crate::taint::check_untraced_call(ea, ctx, &call.args, span, |_| {
+                (
+                    format!("{fn_name}()"),
+                    format!("{fn_name}() is not defined in the analyzed code"),
+                )
+            });
+        }
         Type::mixed()
     }
 }
 
 /// `UndefinedFunction` for `fn_name`, unless it is a builtin missing from a
-/// lazy stub load or the call is guarded by `function_exists()`.
+/// lazy stub load or the call is guarded by `function_exists()`. False for such a builtin.
 pub(crate) fn report_undefined_function(
     ea: &mut ExpressionAnalyzer<'_>,
     fn_name: &str,
@@ -1898,7 +1926,7 @@ pub(crate) fn report_undefined_function(
     ctx: &FlowState,
     span: Span,
     call_user_func_string_arg: bool,
-) {
+) -> bool {
     // Soft-fallback: if the build-time stub index recognises this name as
     // a PHP built-in, the codebase miss is a stub-loading race rather
     // than user error — the auto-discovery scanner missed it, the
@@ -1918,11 +1946,11 @@ pub(crate) fn report_undefined_function(
                     .php_version
                     .includes_symbol(doc.since.as_deref(), doc.removed.as_deref())
                 {
-                    return;
+                    return false;
                 }
             } else {
                 // No docblock found; assume the function is available (conservative).
-                return;
+                return false;
             }
         }
     }
@@ -1953,6 +1981,7 @@ pub(crate) fn report_undefined_function(
             span,
         );
     }
+    true
 }
 
 /// Extract the docblock for a function from PHP stub source code.

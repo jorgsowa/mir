@@ -142,6 +142,8 @@ enum AuditProfile {
     Deserialization,
     /// WordPress AJAX, admin-post and REST handlers that change state without checking who asks.
     AccessControl,
+    /// User input passed to calls the analyzer can't resolve, where sinks go unchecked.
+    TaintCoverage,
 }
 
 impl AuditProfile {
@@ -149,6 +151,7 @@ impl AuditProfile {
         match self {
             AuditProfile::Deserialization => &["UnsafeUnserialize", "UnserializeGadget"],
             AuditProfile::AccessControl => &["MissingAuthorizationCheck"],
+            AuditProfile::TaintCoverage => &["UntracedTaint"],
         }
     }
 }

@@ -821,6 +821,12 @@ pub enum IssueKind {
         who: String,
     },
 
+    /// Tainted data is passed to a call whose callee can't be resolved, so no sink or callee
+    /// summary is checked behind it. Opt-in (`--audit taint-coverage`).
+    /// Emitted by `mir-analyzer/src/taint/untraced.rs`.
+    /// Fixtures: `tests/fixtures/by-kind/untraced_taint/`.
+    UntracedTaint { call: String, reason: String },
+
     /// User input is written as a CSV field that a spreadsheet may run as a formula.
     /// Emitted by `mir-analyzer/src/taint/sinks.rs`.
     /// Fixtures: `tests/fixtures/by-kind/tainted_csv/`.
@@ -1372,6 +1378,7 @@ impl IssueKind {
             | IssueKind::UnquotedSqlEscape
             | IssueKind::InsufficientHtmlEscape
             | IssueKind::MissingAuthorizationCheck { .. }
+            | IssueKind::UntracedTaint { .. }
             | IssueKind::NoDiscardReturnIgnored { .. } => Severity::Warning,
 
             // PossiblyUndefined: shown at default error level (same as Warning)
@@ -1662,6 +1669,7 @@ impl IssueKind {
             IssueKind::UnquotedSqlEscape => "MIR0846",
             IssueKind::InsufficientHtmlEscape => "MIR0847",
             IssueKind::MissingAuthorizationCheck { .. } => "MIR0848",
+            IssueKind::UntracedTaint { .. } => "MIR0849",
             IssueKind::TaintedCsv => "MIR0829",
             IssueKind::TaintedLog => "MIR0830",
             IssueKind::ResourceExhaustion { .. } => "MIR0831",
@@ -1809,9 +1817,8 @@ impl IssueKind {
             | "MIR1514" | "MIR0238" | "MIR0815" | "MIR0816" | "MIR0817" | "MIR0818" | "MIR0820"
             | "MIR0821" | "MIR0822" | "MIR0825" | "MIR0826" | "MIR0827" | "MIR0831" | "MIR0832"
             | "MIR0833" | "MIR0834" | "MIR0835" | "MIR0836" | "MIR0837" | "MIR0838" | "MIR0839"
-            | "MIR0840" | "MIR0841" | "MIR0842" | "MIR0845" | "MIR0846" | "MIR0847" | "MIR0848" => {
-                Some(Severity::Warning)
-            }
+            | "MIR0840" | "MIR0841" | "MIR0842" | "MIR0845" | "MIR0846" | "MIR0847" | "MIR0848"
+            | "MIR0849" => Some(Severity::Warning),
 
             // Info
             "MIR0015" | "MIR0104" | "MIR0105" | "MIR0106" | "MIR0107" | "MIR0108" | "MIR0207"
@@ -2011,6 +2018,7 @@ impl IssueKind {
             IssueKind::UnquotedSqlEscape => "UnquotedSqlEscape",
             IssueKind::InsufficientHtmlEscape => "InsufficientHtmlEscape",
             IssueKind::MissingAuthorizationCheck { .. } => "MissingAuthorizationCheck",
+            IssueKind::UntracedTaint { .. } => "UntracedTaint",
             IssueKind::TaintedCsv => "TaintedCsv",
             IssueKind::TaintedLog => "TaintedLog",
             IssueKind::ResourceExhaustion { .. } => "ResourceExhaustion",
@@ -2798,6 +2806,7 @@ impl IssueKind {
             IssueKind::UnquotedSqlEscape => "Quote-escaped request data placed in SQL outside quotes — escaping quotes doesn't stop injection there".to_string(),
             IssueKind::InsufficientHtmlEscape => "HTML-escaped request data placed where the escaping doesn't protect it — possible XSS".to_string(),
             IssueKind::MissingAuthorizationCheck { handler, missing, who } => format!("{handler} changes site state without {missing} — {who} can trigger it"),
+            IssueKind::UntracedTaint { call, reason } => format!("Tainted data is passed to {call}, which can't be resolved because {reason}, so the sinks behind it aren't checked"),
             IssueKind::TaintedCsv => "Tainted CSV field — possible spreadsheet formula injection".to_string(),
             IssueKind::TaintedLog => "Tainted log message — possible log injection".to_string(),
             IssueKind::ResourceExhaustion { function } => format!("{function}() takes its size, count or duration straight from the request — possible denial of service"),
@@ -3116,6 +3125,11 @@ impl IssueBuffer {
         if self.seen.insert(key) {
             self.issues.push(issue);
         }
+    }
+
+    /// Whether an issue collected so far satisfies `pred`.
+    pub fn any(&self, pred: impl Fn(&Issue) -> bool) -> bool {
+        self.issues.iter().any(pred)
     }
 
     /// True when an issue that already explains a constant condition (an
@@ -3694,6 +3708,10 @@ mod code_tests {
                 missing: s(),
                 who: s(),
             },
+            IssueKind::UntracedTaint {
+                call: s(),
+                reason: s(),
+            },
             IssueKind::HostHeaderInjection { target: s() },
             IssueKind::UnrestrictedFileUpload,
             IssueKind::QuotedShellEscape,
@@ -3900,6 +3918,6 @@ mod code_tests {
     fn one_of_each_has_every_variant() {
         // If this assertion fires after you added a new variant, also add it
         // to `one_of_each()` so the uniqueness and shape tests cover it.
-        assert_eq!(one_of_each().len(), 230);
+        assert_eq!(one_of_each().len(), 231);
     }
 }

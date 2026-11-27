@@ -788,12 +788,13 @@ impl CallAnalyzer {
         }
 
         if obj_ty.is_mixed() {
-            if crate::frameworks::laravel::is_model_builder_chain(
+            let builder_chain = crate::frameworks::laravel::is_model_builder_chain(
                 &call.object,
                 ctx,
                 ea.db,
                 &ea.file,
-            ) {
+            );
+            if builder_chain {
                 check_receiver_sinks(
                     ea,
                     crate::frameworks::laravel::ELOQUENT_BUILDER,
@@ -817,6 +818,20 @@ impl CallAnalyzer {
                     Severity::Info,
                     span,
                 );
+            }
+            if !builder_chain {
+                crate::taint::check_untraced_call(ea, ctx, &call.args, span, |ea| {
+                    (
+                        crate::taint::untraced_method_call(ea.source, &call.object, method_name),
+                        crate::taint::unknown_type_reason(
+                            ea.db,
+                            &ea.file,
+                            ea.source,
+                            &call.object,
+                            ctx,
+                        ),
+                    )
+                });
             }
             // The receiver type is unknowable, so the callee can't be keyed to
             // a class — record a name-only fallback so find-references on any
@@ -882,6 +897,14 @@ impl CallAnalyzer {
                 }
                 _ => false,
             });
+        if let Some(reason) = unresolved_receiver_reason(ea, &receiver, method_name) {
+            crate::taint::check_untraced_call(ea, ctx, &call.args, span, |ea| {
+                (
+                    crate::taint::untraced_method_call(ea.source, &call.object, method_name),
+                    reason,
+                )
+            });
+        }
         let mut result = Type::empty();
         // Declaring class of the resolved method, threaded out of
         // `resolve_method_return` so the symbol-recording loop below does not
@@ -2443,6 +2466,37 @@ fn intersection_lacks_method(
             && !crate::db::has_method_in_chain(ea.db, &fqcn, "__call")
             && !ctx.is_method_guarded(guard_key.clone(), &fqcn, &method_lc)
     })
+}
+
+/// Why no atom of `receiver` resolves `method`: an unknown class, or a method only `__call()`
+/// answers. `None` when some atom resolves it, or isn't an object.
+fn unresolved_receiver_reason(
+    ea: &ExpressionAnalyzer<'_>,
+    receiver: &Type,
+    method: &str,
+) -> Option<String> {
+    let mut reason = None;
+    for atomic in &receiver.types {
+        let fqcn = match atomic {
+            mir_types::Atomic::TNamedObject { fqcn, .. }
+            | mir_types::Atomic::TSelf { fqcn }
+            | mir_types::Atomic::TStaticObject { fqcn }
+            | mir_types::Atomic::TParent { fqcn } => fqcn,
+            _ => return None,
+        };
+        let resolved = crate::db::resolve_receiver_fqcn(ea.db, &ea.file, fqcn);
+        let here = if !crate::db::class_exists(ea.db, resolved.as_str()) {
+            format!("class {fqcn} is not defined in the analyzed code")
+        } else if !crate::db::has_method_in_chain(ea.db, resolved.as_str(), method)
+            && crate::db::has_method_in_chain(ea.db, resolved.as_str(), "__call")
+        {
+            format!("{resolved}::{method}() is answered by __call()")
+        } else {
+            return None;
+        };
+        reason.get_or_insert(here);
+    }
+    reason
 }
 
 /// Sinks of a call on an object of class `fqcn`: `$pdo->query($sql)`, or `parent::prepare($sql)`

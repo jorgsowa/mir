@@ -282,6 +282,7 @@ mod summaries;
 mod templates;
 mod thrown;
 mod trace;
+mod untraced;
 
 pub use self::callbacks::*;
 pub use self::escapers::*;
@@ -296,3 +297,4 @@ pub use self::summaries::*;
 pub use self::templates::*;
 pub use self::thrown::*;
 pub use self::trace::*;
+pub use self::untraced::*;

@@ -407,6 +407,33 @@ impl CallAnalyzer {
                             call.class.span,
                         );
                     }
+                    if ty.is_mixed() || ty.types.iter().all(|t| t.is_string()) {
+                        crate::taint::check_untraced_call(ea, ctx, &call.args, span, |ea| {
+                            let reason = if ty.is_mixed() {
+                                crate::taint::unknown_type_reason(
+                                    ea.db,
+                                    &ea.file,
+                                    ea.source,
+                                    &call.class,
+                                    ctx,
+                                )
+                            } else {
+                                format!(
+                                    "the class name in {} is chosen at runtime",
+                                    crate::taint::untraced_dynamic_call(ea.source, &call.class)
+                                        .trim_end_matches("()")
+                                )
+                            };
+                            (
+                                crate::taint::untraced_static_call(
+                                    ea.source,
+                                    &call.class,
+                                    method_name,
+                                ),
+                                reason,
+                            )
+                        });
+                    }
                     return analyze_args_unresolved(ea, call, ctx);
                 }
             }
@@ -1712,6 +1739,12 @@ impl CallAnalyzer {
                 },
                 Type::mixed(),
             );
+            crate::taint::check_untraced_call(ea, ctx, &call.args, span, |_| {
+                (
+                    format!("{fqcn}::{method_name}()"),
+                    format!("class {fqcn} is not defined in the analyzed code"),
+                )
+            });
             ea.emit(
                 IssueKind::UndefinedClass { name: fqcn },
                 Severity::Error,
@@ -1734,6 +1767,16 @@ impl CallAnalyzer {
                 )
             };
             ea.record_ref(Arc::from(key), call.method.span);
+            if !matches!(fqcn.as_str(), "self" | "static" | "parent")
+                && !crate::db::class_exists(ea.db, &fqcn)
+            {
+                crate::taint::check_untraced_call(ea, ctx, &call.args, span, |_| {
+                    (
+                        format!("{fqcn}::{method_name}()"),
+                        format!("class {fqcn} is not defined in the analyzed code"),
+                    )
+                });
+            }
             if !matches!(fqcn.as_str(), "self" | "static" | "parent") {
                 ea.record_symbol(
                     call.method.span,

@@ -20,6 +20,9 @@ function save_settings(): void {
     update_option('settings', $_POST['settings']);
 }
 add_action('wp_ajax_save_settings', 'save_settings');
+function find_post($db): void {
+    $db->query('SELECT * FROM posts WHERE id = ' . $_GET['id']);
+}
 ";
 
 fn fixture(config: &str) -> TempDir {
@@ -97,4 +100,13 @@ fn access_control_audit_reports_unchecked_handlers() {
     assert!(out.contains("MissingAuthorizationCheck"), "{out}");
     assert!(!out.contains("UnsafeUnserialize"), "{out}");
     assert!(!run(dir.path()).contains("MissingAuthorizationCheck"));
+}
+
+#[test]
+fn taint_coverage_audit_reports_untraced_taint() {
+    let dir = fixture("<mir></mir>");
+    let out = run_with(dir.path(), &["--audit", "taint-coverage"]);
+    assert!(out.contains("UntracedTaint"), "{out}");
+    assert!(!out.contains("MissingAuthorizationCheck"), "{out}");
+    assert!(!run(dir.path()).contains("UntracedTaint"));
 }

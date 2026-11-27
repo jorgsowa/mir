@@ -117,7 +117,7 @@ CLI flags always override values from the config file.
 | `--taint-public-api` | off | Treat parameters of public functions and methods as taint sources. |
 | `--taint-cli-input` | off | Treat command-line input (`$argv`, `getopt()`, STDIN, console arguments and options) as taint sources. |
 | `--taint-stored` | off | Treat stored data (database rows, the session, Eloquent model attributes) as taint sources. |
-| `--audit <PROFILE>` | none | Report an audit profile's opt-in issue kinds: `deserialization` (see [Deserialization review](#deserialization-review)) or `access-control` (WordPress handlers without capability or nonce checks, and Laravel or Symfony actions changing a record the URL selects without an authorization check, `MissingAuthorizationCheck`). |
+| `--audit <PROFILE>` | none | Report an audit profile's opt-in issue kinds: `deserialization` (see [Deserialization review](#deserialization-review)) or `access-control` (WordPress handlers without capability or nonce checks, and Laravel or Symfony actions changing a record the URL selects without an authorization check, `MissingAuthorizationCheck`), or `taint-coverage` (tainted data passed to calls the analysis can't resolve, where sinks go unchecked, `UntracedTaint`). |
 | `--baseline <FILE>` | auto | Suppress known issues from a baseline XML. Auto-discovers `mir-baseline.xml`. |
 | `--set-baseline [FILE]` | `mir-baseline.xml` | Write all current issues to a baseline file and exit. |
 | `--update-baseline` | off | Remove resolved issues from the baseline. |
