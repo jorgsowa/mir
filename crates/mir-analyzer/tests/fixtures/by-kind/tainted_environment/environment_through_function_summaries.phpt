@@ -1,8 +1,8 @@
 ===description===
 A helper that passes its parameter to `putenv()` is reported where a caller passes request
 data, as is a helper's returned request data passed to `putenv()`. `@taint-sink environment`
-parameters are reported the same way. Known miss: a `$_SERVER` write counts only request
-data read in place, so a helper's returned request data written there isn't reported.
+parameters are reported the same way, and so is a helper's returned request data written to
+`$_SERVER`.
 ===config===
 <mir>
   <issueHandlers>
@@ -36,6 +36,7 @@ function returned(): void {
     putenv('APP_ENV=' . requestedEnvironment());
 //  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedEnvironment: Tainted environment variable — the client can switch the app's environment or inject LD_PRELOAD
     $_SERVER['APP_ENV'] = requestedEnvironment();
+//  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedEnvironment: Tainted environment variable — the client can switch the app's environment or inject LD_PRELOAD
 }
 
 function tagged(): void {

@@ -842,8 +842,11 @@ fn own_expr_taint(
     match &expr.kind {
         ExprKind::Variable(name) => {
             let n = name.trim_start_matches('$');
-            if is_superglobal(n) || is_cli_argv(db, n, None) || is_stored_superglobal(db, n) {
+            if is_superglobal(n) || is_stored_superglobal(db, n) {
                 return Taint::ALL;
+            }
+            if is_cli_argv(db, n, None) {
+                return CLI_INPUT_TAINT;
             }
             if ctx.tainted_vars.is_empty() && !ctx.has_dynamic_tainted_var_def {
                 return Taint::NONE;
@@ -887,7 +890,7 @@ fn own_expr_taint(
                 crate::expr::assignment::literal_key_name(aa.index.as_ref()),
             ) {
                 if is_cli_argv(db, name.trim_start_matches('$'), Some(key.as_str())) {
-                    return Taint::ALL;
+                    return CLI_INPUT_TAINT;
                 }
             }
             if is_trusted_superglobal_field(aa) {
@@ -916,11 +919,11 @@ fn own_expr_taint(
                     .is_some_and(|ty| shape_entry_is_safe(ty, key))
                 {
                     Taint::NONE
-                } else if is_superglobal(n)
-                    || is_cli_argv(db, n, None)
-                    || is_stored_superglobal(db, n)
-                {
+                } else if is_superglobal(n) || is_stored_superglobal(db, n) {
                     ctx.key_taints(n).map_or(Taint::ALL, |keys| keys.get(key))
+                } else if is_cli_argv(db, n, None) {
+                    ctx.key_taints(n)
+                        .map_or(CLI_INPUT_TAINT, |keys| keys.get(key))
                 } else {
                     param_element_labels(n, key, ctx.key_taint(n, key), ctx)
                 }
@@ -1199,8 +1202,10 @@ fn own_expr_taint(
                         CalleeBody::of(func.location.as_ref(), file) == CalleeBody::Summarized
                     })
                 };
+                if reads_cli_input(db, &lower_name, &fc.args) {
+                    return CLI_INPUT_TAINT;
+                }
                 if reads_raw_request_body(&lower_name, &fc.args)
-                    || reads_cli_input(db, &lower_name, &fc.args)
                     || reads_stored_data(db, &lower_name, &fc.args)
                     || reads_client_connection(&lower_name, &fc.args, ctx)
                     || reads_request_header_env(&lower_name, &fc.args)
@@ -1347,6 +1352,13 @@ fn own_expr_taint(
                         .and_then(|array| exact_key_names(array, ctx, db, file))
                     {
                         return keys;
+                    }
+                    // Names of the process's own variables can't choose a value for one.
+                    if fc.args.first().and_then(|a| a.value()).is_some_and(|array| {
+                        matches!(&unwrap_parens(array).kind,
+                            ExprKind::Variable(v) if matches!(v.trim_start_matches('$'), "_SERVER" | "_ENV"))
+                    }) {
+                        return Taint::ALL.without(Taint::ENV);
                     }
                 }
                 if let Some(taint) = callback_builtin_taint(&lower_name, &fc.args, ctx, db, file) {
@@ -1523,9 +1535,10 @@ fn own_expr_taint(
                 if is_psr7_route_attribute_read(db, fqcn.as_ref(), &method_lower, &mc.args) {
                     return ROUTE_PARAM_TAINT;
                 }
-                if is_cli_input_method(db, fqcn.as_ref(), &method_lower)
-                    || is_stored_data_method(db, fqcn.as_ref(), &method_lower)
-                {
+                if is_cli_input_method(db, fqcn.as_ref(), &method_lower) {
+                    return CLI_INPUT_TAINT;
+                }
+                if is_stored_data_method(db, fqcn.as_ref(), &method_lower) {
                     return Taint::ALL;
                 }
                 if method_lower == "getmessage" && is_throwable(db, fqcn.as_ref()) {

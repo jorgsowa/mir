@@ -96,7 +96,7 @@ fn space() -> CharSet {
 
 /// Kinds a value restricted to `allowed` can no longer break out of.
 fn safe_kinds(allowed: CharSet) -> Taint {
-    let rules: [(Taint, &str); 10] = [
+    let rules: [(Taint, &str); 11] = [
         (Taint::HTML, "<>\"'&"),
         (Taint::SQL, "'\"\\`;()#/*= \t\n\r"),
         (Taint::SHELL, ";|&$`\\\"'<>(){}[]*?!~#% \t\n\r^"),
@@ -107,6 +107,7 @@ fn safe_kinds(allowed: CharSet) -> Taint {
         (Taint::EVAL, "();$'\"`"),
         (Taint::LDAP, "*()\\&|!=<>~"),
         (Taint::XPATH, "'\"[]()/=@*|<>"),
+        (Taint::REGEX, ".\\+*?[]^$(){}=!<>|:-#/"),
     ];
     let mut safe = Taint::NONE;
     for (kind, dangerous) in rules {

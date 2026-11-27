@@ -2,7 +2,8 @@
 Request data written to the process environment lets the client switch the app's
 environment or debug mode (`APP_ENV`, `APP_DEBUG`) or set `LD_PRELOAD` for the next
 program it runs: `putenv()` and entries of `$_ENV` and `$_SERVER`. Entries the
-client already controls, such as `$_SERVER['REQUEST_URI']`, aren't reported.
+client already controls, such as `$_SERVER['REQUEST_URI']`, and CGI variables describing
+the request, such as `SCRIPT_FILENAME` or `HTTPS`, aren't reported.
 ===config===
 <mir>
   <issueHandlers>
@@ -28,6 +29,15 @@ function debugFromQuery(): void {
 
 function normalizedRequestUri(): void {
     $_SERVER['REQUEST_URI'] = $_SERVER['HTTP_X_ORIGINAL_URL'];
+}
+
+function loadedNames(): void {
+    $_SERVER['SYMFONY_DOTENV_VARS'] = implode(',', array_keys($_SERVER));
+}
+
+function cgiScriptFromPathInfo(): void {
+    $_SERVER['SCRIPT_FILENAME'] = $_SERVER['PATH_TRANSLATED'];
+    $_SERVER['HTTPS'] = $_SERVER['HTTP_X_FORWARDED_PROTO'] === 'https' ? 'on' : 'off';
 }
 
 function configured(string $env): void {

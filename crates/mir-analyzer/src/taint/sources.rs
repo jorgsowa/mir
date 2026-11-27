@@ -742,6 +742,9 @@ pub fn reads_cli_input(
     }
 }
 
+/// Command-line input: whoever runs the command already sets the process environment.
+pub const CLI_INPUT_TAINT: Taint = Taint::ALL.without(Taint::ENV);
+
 /// With command-line input as a source: `$argv`, or `$_SERVER['argv']` when `name` is `_SERVER`
 /// and `key` is `argv`.
 pub fn is_cli_argv(db: &dyn crate::db::MirDatabase, name: &str, key: Option<&str>) -> bool {

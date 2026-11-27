@@ -1,8 +1,8 @@
 ===description===
 A pattern built from request data can hold nested quantifiers that backtrack for
 minutes (ReDoS) or change what the pattern matches. Parts quoted with
-`preg_quote()` match only their own text, also inside `sprintf()`. A pattern
-parameter isn't reported at callers: helpers usually quote or check it.
+`preg_quote()` match only their own text, also inside `sprintf()`. A helper that compiles
+its parameter into a pattern unquoted is reported at the caller passing request data.
 ===config===
 <mir>
   <issueHandlers>
@@ -31,6 +31,7 @@ function matches(string $subject, string $pattern): bool {
 
 function caller(): bool {
     return matches('subject', (string) $_POST['filter']);
+//         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedRegex: Tainted regular expression — possible ReDoS or regex injection
 }
 
 function quoted(string $text): bool {

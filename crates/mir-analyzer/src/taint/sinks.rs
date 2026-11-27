@@ -218,7 +218,9 @@ impl SinkKind {
             SinkKind::Callable => Taint::CALLABLE,
             SinkKind::Xml => Taint::OTHER,
             SinkKind::Eval => Taint::EVAL,
-            SinkKind::Csv | SinkKind::Regex | SinkKind::Env => Taint::OTHER,
+            SinkKind::Regex => Taint::REGEX,
+            SinkKind::Env => Taint::ENV,
+            SinkKind::Csv => Taint::OTHER,
             // A line break is what forges an entry, as it splits a header.
             SinkKind::Log => Taint::HEADER,
         }
@@ -268,6 +270,9 @@ pub fn builtin_sinks(fn_name: &str) -> &'static [SinkParam] {
         "header" => sinks![at(0, "header", Header)],
         "error_log" => sinks![at(0, "message", Log)],
         "putenv" => sinks![at(0, "assignment", Env)],
+        "preg_match" | "preg_match_all" | "preg_replace" | "preg_filter" | "preg_split"
+        | "preg_grep" => sinks![at(0, "pattern", Regex)],
+        "preg_replace_callback" => sinks![at(0, "pattern", Regex), at(1, "callback", Callable)],
         "setcookie" | "setrawcookie" => sinks![at(0, "name", Cookie), at(1, "value", Cookie)],
         "mail" | "mb_send_mail" => sinks![
             at(3, "additional_headers", Header),
@@ -388,10 +393,7 @@ pub fn builtin_sinks(fn_name: &str) -> &'static [SinkParam] {
         | "array_walk"
         | "array_walk_recursive"
         | "array_reduce"
-        | "iterator_apply"
-        | "preg_replace_callback" => {
-            sinks![at(1, "callback", Callable)]
-        }
+        | "iterator_apply" => sinks![at(1, "callback", Callable)],
 
         _ => sinks![],
     }
@@ -490,25 +492,6 @@ pub fn option_sink_values<'e>(
             .map(|v| (v, SinkKind::Xml))
             .into_iter()
             .collect(),
-        "preg_match"
-        | "preg_match_all"
-        | "preg_replace"
-        | "preg_replace_callback"
-        | "preg_filter"
-        | "preg_split"
-        | "preg_grep" => args
-            .first()
-            .filter(|a| a.name.is_none() && !a.unpack())
-            .and_then(|a| a.value())
-            .map(|pattern| {
-                let mut parts = Vec::new();
-                request_pattern_parts(pattern, values, &mut parts);
-                parts
-                    .into_iter()
-                    .map(|part| (part, SinkKind::Regex))
-                    .collect()
-            })
-            .unwrap_or_default(),
         "fputcsv" => args
             .get(1)
             .filter(|a| a.name.is_none() && !a.unpack())
@@ -559,45 +542,6 @@ pub fn framework_function_sink_values<'e>(
 }
 
 /// A path whose literal end names a PHP script: `$dir . '/config.php'`, `"cache/$key.phtml"`.
-/// The parts of a regex pattern that are request data, which can add regex syntax: the whole
-/// pattern, or a part of a concatenation, interpolated string or `sprintf()`. A `preg_quote()`d
-/// part matches only its own text.
-fn request_pattern_parts<'e>(
-    pattern: &'e Expr,
-    values: &crate::security_value::Values,
-    out: &mut Vec<&'e Expr>,
-) {
-    use crate::security::CommandPart;
-    let mut parts = Vec::new();
-    crate::security::command_parts(pattern, &mut parts);
-    for part in parts {
-        let CommandPart::Value(value) = part else {
-            continue;
-        };
-        let value = unwrap_parens(value);
-        if let ExprKind::FunctionCall(fc) = &value.kind {
-            let name = fc.name.kind.name_bare().unwrap_or_default();
-            let name = name.trim_start_matches('\\');
-            if name.eq_ignore_ascii_case("preg_quote") {
-                continue;
-            }
-            if name.eq_ignore_ascii_case("sprintf") {
-                for arg in fc.args.iter().filter_map(|a| a.value()) {
-                    request_pattern_parts(arg, values, out);
-                }
-                continue;
-            }
-        }
-        if matches!(&value.kind, ExprKind::Variable(v) if values.ctx.has_value_origin(v, ValueOrigin::RegexQuoted))
-        {
-            continue;
-        }
-        if is_request_value(value, values) && !names_script_path(value) {
-            out.push(value);
-        }
-    }
-}
-
 fn has_php_extension(path: &Expr) -> bool {
     let mut last = unwrap_parens(path);
     while let ExprKind::Binary(b) = &last.kind {
@@ -1400,6 +1344,8 @@ pub fn taint_sink_kind(kind: &str) -> Taint {
         "ssrf" => Taint::SSRF,
         "ldap" => Taint::LDAP,
         "xpath" => Taint::XPATH,
+        "regex" => Taint::REGEX,
+        "environment" => Taint::ENV,
         _ => Taint::OTHER,
     }
 }
@@ -1600,7 +1546,7 @@ fn unguarded_model(db: &dyn crate::db::MirDatabase, fqcn: &str) -> bool {
     default_is_empty("guarded") == Some(true) && default_is_empty("fillable") != Some(false)
 }
 
-/// Report request data written to an entry of `$_ENV` or `$_SERVER` the app reads its
+/// Report tainted data written to an entry of `$_ENV` or `$_SERVER` the app reads its
 /// environment from: `$_SERVER['APP_ENV'] = $request->query->get('env')`. Entries the client
 /// already controls, such as `$_SERVER['REQUEST_URI']`, and computed keys aren't reported.
 pub fn check_environment_write(
@@ -1621,18 +1567,51 @@ pub fn check_environment_write(
         aa.index.as_ref().map(|i| &i.kind),
     ) {
         ("_ENV", Some(ExprKind::String(_))) => true,
-        ("_SERVER", Some(ExprKind::String(key))) => !is_request_server_key(key.as_str()),
+        ("_SERVER", Some(ExprKind::String(key))) => {
+            !is_request_server_key(key.as_str()) && !is_cgi_request_key(key.as_str())
+        }
         _ => false,
     };
+    if !names_environment {
+        return;
+    }
+    let issue = mir_issues::IssueKind::TaintedEnvironment;
     let values = crate::security_value::Values {
         ctx,
         db: ea.db,
         file: &ea.file,
     };
-    if names_environment && contains_request_value(value, &values) {
-        let issue = mir_issues::IssueKind::TaintedEnvironment;
-        ea.emit_taint(issue, span, value, Taint::OTHER, ctx);
+    // A request value cast to a number still switches a flag such as `APP_DEBUG`.
+    if reaches_sink(
+        value,
+        Taint::ENV,
+        &issue,
+        ctx,
+        ea.db,
+        &ea.file,
+        ea.taint_summary,
+    ) || contains_request_value(value, &values)
+    {
+        ea.emit_taint(issue, span, value, Taint::ENV, ctx);
     }
+}
+
+/// CGI variables describing the request, which front controllers rewrite behind proxies.
+fn is_cgi_request_key(key: &str) -> bool {
+    matches!(
+        key,
+        "SCRIPT_FILENAME"
+            | "SCRIPT_NAME"
+            | "DOCUMENT_ROOT"
+            | "SERVER_NAME"
+            | "SERVER_PORT"
+            | "SERVER_ADDR"
+            | "SERVER_PROTOCOL"
+            | "REMOTE_ADDR"
+            | "REMOTE_PORT"
+            | "HTTPS"
+            | "REQUEST_SCHEME"
+    )
 }
 
 /// Report spreading an array whose keys user input chooses into a call, which PHP 8 maps to

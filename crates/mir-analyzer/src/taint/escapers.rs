@@ -242,6 +242,7 @@ pub(super) fn sanitized_kinds(fn_name_lower: &str) -> Option<Taint> {
         "mysqli_quote_string" | "pg_escape_literal" | "pg_escape_identifier" => Taint::SQL,
         "escapeshellarg" | "escapeshellcmd" => Taint::SHELL,
         "ldap_escape" => Taint::LDAP,
+        "preg_quote" => Taint::REGEX,
         // Output is a PHP literal that evaluates back to the value.
         "var_export" => Taint::EVAL,
         // Strips directory components, so the value can't traverse out of its directory.
