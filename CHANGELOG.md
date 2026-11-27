@@ -168,6 +168,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An array element read or written under a variable that holds one of a literal list's values (`foreach (['#a', '#b'] as $k) { $e[$k] = trim($e[$k]); }`, also when the list is in a variable) touches only those keys. Before, the taint of every key spread to all of them, so a function writing a few keys of a parameter's array reported a sink on any other key, such as a callable under `'#post_render'`.
 - Taint false negatives: a by-ref callee that overwrites a key of its argument on some paths only (`if (...) { $query['terms'] = []; }`) no longer clears that key's taint at the caller, which hid WordPress's `WP_Tax_Query` terms (CVE-2022-21661); a method whose only flow is `return $this` keeps the receiver's property taint in a fluent chain (`(new Mail($_GET['b']))->to('a')`).
 - A fluent chain of hundreds of calls on an object holding taint no longer overflows the stack, and one rooted at `new` or a function call is analyzed in quadratic rather than cubic time (1000 calls: 7.7 s → 0.4 s).
 - Regex patterns and environment writes are tracked through function summaries with their own taint kinds: a helper that compiles its parameter into a pattern unquoted, or returns request data written to `$_SERVER`, is reported at the caller; `preg_quote()` removes only the regex kind; command-line input never carries the environment kind, and CGI request variables (`SCRIPT_FILENAME`, `HTTPS`) or `$_SERVER`'s key names written back aren't environment writes.

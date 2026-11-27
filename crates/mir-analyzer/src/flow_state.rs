@@ -448,6 +448,9 @@ pub struct FlowState {
     /// How source data reached each tainted variable, source first.
     pub taint_trails: Arc<FxHashMap<Name, Arc<[TrailStep]>>>,
 
+    /// Variables known to hold one of a few literal strings or ints, or a list of only those.
+    pub literal_values: Arc<FxHashMap<Name, LiteralValues>>,
+
     /// Whether this body is being analyzed for its taint summary, so
     /// arguments carrying only parameter labels still need callee summaries.
     pub summarizing_taint: bool,
@@ -1002,6 +1005,7 @@ impl FlowState {
             key_tracking: Arc::default(),
             closures: Arc::default(),
             taint_trails: Arc::default(),
+            literal_values: Arc::default(),
             summarizing_taint: false,
             ignore_taint_guards: false,
             redirect_pending: None,
@@ -1365,6 +1369,9 @@ impl FlowState {
     }
 
     fn write_var_type(&mut self, sym: Name, ty: Type) {
+        if self.literal_values.contains_key(&sym) {
+            Arc::make_mut(&mut self.literal_values).remove(&sym);
+        }
         self.narrow_var(sym.as_str(), ty);
         self.unbind_closure(sym);
         self.drop_guards_on(sym);
@@ -3487,6 +3494,7 @@ impl FlowState {
         }
 
         result.tainted_keys = merge_key_taints(&if_ctx, &else_ctx);
+        result.literal_values = merge_literal_values(&if_ctx.literal_values, &else_ctx.literal_values);
         result.key_tracking = merge_key_tracking(&if_ctx.key_tracking, &else_ctx.key_tracking);
         result.closures = merge_closures(&if_ctx.closures, &else_ctx.closures);
         for branch in [&else_ctx, &if_ctx] {
@@ -3809,6 +3817,55 @@ pub struct TrailStep {
     pub callee: Option<crate::taint::CalleeRef>,
     /// The property key `callee` writes this step's data to, when the step reads it back.
     pub writes: Option<Name>,
+}
+
+/// The literal values a variable may hold: `One` of `values`, or a `List` of only those.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LiteralValues {
+    One(Arc<[Name]>),
+    List(Arc<[Name]>),
+}
+
+impl LiteralValues {
+    fn values(&self) -> &Arc<[Name]> {
+        match self {
+            LiteralValues::One(values) | LiteralValues::List(values) => values,
+        }
+    }
+
+    fn with_values(&self, values: Arc<[Name]>) -> Self {
+        match self {
+            LiteralValues::One(_) => LiteralValues::One(values),
+            LiteralValues::List(_) => LiteralValues::List(values),
+        }
+    }
+}
+
+/// Variables both branches know the literal values of, with the values of either.
+fn merge_literal_values(
+    a: &Arc<FxHashMap<Name, LiteralValues>>,
+    b: &Arc<FxHashMap<Name, LiteralValues>>,
+) -> Arc<FxHashMap<Name, LiteralValues>> {
+    if Arc::ptr_eq(a, b) || a.is_empty() {
+        return a.clone();
+    }
+    let merged: FxHashMap<Name, LiteralValues> = a
+        .iter()
+        .filter_map(|(name, left)| {
+            let right = b.get(name)?;
+            if std::mem::discriminant(left) != std::mem::discriminant(right) {
+                return None;
+            }
+            let mut values = left.values().to_vec();
+            for value in right.values().iter() {
+                if !values.contains(value) {
+                    values.push(*value);
+                }
+            }
+            Some((*name, left.with_values(values.into())))
+        })
+        .collect();
+    Arc::new(merged)
 }
 
 /// How a closure literal moves taint, with the parameters its summary's labels refer to.
@@ -4183,6 +4240,7 @@ impl FlowState {
         diff_map_keys(&self.tainted_keys, &other.tainted_keys, &mut names);
         diff_map_keys(&self.key_names, &other.key_names, &mut names);
         diff_map_keys(&self.taint_trails, &other.taint_trails, &mut names);
+        diff_map_keys(&self.literal_values, &other.literal_values, &mut names);
         diff_map_keys(&self.param_parts, &other.param_parts, &mut names);
         diff_map_keys(&self.param_wholes, &other.param_wholes, &mut names);
         diff_set(&self.plain_vars, &other.plain_vars, &mut names);

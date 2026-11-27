@@ -183,6 +183,62 @@ pub(crate) fn literal_key_name(index: Option<&Expr>) -> Option<mir_types::Name> 
     }
 }
 
+/// The literal strings and ints an array literal lists, or a variable known to hold such a list.
+pub(crate) fn literal_list_values(
+    expr: &Expr,
+    ctx: &FlowState,
+) -> Option<std::sync::Arc<[mir_types::Name]>> {
+    const MAX_VALUES: usize = 16;
+    match &expr.kind {
+        ExprKind::Array(elements) => {
+            if elements.is_empty() || elements.len() > MAX_VALUES {
+                return None;
+            }
+            let mut values = Vec::with_capacity(elements.len());
+            for el in elements.iter() {
+                if el.is_spread() || el.is_by_ref() {
+                    return None;
+                }
+                let value = literal_key_name(Some(el.value()))?;
+                if !values.contains(&value) {
+                    values.push(value);
+                }
+            }
+            Some(values.into())
+        }
+        ExprKind::Variable(name) => {
+            match ctx
+                .literal_values
+                .get(&mir_types::Name::from(name.trim_start_matches('$')))?
+            {
+                crate::flow_state::LiteralValues::List(values) => Some(values.clone()),
+                crate::flow_state::LiteralValues::One(_) => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// The literal keys a non-literal `index` stands for: a variable holding one of a few literals.
+pub(crate) fn one_of_literal_keys(
+    index: Option<&Expr>,
+    ctx: &FlowState,
+) -> Option<std::sync::Arc<[mir_types::Name]>> {
+    if ctx.literal_values.is_empty() {
+        return None;
+    }
+    let ExprKind::Variable(name) = &index?.kind else {
+        return None;
+    };
+    match ctx
+        .literal_values
+        .get(&mir_types::Name::from(name.trim_start_matches('$')))?
+    {
+        crate::flow_state::LiteralValues::One(values) => Some(values.clone()),
+        crate::flow_state::LiteralValues::List(_) => None,
+    }
+}
+
 /// Record a write of `taint` to an array element, per key where the base is
 /// a variable (`$a['k']`, `$a['k']['x']`) and for the whole base otherwise.
 fn taint_array_element_write(
@@ -196,6 +252,13 @@ fn taint_array_element_write(
     match &aa.array.kind {
         ExprKind::Variable(name) => {
             let key = literal_key_name(aa.index.as_ref());
+            if let (None, Some(keys)) = (key, one_of_literal_keys(aa.index.as_ref(), ctx)) {
+                // Any one of the keys may be written, so each keeps what it held.
+                for key in keys.iter() {
+                    ctx.write_key_taint(name, Some(*key), taint, replace && keys.len() == 1);
+                }
+                return;
+            }
             ctx.write_key_taint(name, key, taint, replace && key.is_some());
             if let (None, Some(index)) = (key, aa.index.as_ref()) {
                 ctx.taint_key_names(name, crate::taint::expr_taint(index, ctx, db, file));
@@ -204,8 +267,19 @@ fn taint_array_element_write(
         ExprKind::ArrayAccess(inner) => match &inner.array.kind {
             ExprKind::Variable(name) => {
                 let key = literal_key_name(inner.index.as_ref());
-                ctx.write_key_taint(name, key, taint, false);
-                if let (None, Some(index)) = (key, inner.index.as_ref()) {
+                match (key, one_of_literal_keys(inner.index.as_ref(), ctx)) {
+                    (None, Some(keys)) => {
+                        for key in keys.iter() {
+                            ctx.write_key_taint(name, Some(*key), taint, false);
+                        }
+                    }
+                    _ => ctx.write_key_taint(name, key, taint, false),
+                }
+                if let (None, None, Some(index)) = (
+                    key,
+                    one_of_literal_keys(inner.index.as_ref(), ctx),
+                    inner.index.as_ref(),
+                ) {
                     ctx.taint_key_names(name, crate::taint::expr_taint(index, ctx, db, file));
                 }
                 if let Some(index) = aa.index.as_ref() {
@@ -899,6 +973,14 @@ impl<'a> ExpressionAnalyzer<'a> {
                 match &a.target.kind {
                     ExprKind::Variable(name) => {
                         ctx.invalidate_prop_refined_receiver(name);
+                        if !a.by_ref {
+                            if let Some(values) = literal_list_values(&a.value, ctx) {
+                                std::sync::Arc::make_mut(&mut ctx.literal_values).insert(
+                                    mir_types::Name::from(name.trim_start_matches('$')),
+                                    crate::flow_state::LiteralValues::List(values),
+                                );
+                            }
+                        }
                         let trail = (!rhs_taint.concrete().is_empty()).then(|| {
                             crate::taint::taint_trail(
                                 &a.value,

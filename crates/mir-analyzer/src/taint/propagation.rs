@@ -911,6 +911,29 @@ fn local_prop_element_taint(
     Some(held | stored | expr_taint(&pa.object, ctx, db, file))
 }
 
+/// Taint of `$n[key]` for a literal `key`.
+fn variable_key_taint(
+    n: &str,
+    key: mir_types::Name,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+) -> Taint {
+    if ctx
+        .vars
+        .get(&mir_types::Name::from(n))
+        .is_some_and(|ty| shape_entry_is_safe(ty, key))
+    {
+        Taint::NONE
+    } else if is_superglobal(n) || is_stored_superglobal(db, n) {
+        ctx.key_taints(n).map_or(Taint::ALL, |keys| keys.get(key))
+    } else if is_cli_argv(db, n, None) {
+        ctx.key_taints(n)
+            .map_or(CLI_INPUT_TAINT, |keys| keys.get(key))
+    } else {
+        param_element_labels(n, key, ctx.key_taint(n, key), ctx)
+    }
+}
+
 /// The kinds of attacker-controlled data the expression could carry, given the
 /// current `FlowState` taint state.
 ///
@@ -1012,21 +1035,15 @@ fn own_expr_taint(
                 &aa.array.kind,
                 crate::expr::assignment::literal_key_name(aa.index.as_ref()),
             ) {
+                variable_key_taint(name.trim_start_matches('$'), key, ctx, db)
+            } else if let (ExprKind::Variable(name), Some(keys)) = (
+                &aa.array.kind,
+                crate::expr::assignment::one_of_literal_keys(aa.index.as_ref(), ctx),
+            ) {
                 let n = name.trim_start_matches('$');
-                if ctx
-                    .vars
-                    .get(&mir_types::Name::from(n))
-                    .is_some_and(|ty| shape_entry_is_safe(ty, key))
-                {
-                    Taint::NONE
-                } else if is_superglobal(n) || is_stored_superglobal(db, n) {
-                    ctx.key_taints(n).map_or(Taint::ALL, |keys| keys.get(key))
-                } else if is_cli_argv(db, n, None) {
-                    ctx.key_taints(n)
-                        .map_or(CLI_INPUT_TAINT, |keys| keys.get(key))
-                } else {
-                    param_element_labels(n, key, ctx.key_taint(n, key), ctx)
-                }
+                keys.iter().fold(Taint::NONE, |acc, key| {
+                    acc | variable_key_taint(n, *key, ctx, db)
+                })
             } else if let Some(taint) = local_prop_element_taint(aa, ctx, db, file) {
                 taint
             } else {

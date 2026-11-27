@@ -561,6 +561,9 @@ impl<'a> StatementsAnalyzer<'a> {
         }
         let value_var = extract_simple_var(&fe.value);
         let value_is_by_ref = value_var.is_some() && fe.by_ref;
+        let value_literals = (!value_is_by_ref)
+            .then(|| crate::expr::assignment::literal_list_values(&fe.expr, ctx))
+            .flatten();
         // Writes through a by-reference value change the iterated array too.
         let value_parts = if value_is_by_ref {
             crate::taint::Taint::NONE
@@ -584,6 +587,12 @@ impl<'a> StatementsAnalyzer<'a> {
             entry.set_var(vname, value_ty.clone());
             entry.clear_prop_taints(vname);
             entry.taint_var_with_parts(vname, iterable_taint, value_parts);
+            if let Some(values) = &value_literals {
+                std::sync::Arc::make_mut(&mut entry.literal_values).insert(
+                    Name::from(vname),
+                    crate::flow_state::LiteralValues::One(values.clone()),
+                );
+            }
             if let Some(trail) = &iterable_trail {
                 std::sync::Arc::make_mut(&mut entry.taint_trails).insert(
                     Name::from(vname),
@@ -701,6 +710,12 @@ impl<'a> StatementsAnalyzer<'a> {
                     iter.set_var(vname, value_ty.clone());
                     iter.clear_prop_taints(vname);
                     iter.taint_var_with_parts(vname, iterable_taint, value_parts);
+                    if let Some(values) = &value_literals {
+                        std::sync::Arc::make_mut(&mut iter.literal_values).insert(
+                            Name::from(vname),
+                            crate::flow_state::LiteralValues::One(values.clone()),
+                        );
+                    }
                     if let (true, ExprKind::Variable(array)) = (fe.by_ref, &fe.expr.kind) {
                         iter.bind_element_ref(vname, array, None);
                     }
