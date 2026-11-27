@@ -162,6 +162,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Taint false negatives: a by-ref callee that overwrites a key of its argument on some paths only (`if (...) { $query['terms'] = []; }`) no longer clears that key's taint at the caller, which hid WordPress's `WP_Tax_Query` terms (CVE-2022-21661); a method whose only flow is `return $this` keeps the receiver's property taint in a fluent chain (`(new Mail($_GET['b']))->to('a')`).
 - A fluent chain of hundreds of calls on an object holding taint no longer overflows the stack.
+- Taint false positive: an array key proven falsy by `empty($a['k'])` or `!$a['k']` carries no taint, also when a by-ref callee returns early on it before overwriting the key.
 - A class-type `@phpstan-assert-if-true` (or `@psalm-assert-if-true`) removes that class from the argument when the call is false, and an `-if-false` one when it is true, as in PHPStan, unless the callee asserts that branch too. `if (is_wp_error($x)) { return; }` leaves `$x` without `WP_Error`.
 - A conditional return on an array shape resolves: `($args is array{exit: false} ? void : never)` is `never` for an omitted `$args = array()` default, `[]` or `['response' => 403]`, so code after `wp_die()` sees the narrowing of the branch that called it.
 - A conditional tested on `value-of<T>` or `key-of<T>` (WordPress's `wp_slash()`) is the union of its branches instead of a class named after the whole expression.

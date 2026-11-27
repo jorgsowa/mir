@@ -1,8 +1,9 @@
 ===description===
 WordPress 5.8.3 casts a clause's `terms` to integer IDs with `wp_parse_id_list()` unless
-its field is `slug` or `name` (CVE-2022-21661). Known miss: the report stays, since the
-clause keys aren't told apart once the clauses are stored in `$this->queries` and walked
-by reference. The vulnerable release is `wordpress_tax_query_terms_vulnerable.phpt`.
+its field is `slug` or `name` (CVE-2022-21661). Known miss: the report stays, since
+`transform_query()` keeps `terms` when `$query['field'] === $resulting_field`, and the
+summary can't tell that the slug/name branch never passes a matching field. The
+vulnerable release is `wordpress_tax_query_terms_vulnerable.phpt`.
 ===config===
 <mir>
   <frameworks>

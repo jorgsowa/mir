@@ -2008,24 +2008,35 @@ fn format_parts<'e>(
     out.push(CommandPart::Text(&format[literal_start.min(bytes.len())..]));
 }
 
-/// Clear a variable's taint where `cond` evaluating to `holds` proves it falsy (`!$x`, `empty($x)`):
-/// `null`, `''`, `'0'`, `0`, `false` and `[]` carry no payload.
+/// Clear a variable's or literal key's taint where `cond` evaluating to `holds` proves it falsy
+/// (`!$x`, `empty($x['k'])`): `null`, `''`, `'0'`, `0`, `false` and `[]` carry no payload.
 pub fn clear_falsy_taint(cond: &Expr, holds: bool, ctx: &mut FlowState) {
-    let falsy_var = match &unwrap_parens(cond).kind {
-        ExprKind::Variable(v) if !holds => Some(&**v),
+    let falsy = match &unwrap_parens(cond).kind {
         ExprKind::UnaryPrefix(u) if u.op == php_ast::ast::UnaryPrefixOp::BooleanNot => {
             return clear_falsy_taint(&u.operand, !holds, ctx);
         }
-        ExprKind::Empty(inner) if holds => match &unwrap_parens(inner).kind {
-            ExprKind::Variable(v) => Some(&**v),
-            _ => None,
-        },
-        _ => None,
+        ExprKind::Empty(inner) if holds => unwrap_parens(inner),
+        ExprKind::Variable(_) | ExprKind::ArrayAccess(_) if !holds => unwrap_parens(cond),
+        _ => return,
     };
-    if let Some(var) = falsy_var.filter(|v| !is_superglobal(v.trim_start_matches('$'))) {
-        if !ctx.var_taint(var).is_empty() {
-            ctx.set_var_taint(var, Taint::NONE);
+    match &falsy.kind {
+        ExprKind::Variable(var) if !is_superglobal(var.trim_start_matches('$')) => {
+            if !ctx.var_taint(var).is_empty() {
+                ctx.set_var_taint(var, Taint::NONE);
+            }
         }
+        ExprKind::ArrayAccess(aa) => {
+            let ExprKind::Variable(var) = &aa.array.kind else {
+                return;
+            };
+            let Some(key) = crate::expr::assignment::literal_key_name(aa.index.as_ref()) else {
+                return;
+            };
+            if !ctx.key_taint(var, key).is_empty() {
+                ctx.guard_element_taint(var, key, Taint::ALL);
+            }
+        }
+        _ => {}
     }
 }
 
