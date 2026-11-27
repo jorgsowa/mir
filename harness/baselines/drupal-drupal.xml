@@ -4176,6 +4176,10 @@
     </InvalidReturnType>
   </file>
   <file src="core/modules/views/src/Plugin/views/row/RssFields.php">
+    <TaintedUnserialize>
+      <code><![CDATA[$this->getAbsoluteUrl($this->getField($row_index, $this->options['link_field']))]]></code>
+      <code><![CDATA[$this->getAbsoluteUrl($item_guid)]]></code>
+    </TaintedUnserialize>
     <UndefinedProperty>
       <code><![CDATA[namespaces]]></code>
     </UndefinedProperty>

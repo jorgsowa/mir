@@ -90,11 +90,13 @@ pub fn check_call_sinks(
             .prop_label(sink.param)
             .or(prop_element.map(|(prop, _)| prop))
         {
-            // A call result's properties come from a summary: they reach the callee's result only.
             let Some(receiver) = receiver.filter(|r| {
                 matches!(
                     unwrap_parens(r).kind,
-                    ExprKind::Variable(_) | ExprKind::New(_)
+                    ExprKind::Variable(_)
+                        | ExprKind::New(_)
+                        | ExprKind::MethodCall(_)
+                        | ExprKind::NullsafeMethodCall(_)
                 )
             }) else {
                 continue;
