@@ -26,6 +26,26 @@ pub(crate) fn is_request_helper_source(
     ((fn_name_lower == "request" && !args.is_empty()) || fn_name_lower == "old") && active(db)
 }
 
+/// What a helper returns when called with no arguments, in Laravel versions whose docblock
+/// declares the union of both forms: `redirect()` is the redirector, `redirect($to)` a response.
+pub(crate) fn helper_without_arguments(
+    db: &dyn MirDatabase,
+    fn_name_lower: &str,
+    declared: &mir_types::Type,
+) -> Option<mir_types::Type> {
+    let class = match fn_name_lower {
+        "redirect" => "Illuminate\\Routing\\Redirector",
+        "response" => "Illuminate\\Contracts\\Routing\\ResponseFactory",
+        "view" => "Illuminate\\Contracts\\View\\Factory",
+        _ => return None,
+    };
+    let member = declared.types.iter().find(|a| {
+        a.named_object_fqcn()
+            .is_some_and(|f| f.trim_start_matches('\\').eq_ignore_ascii_case(class))
+    })?;
+    (declared.types.len() > 1 && active(db)).then(|| mir_types::Type::single(member.clone()))
+}
+
 const ROUTE_FACADES: &[&str] = &["Illuminate\\Support\\Facades\\Route", "Route"];
 
 /// Whether `Class::method` registers a route whose closure takes URL parameters.
@@ -152,6 +172,54 @@ pub(crate) fn is_model_builder_chain(
         }
         _ => false,
     }
+}
+
+const ELOQUENT_RELATION: &str = "Illuminate\\Database\\Eloquent\\Relations\\Relation";
+
+/// `$builder->published()` calls the model's local scope `scopePublished()` (or a
+/// `#[Scope]` method `published()`), which returns the builder: `Builder<Post>` or a relation
+/// whose related model is `Post`. `None` when `method` isn't a scope of that model.
+pub(crate) fn local_scope_return(
+    db: &dyn MirDatabase,
+    receiver: &str,
+    type_params: &[mir_types::Type],
+    method: &str,
+) -> Option<mir_types::Type> {
+    let model = type_params.first()?.types.iter().find_map(|a| match a {
+        mir_types::Atomic::TNamedObject { fqcn, .. } => Some(*fqcn),
+        _ => None,
+    })?;
+    if crate::db::has_method_in_chain(db, receiver, method)
+        || (!crate::db::extends_or_implements(db, receiver, ELOQUENT_BUILDER)
+            && !crate::db::extends_or_implements(db, receiver, ELOQUENT_RELATION))
+    {
+        return None;
+    }
+    let model_fqcn = crate::db::Fqcn::from_str(db, model.as_str());
+    let mut chars = method.chars();
+    let first = chars.next()?;
+    let prefixed = format!("scope{}{}", first.to_ascii_uppercase(), chars.as_str());
+    let is_scope = crate::db::find_method_in_chain(db, model_fqcn, &prefixed)
+        .is_some_and(|(_, m)| !m.is_static)
+        || crate::db::find_method_in_chain(db, model_fqcn, method).is_some_and(|(_, m)| {
+            !m.is_static
+                && m.params
+                    .first()
+                    .and_then(|p| p.ty.as_deref())
+                    .is_some_and(|ty| {
+                        ty.types.iter().any(|a| {
+                            a.named_object_fqcn().is_some_and(|f| {
+                                crate::db::extends_or_implements(db, f, ELOQUENT_BUILDER)
+                            })
+                        })
+                    })
+        });
+    is_scope.then(|| {
+        mir_types::Type::single(mir_types::Atomic::TNamedObject {
+            fqcn: mir_types::Name::from(receiver),
+            type_params: type_params.to_vec().into(),
+        })
+    })
 }
 
 /// An Eloquent or query builder method that returns the builder itself. `find()` returns

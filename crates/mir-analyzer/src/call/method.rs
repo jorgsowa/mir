@@ -960,6 +960,26 @@ impl CallAnalyzer {
                         union_has_call_magic || sibling_accepts_arity,
                         union_declares_method,
                     );
+                    let service = crate::frameworks::container::service_type(
+                        ea.db,
+                        fqcn,
+                        method_name,
+                        &arg_types,
+                        &method_return,
+                    );
+                    let method_return = match service {
+                        Some(ty) => ty,
+                        None if method_return.is_mixed() => {
+                            crate::frameworks::laravel::local_scope_return(
+                                ea.db,
+                                fqcn,
+                                receiver_type_params,
+                                method_name,
+                            )
+                            .unwrap_or(method_return)
+                        }
+                        None => method_return,
+                    };
                     result.falsy_stripped |= method_return.falsy_stripped;
                     result.merge_with(&method_return);
                     match this_self_out {

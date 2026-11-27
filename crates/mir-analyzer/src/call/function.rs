@@ -1290,6 +1290,17 @@ impl CallAnalyzer {
                 },
             );
 
+            let return_ty = if call.args.is_empty() {
+                crate::frameworks::laravel::helper_without_arguments(
+                    ea.db,
+                    &fn_name_lower,
+                    &return_ty,
+                )
+                .unwrap_or(return_ty)
+            } else {
+                return_ty
+            };
+
             // Built-in array transformers whose stub return type is a generic
             // `array`: refine the element type from the callback / source array
             // so binding sites (e.g. `foreach` over the result) get a usable
