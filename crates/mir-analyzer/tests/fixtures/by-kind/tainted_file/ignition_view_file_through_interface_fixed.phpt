@@ -1,8 +1,8 @@
 ===description===
 Ignition 2.5.2 only reads and writes a `viewFile` that starts with `/` or `./` and ends
 with `.blade.php`, so a stream wrapper such as `phar://` can't be given (CVE-2021-3129).
-Known miss: the report stays, since the check is in `makeOptional()` and `run()` writes the
-file only when its `false` result says the check passed. The vulnerable release is `ignition_view_file_through_interface_vulnerable.phpt`.
+The report stays by design: any absolute path ending in `.blade.php` still passes, so the
+path is still open to traversal. The vulnerable release is `ignition_view_file_through_interface_vulnerable.phpt`.
 ===config===
 <mir>
   <issueHandlers>
