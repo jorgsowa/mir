@@ -755,6 +755,13 @@ fn builtin_args_taint(
     {
         return Taint::NONE;
     }
+    if lower_name == "array_intersect_key" {
+        if let Some(keys) =
+            crate::expr::assignment::intersected_arg_key_taints(args, ctx, db, file)
+        {
+            return keys.whole();
+        }
+    }
     match carrying_positions(lower_name) {
         Some(positions) if positional => positions
             .iter()

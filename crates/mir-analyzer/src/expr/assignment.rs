@@ -432,6 +432,7 @@ fn assigned_key_taints(
             Some(left.union(&right))
         }
         ExprKind::FunctionCall(fc) => merged_key_taints(fc, ctx, db, file)
+            .or_else(|| intersected_key_taints(fc, ctx, db, file))
             .or_else(|| crate::taint::compact_key_taints(fc, ctx, db, file))
             .or_else(|| {
                 exact_keys
@@ -459,6 +460,96 @@ fn assigned_key_taints(
             if exact_keys =>
         {
             Some(crate::flow_state::KeyTaint::default())
+        }
+        _ => None,
+    }
+}
+
+/// Per-key taint of `array_intersect_key($array, $keys)` where `$keys` lists literal keys
+/// (`['a' => true]` or `array_flip(['a'])`): only those keys of `$array`, nothing else.
+fn intersected_key_taints(
+    fc: &php_ast::owned::FunctionCallExpr,
+    ctx: &FlowState,
+    db: &dyn MirDatabase,
+    file: &str,
+) -> Option<crate::flow_state::KeyTaint> {
+    use crate::ast_ext::FunctionRefExt as _;
+    let function = fc.name.kind.function_ref(db, file)?;
+    if !function
+        .global_name(db, file)?
+        .eq_ignore_ascii_case("array_intersect_key")
+    {
+        return None;
+    }
+    intersected_arg_key_taints(&fc.args, ctx, db, file)
+}
+
+/// [`intersected_key_taints`] given the call's arguments.
+pub(crate) fn intersected_arg_key_taints(
+    args: &[php_ast::owned::Arg],
+    ctx: &FlowState,
+    db: &dyn MirDatabase,
+    file: &str,
+) -> Option<crate::flow_state::KeyTaint> {
+    use crate::ast_ext::ArgExt as _;
+    if args.len() != 2 || args.iter().any(|a| a.unpack() || a.name.is_some()) {
+        return None;
+    }
+    let array = args[0].value()?;
+    let kept = listed_keys(args[1].value()?, ctx, db, file)?;
+    let literal = match &array.kind {
+        ExprKind::Array(elements) => Some(array_literal_key_taints(elements, false, ctx, db, file)?),
+        _ => None,
+    };
+    let mut keys = crate::flow_state::KeyTaint::default();
+    // A parameter's array keeps its whole label as spread rather than claiming a slot per key.
+    if let (ExprKind::Variable(name), None) = (&array.kind, &literal) {
+        keys.spread = match ctx.key_taints(name) {
+            Some(held) => held.spread,
+            None => ctx.var_taint(name).label_slots().intersection(ctx.param_wholes(name)),
+        };
+    }
+    for key in kept.iter() {
+        let taint = match (&array.kind, &literal) {
+            (_, Some(literal)) => literal.get(*key),
+            (ExprKind::Variable(name), None) => ctx.key_taint(name, *key),
+            _ => crate::taint::value_taint(array, ctx, db, file),
+        };
+        keys.set(*key, taint);
+    }
+    Some(keys)
+}
+
+/// The literal keys an array literal with literal keys, or `array_flip()` of a literal list, has.
+fn listed_keys(
+    expr: &Expr,
+    ctx: &FlowState,
+    db: &dyn MirDatabase,
+    file: &str,
+) -> Option<std::sync::Arc<[mir_types::Name]>> {
+    use crate::ast_ext::{ArgExt as _, FunctionRefExt as _};
+    match &expr.kind {
+        ExprKind::Array(elements) => elements
+            .iter()
+            .map(|el| {
+                if el.is_spread() {
+                    return None;
+                }
+                literal_key_name(el.key.as_ref())
+            })
+            .collect::<Option<Vec<_>>>()
+            .map(Into::into),
+        ExprKind::FunctionCall(fc) => {
+            let function = fc.name.kind.function_ref(db, file)?;
+            if !function
+                .global_name(db, file)?
+                .eq_ignore_ascii_case("array_flip")
+                || fc.args.len() != 1
+                || fc.args[0].unpack()
+            {
+                return None;
+            }
+            literal_list_values(fc.args[0].value()?, ctx)
         }
         _ => None,
     }
