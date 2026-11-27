@@ -1,7 +1,8 @@
 ===description===
 A helper returning `$param->prop` gives back what the argument holds in that property only. A
 method called on a parameter object works on the argument's properties: its sinks are reported
-at the caller when the property it reads is tainted, and a getter returns that property alone.
+at the caller when the property it reads is tainted, and a getter returns that property alone,
+with or without a declared return type.
 A parameter typed by an interface still passes all of its argument's properties. A
 `string|Link` argument whose taint may be the string's alone doesn't taint the properties; a
 decoded `array|object` still taints them all.
@@ -10,6 +11,7 @@ decoded `array|object` still taints them all.
   <issueHandlers>
     <MixedArgument errorLevel="suppress"/>
     <MixedArrayAccess errorLevel="suppress"/>
+    <MissingReturnType errorLevel="suppress"/>
     <MixedAssignment errorLevel="suppress"/>
     <InvalidArgument errorLevel="suppress"/>
     <MixedReturnStatement errorLevel="suppress"/>
@@ -55,6 +57,7 @@ final class Page {
     public function __construct(private string $q, private string $title) {}
     public function raw(): void { echo $this->q; }
     public function getTitle(): string { return $this->title; }
+    public function untypedTitle() { return $this->title; }
 }
 
 function showRaw(Page $p): void { $p->raw(); }
@@ -76,6 +79,17 @@ function methodSinkClean(): void {
 
 function getter(): void {
     echo title(new Page((string) $_GET['q'], 'x'));
+}
+
+function untypedTitle(Page $p) { return $p->untypedTitle(); }
+
+function untypedGetter(): void {
+    echo untypedTitle(new Page((string) $_GET['q'], 'x'));
+}
+
+function untypedGetterSameProp(): void {
+    echo untypedTitle(new Page('x', (string) $_GET['t']));
+//  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedHtml: Tainted HTML output — possible XSS
 }
 
 function getterSameProp(): void {

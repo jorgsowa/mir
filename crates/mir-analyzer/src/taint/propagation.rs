@@ -167,10 +167,12 @@ pub(super) fn receiver_prop_taint(
             ctx.prop_taint(var, prop.as_str()) | param_receiver_prop_taint(var, prop, ctx, db)
         }
         ExprKind::New(new) => constructed_prop_taint(new, prop.as_str(), ctx, db, file),
-        _ => object_prop_taints(receiver, ctx, db, file)
-            .into_iter()
-            .filter(|(name, _)| *name == prop)
-            .fold(Taint::NONE, |acc, (_, taint)| acc | taint),
+        _ => fluent_param_prop_taint(receiver, prop, ctx, db, file).unwrap_or_else(|| {
+            object_prop_taints(receiver, ctx, db, file)
+                .into_iter()
+                .filter(|(name, _)| *name == prop)
+                .fold(Taint::NONE, |acc, (_, taint)| acc | taint)
+        }),
     }
 }
 
@@ -201,6 +203,50 @@ fn is_concrete_param_receiver(var: &str, ctx: &FlowState, db: &dyn crate::db::Mi
             }
             _ => false,
         })
+}
+
+/// Whether `expr` is a concrete parameter receiver, or a chain of its summarized methods each
+/// returning an object of the same class, such as a `with*()` returning a changed clone.
+pub(super) fn is_fluent_param_receiver(
+    expr: &Expr,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> bool {
+    match &unwrap_parens(expr).kind {
+        ExprKind::Variable(var) => is_concrete_param_receiver(var, ctx, db),
+        ExprKind::MethodCall(mc) => {
+            let ExprKind::Identifier(name) = &mc.method.kind else {
+                return false;
+            };
+            let Some(ty) = chained_object_type(&mc.object, ctx, db, file) else {
+                return false;
+            };
+            let [mir_types::Atomic::TNamedObject { fqcn: class, .. }] = ty.types.as_slice() else {
+                return false;
+            };
+            let lower = crate::util::php_ident_lowercase(name);
+            let here = crate::db::Fqcn::from_str(db, class.as_ref());
+            let Some((_, m)) = crate::db::find_method_respecting_precedence(db, here, &lower)
+            else {
+                return false;
+            };
+            let same_class = m.return_type.as_deref().is_some_and(|ret| {
+                !ret.types.is_empty()
+                    && ret.types.iter().all(|atom| match atom {
+                        mir_types::Atomic::TStaticObject { .. }
+                        | mir_types::Atomic::TSelf { .. } => true,
+                        mir_types::Atomic::TNamedObject { fqcn, .. } => fqcn == class,
+                        _ => false,
+                    })
+            });
+            same_class
+                && !m.is_abstract
+                && CalleeBody::of(m.location.as_ref(), file) == CalleeBody::Summarized
+                && is_fluent_param_receiver(&mc.object, ctx, db, file)
+        }
+        _ => false,
+    }
 }
 
 /// Taint the object `receiver` evaluates to holds under `key` of property `prop`.
@@ -312,9 +358,10 @@ pub(super) fn receiver_demands_summary(
             | ExprKind::NullsafeMethodCall(_)
             | ExprKind::StaticMethodCall(_),
         ) => receiver.is_some_and(|r| {
-            returned_prop_taints(r, ctx, db, file)
-                .iter()
-                .any(|(_, taint)| !demanding_taint(*taint, ctx).is_empty())
+            is_fluent_param_receiver(r, ctx, db, file)
+                || returned_prop_taints(r, ctx, db, file)
+                    .iter()
+                    .any(|(_, taint)| !demanding_taint(*taint, ctx).is_empty())
         }),
         _ => false,
     }
@@ -1579,8 +1626,7 @@ fn own_expr_taint(
             let mut receiver_flows = true;
             let (mut ignoring_receiver, mut objects) = (0, 0);
             // Its summary returns the properties a scalar result is built from.
-            let param_receiver = matches!(&unwrap_parens(&mc.object).kind,
-                ExprKind::Variable(var) if is_concrete_param_receiver(var, ctx, db));
+            let param_receiver = is_fluent_param_receiver(&mc.object, ctx, db, file);
             for atom in &recv_ty.types {
                 // A fluent `with*()` call returns `static`, the receiver's own class.
                 let fqcn = match atom {
@@ -1646,17 +1692,23 @@ fn own_expr_taint(
                 }
                 let here = crate::db::Fqcn::from_str(db, fqcn.as_ref());
                 match crate::db::find_method_respecting_precedence(db, here, &method_lower) {
-                    Some((_, m)) => {
-                        receiver_flows &= !m.return_type.as_deref().is_some_and(|ty| {
-                            ty.is_void()
-                                || is_injection_safe_type(ty)
-                                || (param_receiver
-                                    && !ty.types.is_empty()
-                                    && !type_may_hold_object(ty)
-                                    && !m.is_abstract
-                                    && CalleeBody::of(m.location.as_ref(), file)
-                                        == CalleeBody::Summarized)
-                        });
+                    Some((owner, m)) => {
+                        let declared = m.return_type.as_deref();
+                        let summarized_scalar = param_receiver
+                            && !m.is_abstract
+                            && CalleeBody::of(m.location.as_ref(), file) == CalleeBody::Summarized
+                            && match declared {
+                                Some(ty) => !ty.types.is_empty() && !type_may_hold_object(ty),
+                                None => !crate::db::taint_sources::method_returns_object(
+                                    db,
+                                    file,
+                                    owner.as_ref(),
+                                    &method_lower,
+                                ),
+                            };
+                        receiver_flows &= !summarized_scalar
+                            && !declared
+                                .is_some_and(|ty| ty.is_void() || is_injection_safe_type(ty));
                     }
                     None => {
                         taint |=

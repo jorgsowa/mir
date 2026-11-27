@@ -785,7 +785,9 @@ fn call_returned_props(
         .fold(args_value_taint(args, ctx, db, file), |acc, (_, t)| {
             acc | *t
         });
-    if demanding_taint(passed, ctx).is_empty() {
+    // A parameter object's properties are labels its summary returns on demand.
+    let param_receiver = receiver.is_some_and(|r| is_fluent_param_receiver(r, ctx, db, file));
+    if demanding_taint(passed, ctx).is_empty() && !param_receiver {
         return Vec::new();
     }
     let (summary, params) = match callee {
@@ -833,6 +835,37 @@ fn call_returned_props(
     props
 }
 
+/// What property `prop` holds after a fluent chain on a parameter object: what the last call
+/// returns there, or the receiver's own when it leaves the property alone.
+pub(super) fn fluent_param_prop_taint(
+    chain: &Expr,
+    prop: mir_types::Name,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Option<Taint> {
+    let ExprKind::MethodCall(mc) = &unwrap_parens(chain).kind else {
+        return None;
+    };
+    if !is_fluent_param_receiver(chain, ctx, db, file) {
+        return None;
+    }
+    let Some(ObjectCallee::Method(owner, lower, params)) =
+        object_returning_callee(chain, ctx, db, file)
+    else {
+        return None;
+    };
+    let summary = crate::db::method_taint_summary(db, file, owner.as_ref(), &lower)?;
+    Some(
+        match summary.return_props.iter().find(|(name, _)| *name == prop) {
+            Some((_, taint)) => resolve_labels(*taint, |slot| {
+                summary.slot_taint(slot, Some(&mc.object), &params, &mc.args, ctx, db, file)
+            }),
+            None => receiver_prop_taint(Some(&mc.object), prop, ctx, db, file),
+        },
+    )
+}
+
 /// Whether some call of the chain `expr` ends, or the object the chain starts at, passes data a
 /// summary demands; a returned object's properties hold only what is passed in.
 fn chain_passes_taint(
@@ -856,9 +889,10 @@ fn chain_passes_taint(
             ExprKind::FunctionCall(fc) => return passes(&fc.args),
             ExprKind::StaticMethodCall(smc) => return passes(&smc.args),
             _ => {
-                return object_prop_taints(current, ctx, db, file)
-                    .iter()
-                    .any(|(_, taint)| !demanding_taint(*taint, ctx).is_empty())
+                return is_fluent_param_receiver(current, ctx, db, file)
+                    || object_prop_taints(current, ctx, db, file)
+                        .iter()
+                        .any(|(_, taint)| !demanding_taint(*taint, ctx).is_empty())
             }
         }
     }
