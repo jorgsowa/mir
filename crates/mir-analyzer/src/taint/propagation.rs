@@ -2088,9 +2088,17 @@ pub(super) fn chained_object_type(
     db: &dyn crate::db::MirDatabase,
     file: &str,
 ) -> Option<mir_types::Type> {
-    if let Some(ty) = crate::expr::assignment::resolve_chained_receiver_type(expr, ctx, db, file) {
-        return Some(ty);
-    }
+    crate::expr::assignment::resolve_chained_receiver_type(expr, ctx, db, file)
+        .or_else(|| crate::recursion::ensure_stack(|| built_object_type(expr, db, file)))
+}
+
+/// Declared type of a chain rooted at a function call or a `new`, which the receiver resolver
+/// gives up on at every hop.
+fn built_object_type(
+    expr: &Expr,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Option<mir_types::Type> {
     match &unwrap_parens(expr).kind {
         ExprKind::FunctionCall(_) => function_call_object_type(expr, db, file),
         ExprKind::New(_) => {
@@ -2104,7 +2112,7 @@ pub(super) fn chained_object_type(
             }))
         }
         ExprKind::MethodCall(mc) | ExprKind::NullsafeMethodCall(mc) => {
-            let base = chained_object_type(&mc.object, ctx, db, file)?;
+            let base = crate::recursion::ensure_stack(|| built_object_type(&mc.object, db, file))?;
             let ExprKind::Identifier(name) = &mc.method.kind else {
                 return None;
             };

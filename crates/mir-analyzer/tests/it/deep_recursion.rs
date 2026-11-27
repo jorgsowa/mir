@@ -54,7 +54,7 @@ fn long_fluent_method_chain_on_tainted_root() {
          public function a(): static {{ return $this; }}\n\
          public function out(): void {{ echo $this->s; }} }}\n\
          function f(): void {{ $b = (new B((string) $_GET['q'])){}; $b->out(); }}\n",
-        "->a()".repeat(300)
+        "->a()".repeat(1000)
     );
     let issues = analyze_on_small_stack(vec![("<test>", src)]);
     let taint: Vec<_> = issues.iter().filter(|k| k.starts_with("Tainted")).collect();
