@@ -139,6 +139,37 @@ pub fn param_element_labels(
         })
 }
 
+/// Taint of `$var->prop` while `$var` holds a parameter's object whole: its label stands for that
+/// property of the argument rather than the whole argument.
+pub fn param_prop_labels(var: &str, prop: mir_types::Name, taint: Taint, ctx: &FlowState) -> Taint {
+    if !ctx.summarizing_taint {
+        return taint;
+    }
+    let wholes = ctx.param_wholes(var);
+    if wholes.is_empty() {
+        return taint;
+    }
+    let params = ctx.param_slots.len().min(MAX_TRACKED_PARAMS);
+    // An object guard's slot stands for its parameter; other slots past the parameters don't.
+    let guards = ctx.object_guards();
+    let whole = |slot: usize| wholes.intersects(Taint::param(slot));
+    (0..MAX_TRACKED_PARAMS)
+        .filter(|slot| !taint.param_kinds(*slot).is_empty())
+        .filter_map(|slot| match slot < params {
+            true => whole(slot).then_some((slot, slot)),
+            false => guards
+                .iter()
+                .find(|(p, s)| *s == slot && (whole(slot) || whole(*p)))
+                .map(|(p, _)| (slot, *p)),
+        })
+        .fold(taint, |out, (slot, param)| {
+            match ctx.param_prop_slot(param, prop) {
+                Some(label) => out.without_label(slot) | Taint::label(label, out.param_kinds(slot)),
+                None => out,
+            }
+        })
+}
+
 /// Hand the label slots parameters and `$this`'s properties leave free to the
 /// parameters the body proves objects (with `instanceof`, or a callee's).
 pub fn seed_object_guards(
@@ -176,6 +207,7 @@ pub fn seed_object_guards(
             assigned,
             keys: Vec::new(),
             elements: Vec::new(),
+            props: Vec::new(),
         },
     )));
 }
@@ -522,7 +554,8 @@ pub(super) fn split_call_parts(
         }
         let unchanged = summary.return_parts.intersects(Taint::param(slot))
             && !summary.is_object_guard(slot)
-            && !summary.is_key_label(slot);
+            && !summary.is_key_label(slot)
+            && summary.param_prop(slot).is_none();
         for param in summary.slot_params(slot) {
             for arg in param_arg_exprs(&params, args, param) {
                 let (p, c) = split_param_parts(arg, ctx, db, file);
@@ -1356,6 +1389,12 @@ pub fn constructed_prop_taints(
     };
     let arg_taint = |slot: usize| match summary.prop_label(slot) {
         Some(_) => Taint::NONE,
+        None if summary.param_prop(slot).is_some() => summary
+            .slot_args(slot, &ctor.params, &new.args, &[], ctx, db, file)
+            .into_iter()
+            .fold(Taint::NONE, |acc, e| {
+                acc | demanding_taint(summary.slot_arg_taint(slot, e, ctx, db, file), ctx)
+            }),
         None => summary
             .slot_args(slot, &ctor.params, &new.args, &[], ctx, db, file)
             .into_iter()

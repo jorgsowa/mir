@@ -1030,7 +1030,16 @@ fn own_expr_taint(
                 .fold(Taint::NONE, |acc, class| {
                     acc | magic_member_taint(class, "__get", Some(&pa.object), ctx, db, file)
                 });
-            own | stored | magic | expr_taint(&pa.object, ctx, db, file)
+            let object = match &unwrap_parens(&pa.object).kind {
+                ExprKind::Variable(obj_var) => param_prop_labels(
+                    obj_var,
+                    mir_types::Name::from(prop_name.as_str()),
+                    expr_taint(&pa.object, ctx, db, file),
+                    ctx,
+                ),
+                _ => expr_taint(&pa.object, ctx, db, file),
+            };
+            own | stored | magic | object
         }
 
         ExprKind::Assign(a) => expr_taint(&a.value, ctx, db, file),

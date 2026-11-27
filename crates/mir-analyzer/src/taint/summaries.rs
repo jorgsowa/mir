@@ -11,6 +11,8 @@ pub(super) enum SlotLabel {
     Keys(usize),
     /// The value under a literal key of the parameter's array.
     Element(usize, mir_types::Name),
+    /// A property of the parameter's object.
+    ParamProp(usize, mir_types::Name),
 }
 
 /// A parameter whose value reaches a sink inside the callee.
@@ -149,6 +151,9 @@ pub struct TaintSummary {
     /// `(slot, param, key)`: label slots past the parameters, each standing for the value
     /// under a literal key of a parameter's array.
     pub element_labels: Vec<(usize, usize, mir_types::Name)>,
+    /// `(slot, param, prop)`: label slots past the parameters, each standing for a property of a
+    /// parameter's object.
+    pub param_prop_labels: Vec<(usize, usize, mir_types::Name)>,
     /// `(param, taint)`: what a by-ref parameter holds when the body exits.
     pub out_params: Vec<(usize, Taint)>,
     /// `(param, keys)`: a by-ref array parameter that holds its argument on every exit but for
@@ -464,7 +469,11 @@ impl TaintSummary {
             for (_, param) in summary.object_guards.iter().chain(&summary.key_labels) {
                 reserved[*param] = true;
             }
-            for (_, param, _) in &summary.element_labels {
+            for (_, param, _) in summary
+                .element_labels
+                .iter()
+                .chain(&summary.param_prop_labels)
+            {
                 reserved[*param] = true;
             }
         }
@@ -513,6 +522,13 @@ impl TaintSummary {
             .iter()
             .filter_map(|(slot, label)| match label {
                 SlotLabel::Element(param, key) => Some((*slot, *param, *key)),
+                _ => None,
+            })
+            .collect();
+        self.param_prop_labels = placed
+            .iter()
+            .filter_map(|(slot, label)| match label {
+                SlotLabel::ParamProp(param, prop) => Some((*slot, *param, *prop)),
                 _ => None,
             })
             .collect();
@@ -572,9 +588,12 @@ impl TaintSummary {
         for (slot, target) in moves {
             if target.is_none() {
                 match self.slot_label(*slot) {
-                    Some(SlotLabel::Guard(_) | SlotLabel::Keys(_) | SlotLabel::Element(..)) => {
-                        self.unguard(*slot)
-                    }
+                    Some(
+                        SlotLabel::Guard(_)
+                        | SlotLabel::Keys(_)
+                        | SlotLabel::Element(..)
+                        | SlotLabel::ParamProp(..),
+                    ) => self.unguard(*slot),
                     _ => self.drop_label(*slot),
                 }
             }
@@ -635,6 +654,10 @@ impl TaintSummary {
                 self.element_label(slot)
                     .map(|(param, key)| SlotLabel::Element(param, key))
             })
+            .or_else(|| {
+                self.param_prop(slot)
+                    .map(|(param, prop)| SlotLabel::ParamProp(param, prop))
+            })
     }
 
     fn slot_labels(&self) -> Vec<(usize, SlotLabel)> {
@@ -654,7 +677,16 @@ impl TaintSummary {
             .element_labels
             .iter()
             .map(|(slot, param, key)| (*slot, SlotLabel::Element(*param, *key)));
-        props.chain(guards).chain(keys).chain(elements).collect()
+        let param_props = self
+            .param_prop_labels
+            .iter()
+            .map(|(slot, param, prop)| (*slot, SlotLabel::ParamProp(*param, *prop)));
+        props
+            .chain(guards)
+            .chain(keys)
+            .chain(elements)
+            .chain(param_props)
+            .collect()
     }
 
     /// Whether some flow of this body comes from label slot `slot`.
@@ -714,6 +746,8 @@ impl TaintSummary {
             let param = self.element_labels[index].1;
             self.element_labels.retain(|(s, ..)| *s != slot);
             param
+        } else if let Some(index) = self.param_prop_labels.iter().position(|(s, ..)| *s == slot) {
+            self.param_prop_labels.remove(index).1
         } else {
             return;
         };
@@ -777,7 +811,19 @@ impl TaintSummary {
             .map(|(slot, ..)| *slot)
             .collect();
         self.element_labels.retain(|(_, p, _)| *p != param);
-        for slot in guards.into_iter().chain(elements).chain([param]) {
+        let props: Vec<usize> = self
+            .param_prop_labels
+            .iter()
+            .filter(|(_, p, _)| *p == param)
+            .map(|(slot, ..)| *slot)
+            .collect();
+        self.param_prop_labels.retain(|(_, p, _)| *p != param);
+        for slot in guards
+            .into_iter()
+            .chain(elements)
+            .chain(props)
+            .chain([param])
+        {
             self.drop_label(slot);
         }
     }
@@ -861,6 +907,8 @@ impl TaintSummary {
                 .fold(Taint::NONE, |acc, (_, _, key)| {
                     acc | arg_element_taint(arg, *key, ctx, db, file)
                 })
+        } else if let Some((_, prop)) = self.param_prop(slot) {
+            arg_prop_taint(arg, prop, ctx, db, file)
         } else {
             value_taint(arg, ctx, db, file)
         }
@@ -883,6 +931,7 @@ impl TaintSummary {
         if let Some(param) = self
             .key_label_param(slot)
             .or_else(|| self.element_label(slot).map(|(param, _)| param))
+            .or_else(|| self.param_prop(slot).map(|(param, _)| param))
         {
             return param_arg_exprs(params, args, param);
         }
@@ -922,6 +971,14 @@ impl TaintSummary {
             .map(|(_, param, key)| (*param, *key))
     }
 
+    /// The parameter and property of its object label slot `slot` stands for.
+    pub fn param_prop(&self, slot: usize) -> Option<(usize, mir_types::Name)> {
+        self.param_prop_labels
+            .iter()
+            .find(|(s, ..)| *s == slot)
+            .map(|(_, param, prop)| (*param, *prop))
+    }
+
     /// The parameter whose array's key names label slot `slot` stands for.
     fn key_label_param(&self, slot: usize) -> Option<usize> {
         self.key_labels
@@ -946,6 +1003,7 @@ impl TaintSummary {
             vec![self
                 .key_label_param(slot)
                 .or_else(|| self.element_label(slot).map(|(param, _)| param))
+                .or_else(|| self.param_prop(slot).map(|(param, _)| param))
                 .unwrap_or(slot)]
         }
     }
@@ -1143,6 +1201,15 @@ pub fn finish_summary(summary: &mut TaintSummary, ctx: &FlowState, source: &str)
                 || summary.param_sinks.iter().any(|sink| sink.param == *slot)
         })
         .map(|(param, key, slot)| (slot, param, key))
+        .collect();
+    summary.param_prop_labels = ctx
+        .param_prop_labels()
+        .into_iter()
+        .filter(|(_, _, slot)| {
+            flows.intersects(Taint::param(*slot))
+                || summary.param_sinks.iter().any(|sink| sink.param == *slot)
+        })
+        .map(|(param, prop, slot)| (slot, param, prop))
         .collect();
     summary.key_labels = ctx
         .key_labels()
@@ -1359,6 +1426,28 @@ pub(super) fn arg_is_non_null(expr: &Expr, ctx: &FlowState) -> bool {
         }
         _ => false,
     }
+}
+
+/// Taint an argument passes in property `prop`: what the object holds there, or all of it when the
+/// whole value is tainted.
+pub(super) fn arg_prop_taint(
+    arg: &Expr,
+    prop: mir_types::Name,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Taint {
+    // Reading a property of anything else gives null.
+    if !value_may_hold_object(arg, ctx, db, file) {
+        return Taint::NONE;
+    }
+    let whole = expr_taint(arg, ctx, db, file);
+    let whole = match &unwrap_parens(arg).kind {
+        // A parameter passed on whole: its own property of the same name.
+        ExprKind::Variable(var) => param_prop_labels(var, prop, whole, ctx),
+        _ => whole,
+    };
+    whole | receiver_prop_taint(Some(arg), prop, ctx, db, file)
 }
 
 /// Taint an argument passes as the value under `key`: that element of a literal array or of a
