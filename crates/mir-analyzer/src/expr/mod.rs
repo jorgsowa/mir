@@ -132,6 +132,8 @@ pub struct ExpressionAnalyzer<'a> {
     /// loaded — the common case, making every hook site a single check).
     pub(crate) plugins: Option<std::sync::Arc<mir_plugin::PluginRegistry>>,
     pub(crate) reference_key_cache: &'a mut ReferenceKeyCache,
+    /// Borrowed from the owning `StatementsAnalyzer`, like `yielded_types`.
+    pub(crate) untyped_origins: &'a mut rustc_hash::FxHashMap<mir_types::Name, String>,
 }
 
 /// A first-class-callable creation expression (`foo(...)`, `$x(...)`,
@@ -410,6 +412,7 @@ impl<'a> ExpressionAnalyzer<'a> {
         yielded_types: &'a mut Vec<(Type, Type)>,
         taint_summary: &'a mut crate::taint::TaintSummary,
         reference_key_cache: &'a mut ReferenceKeyCache,
+        untyped_origins: &'a mut rustc_hash::FxHashMap<mir_types::Name, String>,
     ) -> Self {
         Self {
             db,
@@ -441,6 +444,7 @@ impl<'a> ExpressionAnalyzer<'a> {
             taint_summary,
             plugins: mir_plugin::snapshot(),
             reference_key_cache,
+            untyped_origins,
         }
     }
 

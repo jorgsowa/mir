@@ -410,13 +410,7 @@ impl CallAnalyzer {
                     if ty.is_mixed() || ty.types.iter().all(|t| t.is_string()) {
                         crate::taint::check_untraced_call(ea, ctx, &call.args, span, |ea| {
                             let reason = if ty.is_mixed() {
-                                crate::taint::unknown_type_reason(
-                                    ea.db,
-                                    &ea.file,
-                                    ea.source,
-                                    &call.class,
-                                    ctx,
-                                )
+                                crate::taint::unknown_type_reason(ea, &call.class, ctx)
                             } else {
                                 format!(
                                     "the class name in {} is chosen at runtime",

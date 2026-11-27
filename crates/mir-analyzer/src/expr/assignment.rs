@@ -674,6 +674,26 @@ fn resolve_receiver_hop(
 }
 
 impl<'a> ExpressionAnalyzer<'a> {
+    /// Remember why `$name = value` left `$name` untyped, for later `UntracedTaint` reasons.
+    pub(crate) fn note_untyped_origin(
+        &mut self,
+        name: &str,
+        value: &Expr,
+        value_ty: &Type,
+        ctx: &FlowState,
+    ) {
+        if ctx.summarizing_taint {
+            return;
+        }
+        let key = mir_types::Name::from(name.trim_start_matches('$'));
+        if value_ty.is_mixed() {
+            let reason = crate::taint::unknown_type_reason(self, value, ctx);
+            self.untyped_origins.insert(key, reason);
+        } else if !self.untyped_origins.is_empty() {
+            self.untyped_origins.remove(&key);
+        }
+    }
+
     pub(super) fn analyze_assign(
         &mut self,
         a: &AssignExpr,
@@ -749,6 +769,9 @@ impl<'a> ExpressionAnalyzer<'a> {
         let rhs_ty = self.analyze(&a.value, ctx);
         self.vivifying_reference = false;
         ctx.self_ref_closure_hint = prev_self_ref_hint;
+        if let (AssignOp::Assign, Some(name)) = (a.op, target_var_name) {
+            self.note_untyped_origin(name, &a.value, &rhs_ty, ctx);
+        }
         if rhs_ty.is_never() {
             return rhs_ty;
         }

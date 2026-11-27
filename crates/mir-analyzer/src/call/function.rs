@@ -172,9 +172,7 @@ impl CallAnalyzer {
                                             .trim_end_matches("()")
                                     )
                                 } else {
-                                    crate::taint::unknown_type_reason(
-                                        ea.db, &ea.file, ea.source, &call.name, ctx,
-                                    )
+                                    crate::taint::unknown_type_reason(ea, &call.name, ctx)
                                 };
                                 (
                                     crate::taint::untraced_dynamic_call(ea.source, &call.name),

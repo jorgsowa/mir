@@ -16,7 +16,7 @@ Taint analysis finds a sink by the class of the object a method is called on, an
 - `$callback(...)` or `$class::method(...)` where the callable or class is unknown or a name chosen at runtime;
 - a function that isn't defined in the analyzed code.
 
-The message says where the type was lost, and the trace shows where the data came from. Adding the missing type (a parameter or property type, a return type, `@var` or `@global`) or the missing dependency lets the `Tainted*` checks see the call.
+The message says where the type was lost, following a variable back to the call it was assigned from or the array a `foreach` iterates, and the trace shows where the data came from. Adding the missing type (a parameter or property type, a return type, `@var` or `@global`) or the missing dependency lets the `Tainted*` checks see the call.
 
 ## Example
 

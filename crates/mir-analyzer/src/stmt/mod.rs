@@ -298,6 +298,8 @@ pub struct StatementsAnalyzer<'a> {
         Option<Arc<mir_codebase::definitions::FunctionDef>>,
     )>,
     reference_key_cache: ReferenceKeyCache,
+    /// Why each variable last assigned a mixed value has no type, for `UntracedTaint` reasons.
+    pub(crate) untyped_origins: rustc_hash::FxHashMap<mir_types::Name, String>,
 }
 
 impl<'a> StatementsAnalyzer<'a> {
@@ -344,6 +346,7 @@ impl<'a> StatementsAnalyzer<'a> {
             class_like_cache: None,
             function_cache: None,
             reference_key_cache: ReferenceKeyCache::default(),
+            untyped_origins: rustc_hash::FxHashMap::default(),
         }
     }
 
@@ -1016,6 +1019,7 @@ impl<'a> StatementsAnalyzer<'a> {
             &mut self.yielded_types,
             &mut self.taint_summary,
             &mut self.reference_key_cache,
+            &mut self.untyped_origins,
         );
         ea.strict_types = ctx.strict_types;
         ea.collect_symbols = self.collect_symbols;

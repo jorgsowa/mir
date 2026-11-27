@@ -608,6 +608,17 @@ impl<'a> StatementsAnalyzer<'a> {
             }
             // Emit ResolvedSymbol for value variable at binding position
             self.record_symbol_for_var(fe.value.span, vname, value_ty.clone());
+            if !entry.summarizing_taint {
+                let key = Name::from(vname);
+                if value_ty.is_mixed() {
+                    let ea = self.expr_analyzer(&entry);
+                    let reason =
+                        crate::taint::untyped_element_reason(&ea, &fe.expr, &arr_ty, &entry);
+                    self.untyped_origins.insert(key, reason);
+                } else {
+                    self.untyped_origins.remove(&key);
+                }
+            }
             if value_ty.is_mixed_not_template() {
                 self.issues.add(
                     Issue::new(

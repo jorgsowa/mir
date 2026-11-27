@@ -823,13 +823,7 @@ impl CallAnalyzer {
                 crate::taint::check_untraced_call(ea, ctx, &call.args, span, |ea| {
                     (
                         crate::taint::untraced_method_call(ea.source, &call.object, method_name),
-                        crate::taint::unknown_type_reason(
-                            ea.db,
-                            &ea.file,
-                            ea.source,
-                            &call.object,
-                            ctx,
-                        ),
+                        crate::taint::unknown_type_reason(ea, &call.object, ctx),
                     )
                 });
             }
