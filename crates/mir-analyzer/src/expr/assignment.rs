@@ -1493,10 +1493,20 @@ impl<'a> ExpressionAnalyzer<'a> {
                     rhs_taint | current_target_taint(&a.target, ctx, self.db, &self.file)
                 };
                 self.assign_to_target(&a.target, result_ty.clone(), ctx, expr_span);
-                if numeric_result
-                    || !union_keys_taint(&a.target, &a.value, ctx, self.db, &self.file)
-                {
+                if numeric_result {
                     apply_compound_assign_taint(&a.target, should_taint, ctx, self.db, &self.file);
+                } else if !union_keys_taint(&a.target, &a.value, ctx, self.db, &self.file) {
+                    match &a.target.kind {
+                        // Keys the array already has keep their values; any other may come from the right.
+                        ExprKind::Variable(name) => ctx.add_key_rest_taint(name, rhs_taint),
+                        _ => apply_compound_assign_taint(
+                            &a.target,
+                            should_taint,
+                            ctx,
+                            self.db,
+                            &self.file,
+                        ),
+                    }
                 }
                 if let (Some(name), Some(pre_count)) = (target_var_name, pre_lhs_consumed_count) {
                     let sym = mir_types::Name::from(name);

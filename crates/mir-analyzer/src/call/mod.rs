@@ -696,7 +696,8 @@ pub(crate) fn taint_byref_outputs(
         let written = output.whole;
         match &value.kind {
             php_ast::owned::ExprKind::Variable(name) if output.keys.is_some() => {
-                // Only some keys written: every other key keeps what it held.
+                // Only some keys written: every other key keeps what it held, plus what was added.
+                ctx.add_key_rest_taint(name.as_ref(), output.added);
                 for (key, taint) in output.keys.into_iter().flatten() {
                     ctx.write_key_taint(name.as_ref(), Some(key), taint, true);
                 }

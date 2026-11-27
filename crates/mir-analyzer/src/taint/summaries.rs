@@ -125,6 +125,30 @@ impl ReturnElements {
 /// What each key a body writes into a by-ref array parameter holds.
 pub type WrittenKeys = Vec<(mir_types::Name, Taint)>;
 
+/// A by-ref array parameter that holds its argument on exit, but for the `keys` written, each
+/// holding what is listed, and `added`, which every other key may hold as well.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OutKeys {
+    pub keys: WrittenKeys,
+    pub added: Taint,
+}
+
+impl OutKeys {
+    fn taints_mut(&mut self) -> impl Iterator<Item = &mut Taint> {
+        self.keys
+            .iter_mut()
+            .map(|(_, t)| t)
+            .chain(std::iter::once(&mut self.added))
+    }
+
+    fn taints(&self) -> impl Iterator<Item = &Taint> {
+        self.keys
+            .iter()
+            .map(|(_, t)| t)
+            .chain(std::iter::once(&self.added))
+    }
+}
+
 /// How a function or method moves taint, seen from its call sites.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TaintSummary {
@@ -170,7 +194,7 @@ pub struct TaintSummary {
     pub out_params: Vec<(usize, Taint)>,
     /// `(param, keys)`: a by-ref array parameter that holds its argument on every exit but for
     /// the listed keys, with what each holds; `None` once some exit holds anything else.
-    pub out_param_keys: Vec<(usize, Option<WrittenKeys>)>,
+    pub out_param_keys: Vec<(usize, Option<OutKeys>)>,
     /// Label slots the return value carries only as (part of) the argument
     /// itself; see [`param_parts`].
     pub return_parts: Taint,
@@ -223,9 +247,12 @@ impl TaintSummary {
         let own = Taint::param(slot);
         let keys = match ctx.key_taints(name) {
             _ if !ctx.param_parts(name).intersects(own) => None,
-            Some(keys) if keys.rest == own => Some(keys.keys.clone()),
+            Some(keys) if own.difference(keys.rest).is_empty() => Some(OutKeys {
+                keys: keys.keys.clone(),
+                added: keys.rest.difference(own),
+            }),
             Some(_) => None,
-            None => (ctx.var_taint(name) == own).then(Vec::new),
+            None => (ctx.var_taint(name) == own).then(OutKeys::default),
         };
         let held = |key: mir_types::Name| ctx.key_taint(name, key);
         match self.out_param_keys.iter_mut().find(|(p, _)| *p == slot) {
@@ -234,20 +261,22 @@ impl TaintSummary {
                 *recorded = match (recorded.take(), keys) {
                     (Some(mut old), Some(new)) => {
                         // A key the other exit leaves alone holds the argument's own element there.
-                        for (key, taint) in &mut old {
+                        for (key, taint) in &mut old.keys {
                             *taint |= new
+                                .keys
                                 .iter()
                                 .find(|(k, _)| k == key)
                                 .map_or_else(|| held(*key), |(_, t)| *t);
                         }
-                        for (key, taint) in new {
-                            if !old.iter().any(|(k, _)| *k == key) {
+                        for (key, taint) in new.keys {
+                            if !old.keys.iter().any(|(k, _)| *k == key) {
                                 let own_element = ctx
                                     .element_label_slot(slot, key)
                                     .map_or(own, |element| Taint::label(element, Taint::ALL));
-                                old.push((key, taint | own_element));
+                                old.keys.push((key, taint | own_element | old.added));
                             }
                         }
+                        old.added |= new.added;
                         Some(old)
                     }
                     _ => None,
@@ -258,11 +287,11 @@ impl TaintSummary {
 
     /// What by-ref parameter `param` holds on exit under each key it writes, when it otherwise
     /// still holds its argument.
-    pub fn out_param_keys(&self, param: usize) -> Option<&[(mir_types::Name, Taint)]> {
+    pub fn out_param_keys(&self, param: usize) -> Option<&OutKeys> {
         self.out_param_keys
             .iter()
             .find(|(p, _)| *p == param)
-            .and_then(|(_, keys)| keys.as_deref())
+            .and_then(|(_, keys)| keys.as_ref())
     }
 
     /// Taint by-ref parameter `param` holds on exit.
@@ -789,8 +818,7 @@ impl TaintSummary {
                 self.out_param_keys
                     .iter_mut()
                     .filter_map(|(_, keys)| keys.as_mut())
-                    .flatten()
-                    .map(|(_, t)| t),
+                    .flat_map(OutKeys::taints_mut),
             )
         {
             *taint = move_label(*taint);
@@ -867,8 +895,7 @@ impl TaintSummary {
                 self.out_param_keys
                     .iter_mut()
                     .filter_map(|(_, keys)| keys.as_mut())
-                    .flatten()
-                    .map(|(_, t)| t),
+                    .flat_map(OutKeys::taints_mut),
             )
         {
             *taint = taint.without_label(slot);
@@ -1216,9 +1243,8 @@ pub fn finish_summary(summary: &mut TaintSummary, ctx: &FlowState, source: &str)
             summary
                 .out_param_keys
                 .iter()
-                .filter_map(|(_, keys)| keys.as_deref())
-                .flatten()
-                .map(|(_, taint)| taint),
+                .filter_map(|(_, keys)| keys.as_ref())
+                .flat_map(OutKeys::taints),
         )
         .fold(summary.returns | summary.throws, |acc, taint| acc | *taint);
     summary.object_guards = ctx

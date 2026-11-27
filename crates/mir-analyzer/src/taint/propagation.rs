@@ -541,14 +541,17 @@ pub fn byref_output_taint(
             summary.slot_taint(slot, receiver, params, args, ctx, db, file)
         })
     };
-    let keys = summary.out_param_keys(param).map(|keys| {
-        keys.iter()
+    let out = summary.out_param_keys(param);
+    let keys = out.map(|out| {
+        out.keys
+            .iter()
             .map(|(key, taint)| (*key, resolve(*taint)))
             .collect()
     });
     Some(ByrefOutput {
         whole: resolve(summary.out_param(param)),
         keys,
+        added: out.map_or(Taint::NONE, |out| resolve(out.added)),
     })
 }
 
@@ -557,6 +560,8 @@ pub fn byref_output_taint(
 pub struct ByrefOutput {
     pub whole: Taint,
     pub keys: Option<Vec<(mir_types::Name, Taint)>>,
+    /// Taint every key the callee didn't write may hold besides its own.
+    pub added: Taint,
 }
 
 /// Strip any number of redundant parens (`((expr))` -> `expr`) — a call

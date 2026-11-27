@@ -1960,11 +1960,12 @@ impl FlowState {
         {
             return Some(*slot);
         }
-        // Out of slots, the key shares one with another key of the parameter: still apart from the rest.
-        let slot = match slots.free.is_empty() {
-            false => slots.free.remove(0),
-            true => slots.elements.iter().rev().find(|(p, ..)| *p == param)?.2,
-        };
+        // Out of slots, the key keeps the parameter's own label: sharing another key's slot would
+        // let a guard on that key clear this one.
+        if slots.free.is_empty() {
+            return None;
+        }
+        let slot = slots.free.remove(0);
         slots.elements.push((param, key, slot));
         Some(slot)
     }
@@ -2332,6 +2333,29 @@ impl FlowState {
         self.drop_param_parts(sym, added);
         remove_entry(&mut self.param_wholes, &sym);
         self.clear_value_marks(sym);
+        self.copy_taint_to_refs(name);
+    }
+
+    /// `$name |= $other` for an array of unknown keys holding `taint`: every key `$name` hasn't
+    /// written may now hold it, the keys it wrote keep their values.
+    pub fn add_key_rest_taint(&mut self, name: &str, taint: Taint) {
+        if taint.is_empty() {
+            return;
+        }
+        let sym = Name::from(name.trim_start_matches('$'));
+        if !self.tainted_keys.contains_key(&sym) {
+            let whole = self.tainted_vars.get(&sym).copied().unwrap_or_default();
+            let spread = self.param_wholes.get(&sym).copied().unwrap_or_default();
+            Arc::make_mut(&mut self.tainted_keys).insert(
+                sym,
+                KeyTaint {
+                    rest: whole,
+                    keys: Vec::new(),
+                    spread,
+                },
+            );
+        }
+        self.add_var_taint(name, taint);
         self.copy_taint_to_refs(name);
     }
 
