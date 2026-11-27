@@ -265,6 +265,7 @@ issues keep their code.
 | MIR1512  | PrivateFinalMethod            | [other/private-final-method](../other/private-final-method/) |
 | MIR1513  | NonPublicMagicMethod          | [other/non-public-magic-method](../other/non-public-magic-method/) |
 | MIR1514  | NoDiscardReturnIgnored        | [other/no-discard-return-ignored](../other/no-discard-return-ignored/) |
+| MIR1515  | AnalyzerError                 | [other/analyzer-error](../other/analyzer-error/) |
 | MIR1600  | InvalidAttribute              | [attributes/invalid-attribute](../attributes/invalid-attribute/) |
 | MIR1601  | UndefinedAttributeClass       | [attributes/undefined-attribute-class](../attributes/undefined-attribute-class/) |
 | MIR1602  | DuplicateClass                | [attributes/duplicate-class](../attributes/duplicate-class/) |

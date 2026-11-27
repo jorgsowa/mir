@@ -1192,6 +1192,9 @@ pub enum IssueKind {
         callee: String,
         message: Option<String>,
     },
+    /// The analyzer panicked on this file; its other issues are missing.
+    /// Emitted by `mir-analyzer/src/batch/run.rs`.
+    AnalyzerError { message: String },
 
     // --- Plugins --------------------------------------------------------------
     /// Raised by a registered plugin (mir-plugin). `name` is the plugin's own
@@ -1265,6 +1268,7 @@ impl IssueKind {
             | IssueKind::ReadonlyPropertyAlreadyInitialized { .. }
             | IssueKind::ParseError { .. }
             | IssueKind::CompileError { .. }
+            | IssueKind::AnalyzerError { .. }
             | IssueKind::TaintedInput { .. }
             | IssueKind::TaintedHtml
             | IssueKind::TaintedSql
@@ -1782,6 +1786,7 @@ impl IssueKind {
             IssueKind::PrivateFinalMethod { .. } => "MIR1512",
             IssueKind::NonPublicMagicMethod { .. } => "MIR1513",
             IssueKind::NoDiscardReturnIgnored { .. } => "MIR1514",
+            IssueKind::AnalyzerError { .. } => "MIR1515",
         }
     }
 
@@ -1805,7 +1810,7 @@ impl IssueKind {
             | "MIR0811" | "MIR0812" | "MIR0813" | "MIR0814" | "MIR0819" | "MIR0900" | "MIR1205"
             | "MIR1207" | "MIR1300" | "MIR1400" | "MIR1401" | "MIR1500" | "MIR1503" | "MIR1602"
             | "MIR1603" | "MIR1604" | "MIR1605" | "MIR1606" | "MIR0823" | "MIR0824" | "MIR0828"
-            | "MIR0829" | "MIR0830" | "MIR0843" | "MIR0844" => Some(Severity::Error),
+            | "MIR0829" | "MIR0830" | "MIR0843" | "MIR0844" | "MIR1515" => Some(Severity::Error),
 
             // Warnings
             "MIR0006" | "MIR0008" | "MIR0100" | "MIR0101" | "MIR0102" | "MIR0103" | "MIR0109"
@@ -2097,6 +2102,7 @@ impl IssueKind {
             IssueKind::PrivateFinalMethod { .. } => "PrivateFinalMethod",
             IssueKind::NonPublicMagicMethod { .. } => "NonPublicMagicMethod",
             IssueKind::NoDiscardReturnIgnored { .. } => "NoDiscardReturnIgnored",
+            IssueKind::AnalyzerError { .. } => "AnalyzerError",
             IssueKind::PluginIssue { .. } => "PluginIssue",
         }
     }
@@ -3032,6 +3038,9 @@ impl IssueKind {
             IssueKind::NonPublicMagicMethod { class, method } => {
                 format!("The magic method {class}::{method}() must have public visibility")
             }
+            IssueKind::AnalyzerError { message } => {
+                format!("mir failed to analyze this file ({message}); please report it")
+            }
             IssueKind::PluginIssue { message, .. } => message.clone(),
         }
     }
@@ -3861,6 +3870,7 @@ mod code_tests {
                 callee: s(),
                 message: None,
             },
+            IssueKind::AnalyzerError { message: s() },
         ]
     }
 
@@ -3918,6 +3928,6 @@ mod code_tests {
     fn one_of_each_has_every_variant() {
         // If this assertion fires after you added a new variant, also add it
         // to `one_of_each()` so the uniqueness and shape tests cover it.
-        assert_eq!(one_of_each().len(), 231);
+        assert_eq!(one_of_each().len(), 232);
     }
 }

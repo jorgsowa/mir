@@ -512,26 +512,31 @@ impl AnalysisSession {
                         parsed.source_map(),
                     );
                     let pending = db.take_pending_ref_locs();
-                    let cache_locs: Arc<[crate::cache::CachedRefLoc]> = pending
+                    let crashed = issues
                         .iter()
-                        .map(|r| (Arc::clone(&r.symbol_key), r.line, r.col_start, r.col_end))
-                        .collect();
-                    let surface = surface_hashes
-                        .get(parsed.file.as_ref())
-                        .cloned()
-                        .unwrap_or_default();
-                    cache.put(
-                        &parsed.file,
-                        h.clone(),
-                        surface,
-                        issues.as_slice().into(),
-                        cache_locs,
-                    );
-                    let class_issues = fresh_class_issues
-                        .get(&parsed.file)
-                        .cloned()
-                        .unwrap_or_else(|| Arc::from([]));
-                    cache.put_class_issues(&parsed.file, &h, class_issues);
+                        .any(|i| matches!(i.kind, mir_issues::IssueKind::AnalyzerError { .. }));
+                    if !crashed {
+                        let cache_locs: Arc<[crate::cache::CachedRefLoc]> = pending
+                            .iter()
+                            .map(|r| (Arc::clone(&r.symbol_key), r.line, r.col_start, r.col_end))
+                            .collect();
+                        let surface = surface_hashes
+                            .get(parsed.file.as_ref())
+                            .cloned()
+                            .unwrap_or_default();
+                        cache.put(
+                            &parsed.file,
+                            h.clone(),
+                            surface,
+                            issues.as_slice().into(),
+                            cache_locs,
+                        );
+                        let class_issues = fresh_class_issues
+                            .get(&parsed.file)
+                            .cloned()
+                            .unwrap_or_else(|| Arc::from([]));
+                        cache.put_class_issues(&parsed.file, &h, class_issues);
+                    }
                     if let Some(cb) = &opts.on_file_done {
                         cb();
                     }

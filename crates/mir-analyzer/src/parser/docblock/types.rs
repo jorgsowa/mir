@@ -1188,10 +1188,14 @@ thread_local! {
 
 /// Parses `s` keeping the args of every `static<...>` in it.
 pub(super) fn parse_type_string_keeping_static_args(s: &str) -> Type {
-    let previous = KEEP_STATIC_ARGS.with(|cell| cell.replace(true));
-    let ty = parse_type_string(s);
-    KEEP_STATIC_ARGS.with(|cell| cell.set(previous));
-    ty
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            KEEP_STATIC_ARGS.with(|cell| cell.set(self.0));
+        }
+    }
+    let _restore = Restore(KEEP_STATIC_ARGS.with(|cell| cell.replace(true)));
+    parse_type_string(s)
 }
 
 thread_local! {

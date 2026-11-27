@@ -103,6 +103,9 @@ impl MirPlugin for TestPlugin {
     }
 
     fn after_function_call_analysis(&self, event: &mut AfterFunctionCallAnalysisEvent<'_>) {
+        if event.function_id == "plugin_panics" {
+            panic!("test plugin panicked");
+        }
         if event.function_id == "dangerous" {
             event
                 .issues
@@ -477,4 +480,41 @@ class PluginOther { public int $count; }
         missing_ctor("PluginOther").iter().all(|i| !i.suppressed),
         "classes the plugin ignored keep their issues"
     );
+}
+
+#[test]
+fn panic_in_one_file_is_reported_and_other_files_still_analyzed() {
+    use mir_analyzer::{BatchOptions, PhpVersion};
+    setup();
+
+    let dir = crate::common::create_temp_dir("panicking-file");
+    let mut paths = Vec::new();
+    for i in 0..6 {
+        let path = dir.path().join(format!("f{i}.php"));
+        let body = if i == 0 {
+            "<?php function plugin_panics(): void {} function g(): void { plugin_panics(); }"
+        } else {
+            "<?php function h(): void { undefined_function_here(); }"
+        };
+        fs::write(&path, body).unwrap();
+        paths.push(path);
+    }
+
+    let mut session = fresh_session(PhpVersion::LATEST);
+    let result = session.analyze_paths(&paths, &BatchOptions::new().without_symbols());
+
+    let errors: Vec<_> = result
+        .issues
+        .iter()
+        .filter(|i| matches!(i.kind, IssueKind::AnalyzerError { .. }))
+        .collect();
+    assert_eq!(errors.len(), 1, "{:?}", result.issues);
+    assert!(errors[0].location.file.ends_with("f0.php"));
+    assert!(errors[0].kind.message().contains("test plugin panicked"));
+    let undefined = result
+        .issues
+        .iter()
+        .filter(|i| matches!(i.kind, IssueKind::UndefinedFunction { .. }))
+        .count();
+    assert_eq!(undefined, 5, "{:?}", result.issues);
 }
