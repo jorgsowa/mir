@@ -3807,6 +3807,8 @@ pub struct TrailStep {
     pub span: php_ast::Span,
     /// The program's own function or method whose call this step is, when it reads source data itself.
     pub callee: Option<crate::taint::CalleeRef>,
+    /// The property key `callee` writes this step's data to, when the step reads it back.
+    pub writes: Option<Name>,
 }
 
 /// How a closure literal moves taint, with the parameters its summary's labels refer to.

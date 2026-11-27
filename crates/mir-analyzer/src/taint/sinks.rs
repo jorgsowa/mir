@@ -120,6 +120,7 @@ pub fn check_call_sinks(
                     sink.issue.clone(),
                     span,
                     receiver,
+                    prop,
                     sink.kinds,
                     ctx,
                     sink.via.as_deref(),

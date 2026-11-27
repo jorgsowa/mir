@@ -9,6 +9,7 @@ pub(super) fn trail_step(expr: &Expr, source: &str) -> crate::flow_state::TrailS
         label: std::sync::Arc::from(span_text(expr.span, source)),
         span: expr.span,
         callee: None,
+        writes: None,
     }
 }
 
@@ -24,6 +25,11 @@ pub(super) fn span_text(span: php_ast::Span, source: &str) -> String {
         Some((cut, _)) => format!("{}…", &text[..cut]),
         None => text,
     }
+}
+
+/// The [`FlowState::taint_trails`] entry of a static property; no variable can have this name.
+pub fn static_prop_trail_name(fqcn: &str, prop: &str) -> mir_types::Name {
+    mir_types::Name::new(&format!("{fqcn}::${prop}"))
 }
 
 /// How `kinds` of source data reach `expr`, source first; empty when it carries none.
@@ -51,6 +57,29 @@ pub fn taint_trail(
         | ExprKind::Cast(_, inner)
         | ExprKind::Print(inner) => Some(child(inner)),
         ExprKind::Assign(a) => Some(child(&a.value)),
+        ExprKind::StaticPropertyAccess(spa) => {
+            crate::expr::assignment::resolve_static_prop_target(spa, ctx, db, file).and_then(
+                |(fqcn, prop)| {
+                    let trail = ctx.taint_trails.get(&static_prop_trail_name(&fqcn, &prop))?;
+                    let mut trail = trail.to_vec();
+                    trail.push(trail_step(expr, source));
+                    Some(trail)
+                },
+            )
+        }
+        ExprKind::PropertyAccess(pa) | ExprKind::NullsafePropertyAccess(pa) => {
+            match &unwrap_parens(&pa.object).kind {
+                ExprKind::Variable(name) => ctx
+                    .taint_trails
+                    .get(&mir_types::Name::from(name.trim_start_matches('$')))
+                    .map(|trail| {
+                        let mut trail = trail.to_vec();
+                        trail.push(trail_step(expr, source));
+                        trail
+                    }),
+                _ => None,
+            }
+        }
         ExprKind::ArrayAccess(aa) => match &aa.array.kind {
             ExprKind::Variable(name) if is_superglobal(name) => None,
             _ => Some(child(&aa.array)),
@@ -84,10 +113,17 @@ pub fn taint_trail(
     };
     match nested.filter(|trail| !trail.is_empty()) {
         Some(trail) => trail,
-        None => vec![crate::flow_state::TrailStep {
-            callee: source_reading_callee(expr, ctx, db, file),
-            ..trail_step(expr, source)
-        }],
+        None => {
+            let (callee, writes) = match property_writer(expr, ctx, db, file) {
+                Some((callee, key)) => (Some(callee), Some(key)),
+                None => (source_reading_callee(expr, ctx, db, file), None),
+            };
+            vec![crate::flow_state::TrailStep {
+                callee,
+                writes,
+                ..trail_step(expr, source)
+            }]
+        }
     }
 }
 
@@ -134,6 +170,70 @@ pub fn object_trail(
         trail.drain(1..trail.len() - (MAX_TRAIL_STEPS - 1));
     }
     trail
+}
+
+/// A method that writes source data to the property `expr` reads, with the property's key.
+fn property_writer(
+    expr: &Expr,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Option<(CalleeRef, mir_types::Name)> {
+    let (classes, key) = match &expr.kind {
+        ExprKind::PropertyAccess(pa) | ExprKind::NullsafePropertyAccess(pa) => {
+            let prop = crate::expr::helpers::extract_string_from_expr(&pa.property)?;
+            (
+                super::propagation::receiver_classes(&pa.object, ctx, db, file),
+                crate::db::taint_sources::prop_key(&prop, false),
+            )
+        }
+        ExprKind::StaticPropertyAccess(spa) => {
+            let (fqcn, prop) =
+                crate::expr::assignment::resolve_static_prop_target(spa, ctx, db, file)?;
+            (vec![fqcn], crate::db::taint_sources::prop_key(&prop, true))
+        }
+        _ => return None,
+    };
+    stored_prop_writer(&classes, key, db, file)
+}
+
+/// `receiver->prop` as a step naming the method that stored source data in it.
+fn stored_prop_step(
+    receiver: &Expr,
+    prop: mir_types::Name,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+    source: &str,
+) -> Option<crate::flow_state::TrailStep> {
+    let classes = super::propagation::receiver_classes(receiver, ctx, db, file);
+    let (callee, key) = stored_prop_writer(&classes, prop, db, file)?;
+    Some(crate::flow_state::TrailStep {
+        label: std::sync::Arc::from(format!("{}->{prop}", span_text(receiver.span, source))),
+        span: receiver.span,
+        callee: Some(callee),
+        writes: Some(key),
+    })
+}
+
+fn stored_prop_writer(
+    classes: &[std::sync::Arc<str>],
+    key: mir_types::Name,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Option<(CalleeRef, mir_types::Name)> {
+    classes.iter().find_map(|class| {
+        crate::db::taint_sources::class_property_writers(db, file, class, key)
+            .into_iter()
+            .find_map(|(owner, method)| {
+                let callee = CalleeRef::Method(
+                    std::sync::Arc::from(owner.as_str()),
+                    std::sync::Arc::from(method.as_str()),
+                );
+                callee.summary(db, file)?.prop_source_via(key)?;
+                Some((callee, key))
+            })
+    })
 }
 
 /// The program's own function or method a call runs, when its summary returns source data.
@@ -236,6 +336,30 @@ fn source_chain(callee: &CalleeRef, db: &dyn crate::db::MirDatabase, file: &str)
     })
 }
 
+/// How `callee` writes source data to property `key`, and where.
+fn prop_source_chain(
+    callee: &CalleeRef,
+    key: mir_types::Name,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Option<String> {
+    let via = callee.summary(db, file)?.prop_source_via(key)?.clone();
+    let path = match via.from.as_ref().and_then(|from| source_chain(from, db, file)) {
+        Some(inner) => format!("{inner} → {}", via.path),
+        None => via.path.to_string(),
+    };
+    let CalleeRef::Method(class, method) = callee else {
+        return Some(path);
+    };
+    let name = crate::db::find_method_respecting_precedence(
+        db,
+        crate::db::Fqcn::from_str(db, class),
+        method,
+    )
+    .map_or_else(|| method.to_string(), |(_, def)| def.name.to_string());
+    Some(format!("{path} in {class}::{name}()"))
+}
+
 impl crate::expr::ExpressionAnalyzer<'_> {
     /// How `kinds` of source data reach `value`, as issue trace steps.
     pub fn taint_trace(
@@ -257,8 +381,12 @@ impl crate::expr::ExpressionAnalyzer<'_> {
                 .iter()
                 .flat_map(|step| {
                     let inside = step.callee.as_ref().and_then(|callee| {
+                        let label = match step.writes {
+                            Some(key) => prop_source_chain(callee, key, self.db, &self.file)?,
+                            None => source_chain(callee, self.db, &self.file)?,
+                        };
                         Some(mir_issues::TaintStep {
-                            label: source_chain(callee, self.db, &self.file)?,
+                            label,
                             location: self.span_location(step.span),
                         })
                     });
@@ -299,18 +427,23 @@ impl crate::expr::ExpressionAnalyzer<'_> {
         self.emit_traced(kind, span, trace, via);
     }
 
-    /// Emit a taint issue for data a property of the object `receiver` holds reaching a sink
-    /// inside the method called on it, which `via` describes.
+    /// Emit a taint issue for data the property `prop` of the object `receiver` holds reaching
+    /// a sink inside the method called on it, which `via` describes.
+    #[allow(clippy::too_many_arguments)]
     pub fn emit_receiver_taint_via(
         &mut self,
         kind: mir_issues::IssueKind,
         span: php_ast::Span,
         receiver: &Expr,
+        prop: mir_types::Name,
         kinds: Taint,
         ctx: &FlowState,
         via: Option<&str>,
     ) {
-        let trail = object_trail(receiver, kinds, ctx, self.db, &self.file, self.source);
+        let mut trail = object_trail(receiver, kinds, ctx, self.db, &self.file, self.source);
+        if trail.is_empty() {
+            trail.extend(stored_prop_step(receiver, prop, ctx, self.db, &self.file, self.source));
+        }
         let trace = self.trace_steps(&trail);
         self.emit_traced(kind, span, trace, via);
     }

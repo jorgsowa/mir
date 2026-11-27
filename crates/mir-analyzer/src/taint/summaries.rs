@@ -53,6 +53,16 @@ pub struct SourceVia {
     pub from: Option<CalleeRef>,
 }
 
+fn source_via_of(trail: &[crate::flow_state::TrailStep]) -> Option<SourceVia> {
+    let first = trail.first()?;
+    let labels: Vec<&str> = trail.iter().map(|step| step.label.as_ref()).collect();
+    Some(SourceVia {
+        path: std::sync::Arc::from(labels.join(" → ")),
+        // A property's writer would be followed as if it returned the data.
+        from: first.callee.clone().filter(|_| first.writes.is_none()),
+    })
+}
+
 /// Taint of the key names of the array a body returns.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ReturnKeys {
@@ -130,6 +140,8 @@ pub struct TaintSummary {
     pub throws: Taint,
     /// How source data the body reads reaches its return value.
     pub source_via: Option<SourceVia>,
+    /// How source data the body reads reaches each property key it writes.
+    pub prop_source_via: Vec<(mir_types::Name, SourceVia)>,
     /// Taint written to the class's own properties, keyed like
     /// [`crate::db::taint_sources::prop_key`].
     pub prop_writes: Vec<(mir_types::Name, Taint)>,
@@ -539,6 +551,11 @@ impl TaintSummary {
         self.throws |= other.throws;
         if self.source_via.is_none() {
             self.source_via = other.source_via;
+        }
+        for (key, via) in other.prop_source_via {
+            if !self.prop_source_via.iter().any(|(k, _)| *k == key) {
+                self.prop_source_via.push((key, via));
+            }
         }
         self.return_keys = self.return_keys.combine(other.return_keys);
         self.return_element_keys = self.return_element_keys.combine(other.return_element_keys);
@@ -1072,11 +1089,27 @@ impl TaintSummary {
         if self.source_via.is_some() || trail.is_empty() {
             return;
         }
-        let labels: Vec<&str> = trail.iter().map(|step| step.label.as_ref()).collect();
-        self.source_via = Some(SourceVia {
-            path: std::sync::Arc::from(labels.join(" → ")),
-            from: trail[0].callee.clone(),
-        });
+        self.source_via = source_via_of(trail);
+    }
+
+    /// Remember how the source data written to property `key` got there, unless an earlier write did.
+    pub fn record_prop_source_via(
+        &mut self,
+        key: mir_types::Name,
+        trail: &[crate::flow_state::TrailStep],
+    ) {
+        if trail.is_empty() || self.prop_source_via.iter().any(|(k, _)| *k == key) {
+            return;
+        }
+        if let Some(via) = source_via_of(trail) {
+            self.prop_source_via.push((key, via));
+        }
+    }
+
+    pub fn prop_source_via(&self, key: mir_types::Name) -> Option<&SourceVia> {
+        self.prop_source_via
+            .iter()
+            .find_map(|(k, via)| (*k == key).then_some(via))
     }
 
     /// Taint of a call's result, given the taint of the argument bound to each parameter.

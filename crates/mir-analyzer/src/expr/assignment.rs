@@ -792,6 +792,16 @@ impl<'a> ExpressionAnalyzer<'a> {
             } else if !crate::taint::is_injection_safe_type(&rhs_ty) {
                 self.taint_summary.record_prop_write(key, rhs_taint);
             }
+            let source = rhs_taint.concrete();
+            if !source.is_empty() && self.taint_summary.prop_source_via(key).is_none() {
+                let trail = crate::taint::taint_trail(
+                    &a.value, source, ctx, self.db, &self.file, self.source,
+                );
+                if !trail.is_empty() {
+                    let trail = crate::taint::extend_trail(trail, &a.target, self.source);
+                    self.taint_summary.record_prop_source_via(key, &trail);
+                }
+            }
         }
         match a.op {
             AssignOp::Assign => {
@@ -1059,6 +1069,39 @@ impl<'a> ExpressionAnalyzer<'a> {
                                         }
                                 };
                                 ctx.set_prop_taint_through_aliases(obj_var, &prop_name, stored);
+                                // The object keeps how its first tainted property got the data.
+                                let held = stored.concrete();
+                                let obj_sym = mir_types::Name::from(obj_var);
+                                if !held.is_empty() && !ctx.taint_trails.contains_key(&obj_sym) {
+                                    let mut trail = crate::taint::taint_trail(
+                                        &a.value,
+                                        held,
+                                        ctx,
+                                        self.db,
+                                        &self.file,
+                                        self.source,
+                                    );
+                                    if trail.is_empty() {
+                                        trail = crate::taint::object_trail(
+                                            &a.value,
+                                            held,
+                                            ctx,
+                                            self.db,
+                                            &self.file,
+                                            self.source,
+                                        );
+                                    }
+                                    if !trail.is_empty() {
+                                        std::sync::Arc::make_mut(&mut ctx.taint_trails).insert(
+                                            obj_sym,
+                                            crate::taint::extend_trail(
+                                                trail,
+                                                &a.target,
+                                                self.source,
+                                            ),
+                                        );
+                                    }
+                                }
                                 if !a.by_ref {
                                     ctx.set_local_prop_taint(obj_var, &prop_name, stored);
                                     if let Some(keys) =
@@ -1126,6 +1169,9 @@ impl<'a> ExpressionAnalyzer<'a> {
                             resolve_static_prop_target(spa, ctx, self.db, &self.file)
                         {
                             ctx.set_static_prop_taint(&fqcn, &prop_name, rhs_taint);
+                            let name = crate::taint::static_prop_trail_name(&fqcn, &prop_name);
+                            std::sync::Arc::make_mut(&mut ctx.taint_trails).remove(&name);
+                            self.record_static_prop_trail(name, &a.value, &a.target, rhs_taint, ctx);
                         }
                     }
                     _ => {}
@@ -1210,6 +1256,10 @@ impl<'a> ExpressionAnalyzer<'a> {
                                 resolve_static_prop_target(spa, ctx, self.db, &self.file)
                             {
                                 ctx.taint_static_prop(&fqcn, &prop_name, rhs_taint);
+                                let name = crate::taint::static_prop_trail_name(&fqcn, &prop_name);
+                                self.record_static_prop_trail(
+                                    name, &a.value, &a.target, rhs_taint, ctx,
+                                );
                             }
                         }
                         _ => {}
@@ -1898,6 +1948,27 @@ impl<'a> ExpressionAnalyzer<'a> {
                 Severity::Error,
                 span,
             );
+        }
+    }
+
+    /// Remember how `value` got source data into a static property, unless the property already
+    /// holds an earlier write's.
+    fn record_static_prop_trail(
+        &self,
+        name: mir_types::Name,
+        value: &Expr,
+        target: &Expr,
+        taint: Taint,
+        ctx: &mut FlowState,
+    ) {
+        let source = taint.concrete();
+        if source.is_empty() || ctx.taint_trails.contains_key(&name) {
+            return;
+        }
+        let trail = crate::taint::taint_trail(value, source, ctx, self.db, &self.file, self.source);
+        if !trail.is_empty() {
+            let trail = crate::taint::extend_trail(trail, target, self.source);
+            std::sync::Arc::make_mut(&mut ctx.taint_trails).insert(name, trail);
         }
     }
 

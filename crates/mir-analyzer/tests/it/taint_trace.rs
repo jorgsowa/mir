@@ -129,3 +129,60 @@ fn trace_follows_a_constructed_object_into_its_method() {
         ]]
     );
 }
+
+#[test]
+fn trace_follows_a_local_object_property_to_its_write() {
+    let src = "<?php\nfunction page(): void {\n    $o = new stdClass();\n    $o->v = $_COOKIE['c'];\n    $copy = $o;\n    echo $copy->v;\n}\n";
+    assert_eq!(
+        traces(src),
+        vec![vec![
+            ("$_COOKIE['c']".to_string(), 4),
+            ("$o->v".to_string(), 4),
+            ("$copy".to_string(), 5),
+            ("$copy->v".to_string(), 6),
+        ]]
+    );
+}
+
+#[test]
+fn trace_names_the_method_that_stored_a_property() {
+    let src = "<?php\nclass M {\n    private string $h = '';\n    public function load(): void { $this->h = $this->read(); }\n    private function read(): string { return $_POST['h']; }\n    public function out(): void { echo $this->h; }\n}\n";
+    assert_eq!(
+        traces(src),
+        vec![vec![
+            (
+                "$_POST['h'] → $this->read() → $this->h in M::load()".to_string(),
+                6
+            ),
+            ("$this->h".to_string(), 6),
+        ]]
+    );
+}
+
+#[test]
+fn trace_names_the_method_that_stored_a_static_property() {
+    let src = "<?php\nclass Cur {\n    public static string $q = '';\n    public static function init(): void { self::$q = trim($_GET['q']); }\n}\nfunction run(): void { echo Cur::$q; }\n";
+    assert_eq!(
+        traces(src),
+        vec![vec![
+            (
+                "$_GET['q'] → trim($_GET['q']) → self::$q in Cur::init()".to_string(),
+                6
+            ),
+            ("Cur::$q".to_string(), 6),
+        ]]
+    );
+}
+
+#[test]
+fn trace_follows_a_static_property_written_in_the_same_function() {
+    let src = "<?php\nfinal class Cur { public static string $q = ''; }\nfunction page(): void {\n    Cur::$q = 'x';\n    Cur::$q .= $_GET['a'];\n    echo Cur::$q;\n}\n";
+    assert_eq!(
+        traces(src),
+        vec![vec![
+            ("$_GET['a']".to_string(), 5),
+            ("Cur::$q".to_string(), 5),
+            ("Cur::$q".to_string(), 6),
+        ]]
+    );
+}
