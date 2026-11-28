@@ -298,10 +298,8 @@ fn call_returned_part(
             let ExprKind::Identifier(method_name) = &mc.method.kind else {
                 return None;
             };
-            // A tainted object's methods return its data.
-            if !expr_taint(&mc.object, ctx, db, file).is_empty() {
-                return None;
-            }
+            // A tainted object's methods may return its data under any key.
+            let receiver = expr_taint(&mc.object, ctx, db, file);
             let method_lower = crate::util::php_ident_lowercase(method_name.as_ref());
             let recv_ty =
                 crate::expr::assignment::resolve_chained_receiver_type(&mc.object, ctx, db, file)?;
@@ -326,7 +324,7 @@ fn call_returned_part(
                     None => part,
                 });
             }
-            found
+            found.map(|keys| map_key_taint(keys, |taint| taint | receiver))
         }
         ExprKind::StaticMethodCall(smc) => {
             let (Some(resolved), ExprKind::Identifier(method_name)) =

@@ -336,6 +336,44 @@ fn callback_method(
             };
             Some((class, lower(method.as_str())))
         }
+        ExprKind::CallableCreate(c) => match &c.kind {
+            php_ast::owned::CallableCreateKind::Method { object, method }
+            | php_ast::owned::CallableCreateKind::NullsafeMethod { object, method } => {
+                let ExprKind::Identifier(method) = &method.kind else {
+                    return None;
+                };
+                let class = receiver_classes(object, ctx, db, file).into_iter().next()?;
+                Some((class, lower(method.as_ref())))
+            }
+            php_ast::owned::CallableCreateKind::StaticMethod { class, method } => {
+                let ExprKind::Identifier(method) = &method.kind else {
+                    return None;
+                };
+                let class = class.kind.resolve_name_ref(db, file)?;
+                let class = match class.as_str() {
+                    "self" | "static" => ctx.self_fqcn.as_deref()?.into(),
+                    named => std::sync::Arc::from(named),
+                };
+                Some((class, lower(method.as_ref())))
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The object a `[$object, 'name']` or `$object->name(...)` callback calls its method on.
+fn callback_receiver(callback: &Expr) -> Option<&Expr> {
+    match &unwrap_parens(callback).kind {
+        ExprKind::Array(items) => match &items[..] {
+            [target, _] => Some(target.value()),
+            _ => None,
+        },
+        ExprKind::CallableCreate(c) => match &c.kind {
+            php_ast::owned::CallableCreateKind::Method { object, .. }
+            | php_ast::owned::CallableCreateKind::NullsafeMethod { object, .. } => Some(object),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -366,7 +404,7 @@ pub(super) fn callback_result(
         });
     }
     let Some(name) = callback_function(callback, db, file) else {
-        return all;
+        return method_callback_result(callback, inputs, ctx, db, file).unwrap_or(all);
     };
     if let Some(global) = name.global_name(db, file) {
         let lower = crate::util::php_ident_lowercase(global);
@@ -404,6 +442,47 @@ pub(super) fn callback_result(
         CalleeBody::Summarized => Taint::NONE,
         _ => all,
     }
+}
+
+/// What a method callback of the program's own returns when it receives `inputs`; its
+/// property labels stand for the receiver's properties.
+fn method_callback_result(
+    callback: &Expr,
+    inputs: &[Taint],
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Option<Taint> {
+    let (class, method) = callback_method(callback, ctx, db, file)?;
+    let (owner, def) =
+        crate::db::find_method_respecting_precedence(db, crate::db::Fqcn::from_str(db, &class), &method)?;
+    if def
+        .return_type
+        .as_deref()
+        .is_some_and(|ty| ty.is_void() || is_injection_safe_type(ty))
+    {
+        return Some(Taint::NONE);
+    }
+    if CalleeBody::of(def.location.as_ref(), file) != CalleeBody::Summarized {
+        return None;
+    }
+    let summary = crate::db::method_taint_summary(db, file, &owner, &method)?;
+    let receiver = callback_receiver(callback);
+    let params = &def.params;
+    let input_for = |slot: usize| {
+        let variadic = params.get(slot).is_some_and(|p| p.is_variadic);
+        let first = inputs.get(slot).copied().unwrap_or_default();
+        match variadic {
+            true => inputs.get(slot..).unwrap_or_default().iter().fold(first, |acc, t| acc | *t),
+            false => first,
+        }
+    };
+    Some(resolve_labels(summary.returns, |slot| {
+        match summary.slot_params(slot).as_slice() {
+            [] => summary.slot_taint(slot, receiver, params, &[], ctx, db, file),
+            params => params.iter().fold(Taint::NONE, |acc, p| acc | input_for(*p)),
+        }
+    }))
 }
 
 /// Names of the parameters `callback` declares, when it is a closure or a named function.
