@@ -1901,6 +1901,7 @@ impl FlowState {
         if !taint.is_empty() {
             if let Some(keys) = Arc::make_mut(&mut self.tainted_keys).get_mut(&sym) {
                 keys.rest |= taint;
+                keys.rest_parts = keys.rest_parts.difference(taint.label_slots());
             }
         }
         add_taint(&mut self.tainted_vars, sym, taint);
@@ -2093,6 +2094,7 @@ impl FlowState {
                 .expect("checked above")
         }) {
             keys.rest = f(keys.rest);
+            keys.rest_parts = keys.rest_parts.intersection(keys.rest.label_slots());
             for (_, taint) in &mut keys.keys {
                 *taint = f(*taint);
             }
@@ -2317,12 +2319,14 @@ impl FlowState {
         } else {
             self.key_taint(name, key)
         };
+        let rest_parts = self.param_parts.get(&sym).copied().unwrap_or_default();
         let keys = Arc::make_mut(&mut self.tainted_keys)
             .entry(sym)
             .or_insert_with(|| KeyTaint {
                 rest: whole,
                 keys: Vec::new(),
                 spread: self.param_wholes.get(&sym).copied().unwrap_or_default(),
+                rest_parts,
             });
         let added = taint;
         let taint = if replace { taint } else { held | taint };
@@ -2346,12 +2350,14 @@ impl FlowState {
         if !self.tainted_keys.contains_key(&sym) {
             let whole = self.tainted_vars.get(&sym).copied().unwrap_or_default();
             let spread = self.param_wholes.get(&sym).copied().unwrap_or_default();
+            let rest_parts = self.param_parts.get(&sym).copied().unwrap_or_default();
             Arc::make_mut(&mut self.tainted_keys).insert(
                 sym,
                 KeyTaint {
                     rest: whole,
                     keys: Vec::new(),
                     spread,
+                    rest_parts,
                 },
             );
         }
@@ -2500,8 +2506,21 @@ impl FlowState {
     /// `$name[key]` passed a validation guard that makes it safe for `safe`.
     pub fn guard_element_taint(&mut self, name: &str, key: Name, safe: Taint) {
         self.seed_superglobal_keys(name);
-        let remaining = self.key_taint(name, key).without(safe);
+        // Safe for every kind, the element needs no label slot of its own to stay clean.
+        let remaining = if Taint::ALL.without(safe).is_empty() {
+            Taint::NONE
+        } else {
+            self.key_taint(name, key).without(safe)
+        };
         self.write_key_taint(name, Some(key), remaining, true);
+    }
+
+    /// [`Self::key_taint`] without relabeling a parameter's element, so no label slot is claimed.
+    pub fn raw_key_taint(&self, name: &str, key: Name) -> Taint {
+        match self.key_taints(name) {
+            Some(keys) => keys.get(key),
+            None => self.var_taint(name),
+        }
     }
 
     pub fn var_taint(&self, name: &str) -> Taint {
@@ -3991,6 +4010,9 @@ pub struct KeyTaint {
     pub keys: Vec<(Name, Taint)>,
     /// Argument label slots that, under any key, stand for that argument's element there.
     pub spread: Taint,
+    /// Argument label slots that, under a key not listed, still stand for that argument's
+    /// element there, whatever the listed keys were written with.
+    pub rest_parts: Taint,
 }
 
 impl KeyTaint {
@@ -4022,6 +4044,7 @@ impl KeyTaint {
             rest: self.rest | other.rest,
             keys: Vec::new(),
             spread,
+            rest_parts: self.rest_parts.intersection(other.rest_parts),
         };
         for (key, _) in self.keys.iter().chain(other.keys.iter()) {
             merged.set(*key, self.get(*key) | other.get(*key));
@@ -4098,6 +4121,7 @@ fn merge_key_taints(a: &FlowState, b: &FlowState) -> Arc<FxHashMap<Name, KeyTain
                 rest: ctx.var_taint(name.as_str()),
                 keys: Vec::new(),
                 spread: ctx.param_wholes(name.as_str()),
+                rest_parts: ctx.param_parts(name.as_str()),
             }),
         };
         if let (Some(mut left), Some(mut right)) = (side(a), side(b)) {

@@ -256,6 +256,7 @@ fn map_key_taint(
         rest: f(keys.rest),
         keys: keys.keys.into_iter().map(|(k, t)| (k, f(t))).collect(),
         spread: keys.spread,
+        rest_parts: Taint::NONE,
     }
 }
 
@@ -366,7 +367,7 @@ fn summary_part(summary: &TaintSummary, part: ReturnedPart) -> Option<crate::flo
         ReturnedPart::ElementKeys => summary.return_element_keys,
         ReturnedPart::Elements => {
             return match &summary.return_elements {
-                ReturnElements::Known(elements) => Some(elements.clone()),
+                ReturnElements::Known(elements) => Some((**elements).clone()),
                 _ => None,
             };
         }
@@ -471,6 +472,7 @@ fn resolve_part(
         rest,
         keys,
         spread: spread.intersection(held),
+        rest_parts: Taint::NONE,
     }
 }
 

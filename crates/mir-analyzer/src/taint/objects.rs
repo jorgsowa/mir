@@ -125,7 +125,8 @@ pub fn param_element_labels(
         Some(keys) if keys.keys.iter().any(|(k, _)| *k == key) => {
             ctx.param_parts(var).intersection(keys.spread)
         }
-        _ => ctx.param_parts(var),
+        Some(keys) => ctx.param_parts(var) | keys.rest_parts,
+        None => ctx.param_parts(var),
     };
     (0..MAX_TRACKED_PARAMS)
         .filter(|param| {

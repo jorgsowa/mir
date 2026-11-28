@@ -105,7 +105,7 @@ pub enum ReturnElements {
     /// No `return` of a value seen.
     #[default]
     Unseen,
-    Known(crate::flow_state::KeyTaint),
+    Known(Box<crate::flow_state::KeyTaint>),
     /// Some `return` gives an array whose elements aren't tracked apart.
     Unknown,
 }
@@ -305,8 +305,10 @@ impl TaintSummary {
     /// Record the per-key taint of a `return`ed array, `None` when it isn't tracked per key.
     pub fn record_return_elements(&mut self, elements: Option<crate::flow_state::KeyTaint>) {
         self.return_elements = match (std::mem::take(&mut self.return_elements), elements) {
-            (ReturnElements::Unseen, Some(new)) => ReturnElements::Known(new),
-            (ReturnElements::Known(old), Some(new)) => ReturnElements::Known(old.union(&new)),
+            (ReturnElements::Unseen, Some(new)) => ReturnElements::Known(Box::new(new)),
+            (ReturnElements::Known(old), Some(new)) => {
+                ReturnElements::Known(Box::new(old.union(&new)))
+            }
             _ => ReturnElements::Unknown,
         };
     }
@@ -1391,6 +1393,7 @@ pub fn seed_prop_labels(
                 rest: own,
                 keys: Vec::new(),
                 spread: own.label_slots(),
+                rest_parts: Taint::NONE,
             },
         );
     }

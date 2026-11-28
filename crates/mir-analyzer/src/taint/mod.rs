@@ -19,25 +19,25 @@ use crate::flow_state::FlowState;
 /// [`MAX_TRACKED_PARAMS`] label slots gets its own group of the same width: a
 /// parameter's, or a property's, guard's or array element's past the
 /// parameters, so a sanitizer applied to it is remembered per label. Slots are
-/// packed nine to a word, none straddling the two.
+/// packed nine to a word, none straddling two.
 ///
 /// Kinds that don't fit in the words ([`Taint::SQL_UNQUOTED`], [`Taint::REGEX`], [`Taint::ENV`])
 /// live in `extra`, one bit per slot, slot 0 first, each kind [`EXTRA_STRIDE`] bits apart.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
 pub struct Taint {
-    low: u128,
-    high: u128,
-    extra: u64,
+    words: [u128; WORDS],
+    extra: u128,
 }
 
 const KIND_BITS: u32 = 14;
 const KIND_MASK: u128 = (1 << KIND_BITS) - 1;
 const SLOTS_PER_WORD: u32 = 9;
-pub const MAX_TRACKED_PARAMS: usize = 17;
+const WORDS: usize = 3;
+pub const MAX_TRACKED_PARAMS: usize = WORDS * SLOTS_PER_WORD as usize - 1;
 const EXTRA_STRIDE: u32 = MAX_TRACKED_PARAMS as u32 + 1;
-const ALL_SLOTS: u64 = (1 << EXTRA_STRIDE) - 1;
+const ALL_SLOTS: u128 = (1 << EXTRA_STRIDE) - 1;
 /// Slot 0 of each extra kind.
-const EXTRA_SOURCE: u64 = 1 | 1 << EXTRA_STRIDE | 1 << (2 * EXTRA_STRIDE);
+const EXTRA_SOURCE: u128 = 1 | 1 << EXTRA_STRIDE | 1 << (2 * EXTRA_STRIDE);
 
 /// `kinds` copied into every slot of a word.
 const fn replicate_word(kinds: u128) -> u128 {
@@ -52,70 +52,80 @@ const fn replicate_word(kinds: u128) -> u128 {
 }
 
 /// The `extra` bits of every slot for the extra kinds `kinds` holds.
-const fn replicate_extra(kinds: Taint) -> u64 {
+const fn replicate_extra(kinds: Taint) -> u128 {
     (kinds.extra & EXTRA_SOURCE) * ALL_SLOTS
 }
 
 /// `kinds` in slot `slot`, the source slot being 0.
 const fn in_slot(slot: u32, kinds: Taint) -> Taint {
-    let words = kinds.low & KIND_MASK;
-    let extra = (kinds.extra & EXTRA_SOURCE) << slot;
-    if slot < SLOTS_PER_WORD {
-        Taint {
-            low: words << (slot * KIND_BITS),
-            high: 0,
-            extra,
-        }
-    } else {
-        Taint {
-            low: 0,
-            high: words << ((slot - SLOTS_PER_WORD) * KIND_BITS),
-            extra,
-        }
+    let mut words = [0; WORDS];
+    words[(slot / SLOTS_PER_WORD) as usize] =
+        (kinds.words[0] & KIND_MASK) << ((slot % SLOTS_PER_WORD) * KIND_BITS);
+    Taint {
+        words,
+        extra: (kinds.extra & EXTRA_SOURCE) << slot,
     }
 }
 
 /// Kinds held in slot `slot`, the source slot being 0.
 const fn slot_kinds(taint: Taint, slot: u32) -> Taint {
-    let low = if slot < SLOTS_PER_WORD {
-        (taint.low >> (slot * KIND_BITS)) & KIND_MASK
-    } else {
-        (taint.high >> ((slot - SLOTS_PER_WORD) * KIND_BITS)) & KIND_MASK
-    };
+    let word = taint.words[(slot / SLOTS_PER_WORD) as usize];
+    let mut words = [0; WORDS];
+    words[0] = (word >> ((slot % SLOTS_PER_WORD) * KIND_BITS)) & KIND_MASK;
     Taint {
-        low,
-        high: 0,
+        words,
         extra: (taint.extra >> slot) & EXTRA_SOURCE,
     }
 }
 
 const fn kind(bit: u32) -> Taint {
-    Taint {
-        low: 1 << bit,
-        high: 0,
-        extra: 0,
-    }
+    let mut words = [0; WORDS];
+    words[0] = 1 << bit;
+    Taint { words, extra: 0 }
 }
 
 const fn extra_kind(index: u32) -> Taint {
     Taint {
-        low: 0,
-        high: 0,
+        words: [0; WORDS],
         extra: 1 << (index * EXTRA_STRIDE),
     }
 }
 
+/// Each word of `a` combined with the same word of `b`.
+const fn zip_words(a: [u128; WORDS], b: [u128; WORDS], op: u8) -> [u128; WORDS] {
+    let mut out = [0; WORDS];
+    let mut i = 0;
+    while i < WORDS {
+        out[i] = match op {
+            0 => a[i] & b[i],
+            1 => a[i] & !b[i],
+            _ => a[i] | b[i],
+        };
+        i += 1;
+    }
+    out
+}
+
+/// Each word of `a` masked with `mask`, kept (`keep`) or cleared.
+const fn mask_words(a: [u128; WORDS], mask: u128, keep: bool) -> [u128; WORDS] {
+    let mut out = [0; WORDS];
+    let mut i = 0;
+    while i < WORDS {
+        out[i] = if keep { a[i] & mask } else { a[i] & !mask };
+        i += 1;
+    }
+    out
+}
+
 impl Taint {
     pub const NONE: Taint = Taint {
-        low: 0,
-        high: 0,
+        words: [0; WORDS],
         extra: 0,
     };
     pub const HTML: Taint = kind(0);
     /// Unsafe in SQL: [`Taint::SQL_QUOTED`] and [`Taint::SQL_UNQUOTED`]. Removing it removes both.
     pub const SQL: Taint = Taint {
-        low: 1 << 1,
-        high: 0,
+        words: kind(1).words,
         extra: 1,
     };
     /// Unsafe inside a quoted SQL literal; quote escaping (`addslashes()`) removes only this.
@@ -139,35 +149,41 @@ impl Taint {
     /// Unsafe as a process environment variable's value.
     pub const ENV: Taint = extra_kind(2);
     pub const ALL: Taint = Taint {
-        low: KIND_MASK,
-        high: 0,
+        words: {
+            let mut words = [0; WORDS];
+            words[0] = KIND_MASK;
+            words
+        },
         extra: EXTRA_SOURCE,
     };
 
     pub const fn is_empty(self) -> bool {
-        self.low == 0 && self.high == 0 && self.extra == 0
+        let mut i = 0;
+        while i < WORDS {
+            if self.words[i] != 0 {
+                return false;
+            }
+            i += 1;
+        }
+        self.extra == 0
     }
 
     pub const fn intersects(self, other: Taint) -> bool {
-        self.low & other.low != 0 || self.high & other.high != 0 || self.extra & other.extra != 0
+        !self.intersection(other).is_empty()
     }
 
     /// Remove `kinds` from the source slot and every parameter slot.
     pub const fn without(self, kinds: Taint) -> Taint {
-        let mask = replicate_word(kinds.low);
         Taint {
-            low: self.low & !mask,
-            high: self.high & !mask,
+            words: mask_words(self.words, replicate_word(kinds.words[0]), false),
             extra: self.extra & !replicate_extra(kinds),
         }
     }
 
     /// Keep only `kinds` in every slot.
     pub const fn restrict_to(self, kinds: Taint) -> Taint {
-        let mask = replicate_word(kinds.low);
         Taint {
-            low: self.low & mask,
-            high: self.high & mask,
+            words: mask_words(self.words, replicate_word(kinds.words[0]), true),
             extra: self.extra & replicate_extra(kinds),
         }
     }
@@ -185,18 +201,20 @@ impl Taint {
 
     /// Parameter labels only.
     pub const fn labels(self) -> Taint {
+        let mut words = self.words;
+        words[0] &= !KIND_MASK;
         Taint {
-            low: self.low & !KIND_MASK,
-            high: self.high,
+            words,
             extra: self.extra & !EXTRA_SOURCE,
         }
     }
 
     /// Taint from real sources only.
     pub const fn concrete(self) -> Taint {
+        let mut words = [0; WORDS];
+        words[0] = self.words[0] & KIND_MASK;
         Taint {
-            low: self.low & KIND_MASK,
-            high: 0,
+            words,
             extra: self.extra & EXTRA_SOURCE,
         }
     }
@@ -230,16 +248,14 @@ impl Taint {
 
     pub const fn intersection(self, other: Taint) -> Taint {
         Taint {
-            low: self.low & other.low,
-            high: self.high & other.high,
+            words: zip_words(self.words, other.words, 0),
             extra: self.extra & other.extra,
         }
     }
 
     pub const fn difference(self, other: Taint) -> Taint {
         Taint {
-            low: self.low & !other.low,
-            high: self.high & !other.high,
+            words: zip_words(self.words, other.words, 1),
             extra: self.extra & !other.extra,
         }
     }
@@ -254,8 +270,7 @@ impl std::ops::BitOr for Taint {
     type Output = Taint;
     fn bitor(self, rhs: Taint) -> Taint {
         Taint {
-            low: self.low | rhs.low,
-            high: self.high | rhs.high,
+            words: zip_words(self.words, rhs.words, 2),
             extra: self.extra | rhs.extra,
         }
     }
@@ -263,9 +278,7 @@ impl std::ops::BitOr for Taint {
 
 impl std::ops::BitOrAssign for Taint {
     fn bitor_assign(&mut self, rhs: Taint) {
-        self.low |= rhs.low;
-        self.high |= rhs.high;
-        self.extra |= rhs.extra;
+        *self = *self | rhs;
     }
 }
 

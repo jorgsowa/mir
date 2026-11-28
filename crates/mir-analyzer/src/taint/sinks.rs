@@ -2014,7 +2014,7 @@ pub fn clear_falsy_taint(cond: &Expr, holds: bool, ctx: &mut FlowState) {
             let Some(key) = crate::expr::assignment::literal_key_name(aa.index.as_ref()) else {
                 return;
             };
-            if !ctx.key_taint(var, key).is_empty() {
+            if !ctx.raw_key_taint(var, key).is_empty() {
                 ctx.guard_element_taint(var, key, Taint::ALL);
             }
         }

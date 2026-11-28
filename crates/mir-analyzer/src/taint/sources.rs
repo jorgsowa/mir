@@ -873,6 +873,7 @@ pub fn validated_call_keys(
                     .map(|(key, safe)| (*key, Taint::ALL.without(*safe)))
                     .collect(),
                 spread: Taint::NONE,
+                rest_parts: Taint::NONE,
             }
         })
     })

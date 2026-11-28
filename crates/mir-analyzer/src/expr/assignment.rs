@@ -390,6 +390,7 @@ pub(crate) fn returned_key_taints(
                 rest,
                 keys: Vec::new(),
                 spread,
+                rest_parts: Taint::NONE,
             })
         }
         ExprKind::FunctionCall(fc) if merge_operands(fc, db, file).is_some() => {
@@ -508,7 +509,7 @@ pub(crate) fn intersected_arg_key_taints(
         _ => None,
     };
     let mut keys = crate::flow_state::KeyTaint::default();
-    // A parameter's array keeps its whole label as spread rather than claiming a slot per key.
+    // Past the element label slots, a parameter's key keeps its whole label, marked spread.
     if let (ExprKind::Variable(name), None) = (&array.kind, &literal) {
         keys.spread = match ctx.key_taints(name) {
             Some(held) => held.spread,
@@ -518,7 +519,10 @@ pub(crate) fn intersected_arg_key_taints(
     for key in kept.iter() {
         let taint = match (&array.kind, &literal) {
             (_, Some(literal)) => literal.get(*key),
-            (ExprKind::Variable(name), None) => ctx.key_taint(name, *key),
+            (ExprKind::Variable(name), None) => {
+                let name = name.trim_start_matches('$');
+                crate::taint::param_element_labels(name, *key, ctx.key_taint(name, *key), ctx)
+            }
             _ => crate::taint::value_taint(array, ctx, db, file),
         };
         keys.set(*key, taint);
