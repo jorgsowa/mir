@@ -168,6 +168,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A write several levels down an array (`$out['#attached']['placeholders'][$id] = $value`) taints only the top-level key it is under, not the whole array, and an array a call returns keeps its keys apart when it is passed straight to another function (`run(build($input))`).
 - `$array += $other` with an array of unknown keys keeps the taint of each key `$array` already has, and only the other keys may take what `$other` holds, also when a function does it to a by-reference parameter (Drupal's `$element += $this->elementInfo->getInfo($element['#type'])`). Before, every key of `$array` took the taint of all of them.
 - A function using many keys of an array parameter no longer loses taint on some of them: once the analysis ran out of per-key labels, keys shared one, so a check on one key (`is_scalar($element['#markup'])`) cleared another (`$element['#pre_render']`). Extra keys now share the parameter's whole label instead. On WordPress this surfaces 4 findings in the REST plugins controller that follow the same flow as the reported plugin installer ones.
 - `array_intersect_key($array, $keys)` with literal keys (`['a' => true]` or `array_flip(['a'])`) keeps only the taint of those keys of `$array`, also through a function that returns it, so a tainted key it leaves out no longer reaches a sink reading a kept key.

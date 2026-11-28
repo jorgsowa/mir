@@ -164,7 +164,13 @@ fn taint_array_write_base(
             }
             _ => taint_array_write_base(&pa.object, ctx, db, file, taint),
         },
-        ExprKind::ArrayAccess(aa) => taint_array_write_base(&aa.array, ctx, db, file, taint),
+        // A write somewhere under `$a['k']` changes only what `'k'` holds.
+        ExprKind::ArrayAccess(aa) => match (&aa.array.kind, literal_key_name(aa.index.as_ref())) {
+            (ExprKind::Variable(name), Some(key)) => {
+                ctx.write_key_taint(name, Some(key), taint, false);
+            }
+            _ => taint_array_write_base(&aa.array, ctx, db, file, taint),
+        },
         ExprKind::StaticPropertyAccess(spa) => {
             if let Some((fqcn, prop_name)) = resolve_static_prop_target(spa, ctx, db, file) {
                 ctx.taint_static_prop(&fqcn, &prop_name, taint);
