@@ -171,6 +171,79 @@ pub fn param_prop_labels(var: &str, prop: mir_types::Name, taint: Taint, ctx: &F
         })
 }
 
+/// `$param['key']` reads of the parameters' arrays outside a test: an `isset()` or `empty()`, an
+/// `is_*()` check, an `instanceof` or a comparison only looks at the value.
+#[derive(Default)]
+struct ValueKeyReads {
+    params: Vec<mir_types::Name>,
+    reads: Vec<(usize, mir_types::Name)>,
+    testing: usize,
+}
+
+impl ValueKeyReads {
+    fn tested(&mut self, exprs: &[&Expr]) -> std::ops::ControlFlow<()> {
+        self.testing += 1;
+        for expr in exprs {
+            let _ = php_ast::owned::visitor::OwnedVisitor::visit_expr(self, expr);
+        }
+        self.testing -= 1;
+        std::ops::ControlFlow::Continue(())
+    }
+}
+
+impl php_ast::owned::visitor::OwnedVisitor for ValueKeyReads {
+    type Break = ();
+
+    fn visit_expr(&mut self, expr: &Expr) -> std::ops::ControlFlow<()> {
+        use php_ast::ast::BinaryOp;
+        match &expr.kind {
+            ExprKind::Isset(items) => return self.tested(&items.iter().collect::<Vec<_>>()),
+            ExprKind::Empty(inner) => return self.tested(&[inner]),
+            ExprKind::Binary(b)
+                if matches!(
+                    b.op,
+                    BinaryOp::Instanceof
+                        | BinaryOp::Identical
+                        | BinaryOp::NotIdentical
+                        | BinaryOp::Equal
+                        | BinaryOp::NotEqual
+                        | BinaryOp::Less
+                        | BinaryOp::LessOrEqual
+                        | BinaryOp::Greater
+                        | BinaryOp::GreaterOrEqual
+                ) =>
+            {
+                return self.tested(&[&b.left, &b.right]);
+            }
+            ExprKind::FunctionCall(fc)
+                if fc
+                    .name
+                    .kind
+                    .name_bare()
+                    .is_some_and(|n| n.len() > 3 && n[..3].eq_ignore_ascii_case("is_")) =>
+            {
+                let args: Vec<&Expr> = fc.args.iter().filter_map(|a| a.value()).collect();
+                return self.tested(&args);
+            }
+            ExprKind::ArrayAccess(aa) if self.testing == 0 => {
+                if let (ExprKind::Variable(name), Some(key)) = (
+                    &aa.array.kind,
+                    crate::expr::assignment::literal_key_name(aa.index.as_ref()),
+                ) {
+                    let name = name.trim_start_matches('$');
+                    if let Some(param) = self.params.iter().position(|p| p.as_str() == name) {
+                        if !self.reads.contains(&(param, key)) {
+                            self.reads.push((param, key));
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        crate::recursion::walk_expr(self, expr)
+    }
+}
+
 /// Hand the label slots parameters and `$this`'s properties leave free to the
 /// parameters the body proves objects (with `instanceof`, or a callee's).
 pub fn seed_object_guards(
@@ -202,6 +275,16 @@ pub fn seed_object_guards(
             (!free.is_empty()).then(|| free.remove(0))
         }))
         .collect();
+    let mut values = ValueKeyReads {
+        params: params[..tracked]
+            .iter()
+            .map(|p| mir_types::Name::new(p.name.trim_start_matches('$')))
+            .collect(),
+        ..ValueKeyReads::default()
+    };
+    for stmt in body {
+        let _ = php_ast::owned::visitor::OwnedVisitor::visit_stmt(&mut values, stmt);
+    }
     ctx.object_guard_slots = Some(std::sync::Arc::new(std::sync::Mutex::new(
         crate::flow_state::ObjectGuardSlots {
             free,
@@ -209,6 +292,7 @@ pub fn seed_object_guards(
             keys: Vec::new(),
             elements: Vec::new(),
             props: Vec::new(),
+            reserved: values.reads,
         },
     )));
 }

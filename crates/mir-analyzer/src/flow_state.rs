@@ -321,6 +321,8 @@ pub struct ObjectGuardSlots {
     pub elements: Vec<(usize, Name, usize)>,
     /// `(param, prop, slot)` standing for a property of a parameter's object.
     pub props: Vec<(usize, Name, usize)>,
+    /// `(param, key)`: elements the body reads as values, which other keys may not crowd out.
+    pub reserved: Vec<(usize, Name)>,
 }
 
 /// Pending write locations of one variable. Almost always exactly one, so
@@ -1963,7 +1965,13 @@ impl FlowState {
         }
         // Out of slots, the key keeps the parameter's own label: sharing another key's slot would
         // let a guard on that key clear this one.
-        if slots.free.is_empty() {
+        let waiting = slots
+            .reserved
+            .iter()
+            .filter(|(p, k)| !slots.elements.iter().any(|(ep, ek, _)| ep == p && ek == k))
+            .count();
+        let reserved = slots.reserved.contains(&(param, key));
+        if slots.free.is_empty() || (!reserved && slots.free.len() <= waiting) {
             return None;
         }
         let slot = slots.free.remove(0);
