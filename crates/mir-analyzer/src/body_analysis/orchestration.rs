@@ -16,7 +16,7 @@ impl<'a> BodyAnalyzer<'a> {
                 self.analyze_bodies_inner(program, file.clone(), source, source_map)
             })
         }));
-        analyzed.unwrap_or_else(|payload| (vec![analyzer_error(file, payload)], Vec::new()))
+        analyzed.unwrap_or_else(|payload| (vec![crate::diagnostics::analyzer_error(file, payload)], Vec::new()))
     }
 
     fn analyze_bodies_inner(
@@ -193,7 +193,7 @@ impl<'a> BodyAnalyzer<'a> {
                 )
             })
         }));
-        analyzed.unwrap_or_else(|payload| vec![analyzer_error(file, payload)])
+        analyzed.unwrap_or_else(|payload| vec![crate::diagnostics::analyzer_error(file, payload)])
     }
 
     fn analyze_bodies_typed_inner(
@@ -558,29 +558,4 @@ fn then_branch_diverges(stmt: &php_ast::owned::Stmt) -> bool {
             .any(|s| matches!(s.kind, StmtKind::Throw(_) | StmtKind::Return(_))),
         _ => false,
     }
-}
-
-/// Turns a panic in one file's analysis into an issue on that file. Salsa
-/// cancellation still unwinds; a panic propagated from another thread's query
-/// is reported here too, since this file's result depends on it.
-fn analyzer_error(file: Arc<str>, payload: Box<dyn std::any::Any + Send>) -> Issue {
-    if let Some(cancelled) = payload.downcast_ref::<salsa::Cancelled>() {
-        if !matches!(cancelled, salsa::Cancelled::PropagatedPanic) {
-            std::panic::resume_unwind(payload);
-        }
-    }
-    let message = payload
-        .downcast_ref::<&str>()
-        .map(|s| s.to_string())
-        .or_else(|| payload.downcast_ref::<String>().cloned())
-        .or_else(|| {
-            payload
-                .downcast_ref::<salsa::Cancelled>()
-                .map(|c| c.to_string())
-        })
-        .unwrap_or_else(|| "panic".to_string());
-    Issue::new(
-        mir_issues::IssueKind::AnalyzerError { message },
-        mir_types::Location::new(file, 1, 1, 0, 0),
-    )
 }

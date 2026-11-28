@@ -460,7 +460,11 @@ impl<'a> ClassAnalyzer<'a> {
                     analyzed_files: Arc::clone(analyzed_files),
                     sources: Arc::clone(sources),
                 };
-                Some(analyzer.def_issues(def))
+                let file = def.file().cloned().unwrap_or_else(|| Arc::from(""));
+                Some(
+                    crate::diagnostics::catch_file_panic(&file, || analyzer.def_issues(def))
+                        .unwrap_or_else(|issue| vec![*issue]),
+                )
             })
             .collect();
 

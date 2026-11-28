@@ -105,8 +105,8 @@ const MIN_PARALLEL_FILES: usize = 4;
 /// Stages `files` on dedicated analysis threads, each with its own clone of
 /// the frozen `db`, pulling paths from a shared cursor (rust-analyzer's
 /// cache-priming shape). Output keeps `files` order. `None` when `cancel`
-/// fired. The first panic on any worker, a salsa [`Cancelled`] included,
-/// stops the rest and is re-raised unchanged on the caller.
+/// fired. A salsa [`Cancelled`] on any worker stops the rest and is re-raised
+/// unchanged on the caller; any other panic skips only the file it hit.
 fn stage_in_parallel<T: Send>(
     db: &MirDbStorage,
     files: &[Arc<str>],
@@ -126,9 +126,14 @@ fn stage_in_parallel<T: Send>(
             if cancel.is_cancelled() {
                 return None;
             }
-            analyzed.extend(crate::indexing::with_active_cancel(cancel, || {
-                stage(db, path)
+            let staged = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                crate::indexing::with_active_cancel(cancel, || stage(db, path))
             }));
+            match staged {
+                Ok(staged) => analyzed.extend(staged),
+                Err(payload) if payload.is::<Cancelled>() => std::panic::resume_unwind(payload),
+                Err(_) => {}
+            }
         }
         return Some(analyzed);
     }
@@ -151,6 +156,7 @@ fn stage_in_parallel<T: Send>(
         let staged = || crate::indexing::with_active_cancel(cancel, || stage(&db, path));
         match std::panic::catch_unwind(AssertUnwindSafe(staged)) {
             Ok(staged) => *slots[i].lock().unwrap() = staged,
+            Err(payload) if !payload.is::<Cancelled>() => {}
             Err(payload) => {
                 stop.store(true, Ordering::Relaxed);
                 panic.lock().unwrap().get_or_insert(payload);
@@ -1595,7 +1601,7 @@ mod tests {
     }
 
     #[test]
-    fn worker_panic_stops_the_pass_and_reaches_the_caller() {
+    fn worker_cancellation_stops_the_pass_and_reaches_the_caller() {
         use std::sync::atomic::{AtomicUsize, Ordering};
 
         let files: Vec<Arc<str>> = (0..4000).map(|i| Arc::from(format!("f{i}.php"))).collect();
@@ -1604,7 +1610,7 @@ mod tests {
         let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| {
             stage_in_parallel::<()>(&db, &files, &IndexCancel::new(), true, |_, _| {
                 if started.fetch_add(1, Ordering::Relaxed) == 2 {
-                    std::panic::resume_unwind(Box::new("worker boom"));
+                    std::panic::resume_unwind(Box::new(Cancelled::PendingWrite));
                 }
                 std::thread::sleep(std::time::Duration::from_micros(200));
                 None
@@ -1612,10 +1618,27 @@ mod tests {
         }));
 
         let Err(payload) = outcome else {
-            panic!("panic must reach the caller");
+            panic!("cancellation must reach the caller");
         };
-        assert_eq!(payload.downcast_ref::<&str>(), Some(&"worker boom"));
+        assert!(payload.is::<Cancelled>());
         assert!(started.load(Ordering::Relaxed) < files.len());
+    }
+
+    #[test]
+    fn worker_panic_skips_only_its_file() {
+        for parallel in [true, false] {
+            let files: Vec<Arc<str>> = (0..64).map(|i| Arc::from(format!("f{i}.php"))).collect();
+            let db = MirDbStorage::default();
+            let staged = stage_in_parallel(&db, &files, &IndexCancel::new(), parallel, |_, path| {
+                if path.as_ref() == "f7.php" {
+                    std::panic::resume_unwind(Box::new("worker boom"));
+                }
+                Some(path.clone())
+            })
+            .expect("a panic doesn't cancel the pass");
+            assert_eq!(staged.len(), files.len() - 1);
+            assert!(!staged.iter().any(|p| p.as_ref() == "f7.php"));
+        }
     }
 
     #[test]

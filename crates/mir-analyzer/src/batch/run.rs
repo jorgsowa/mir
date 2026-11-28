@@ -16,12 +16,14 @@ impl AnalysisSession {
         let _t_stubs = _t0.elapsed();
 
         // ---- Read files in parallel ----------------------------------
-        let parsed_files: Vec<ParsedProjectFile> = paths
+        let read: Vec<Result<ParsedProjectFile, Box<Issue>>> = paths
             .par_iter()
             .filter_map(|path| match crate::read_php_source(path) {
                 Ok(src) => {
-                    let file = Arc::from(path.to_string_lossy().as_ref());
-                    Some(ParsedProjectFile::new(file, Arc::from(src), php_version))
+                    let file: Arc<str> = Arc::from(path.to_string_lossy().as_ref());
+                    Some(crate::diagnostics::catch_file_panic(&file, || {
+                        ParsedProjectFile::new(file.clone(), Arc::from(src), php_version)
+                    }))
                 }
                 Err(e) => {
                     eprintln!("Cannot read {}: {}", path.display(), e);
@@ -29,6 +31,13 @@ impl AnalysisSession {
                 }
             })
             .collect();
+        let mut parsed_files: Vec<ParsedProjectFile> = Vec::with_capacity(read.len());
+        for file in read {
+            match file {
+                Ok(parsed) => parsed_files.push(parsed),
+                Err(issue) => all_issues.push(*issue),
+            }
+        }
         let _t_read = _t0.elapsed();
         self.db.salsa.set_batch_asts(
             parsed_files
@@ -118,21 +127,28 @@ impl AnalysisSession {
                         }
                     }
                 }
-                let skip_cache = crate::parser::parse_errors_block_cache(parsed.errors());
-                let mut all_issues: Vec<Issue> = crate::parser::parse_error_issues(
-                    &parsed.file,
-                    parsed.source(),
-                    parsed.parsed.get(),
-                    php_version,
-                );
-                let collector = crate::collector::DefinitionCollector::new_for_slice(
-                    parsed.file.clone(),
-                    parsed.source(),
-                    parsed.source_map(),
-                )
-                .with_target_version(php_version);
-                let (mut slice, collector_issues) = collector.collect_slice(parsed.owned());
-                all_issues.extend(collector_issues);
+                let mut skip_cache = crate::parser::parse_errors_block_cache(parsed.errors());
+                let collected = crate::diagnostics::catch_file_panic(&parsed.file, || {
+                    let mut issues: Vec<Issue> = crate::parser::parse_error_issues(
+                        &parsed.file,
+                        parsed.source(),
+                        parsed.parsed.get(),
+                        php_version,
+                    );
+                    let collector = crate::collector::DefinitionCollector::new_for_slice(
+                        parsed.file.clone(),
+                        parsed.source(),
+                        parsed.source_map(),
+                    )
+                    .with_target_version(php_version);
+                    let (slice, collector_issues) = collector.collect_slice(parsed.owned());
+                    issues.extend(collector_issues);
+                    (slice, issues)
+                });
+                let (mut slice, all_issues) = collected.unwrap_or_else(|issue| {
+                    skip_cache = true;
+                    (Default::default(), vec![*issue])
+                });
                 mir_codebase::definitions::deduplicate_params_in_slice(&mut slice);
                 let defs = FileDefinitions {
                     slice: Arc::new(slice),
@@ -512,8 +528,13 @@ impl AnalysisSession {
                         parsed.source_map(),
                     );
                     let pending = db.take_pending_ref_locs();
+                    let class_issues = fresh_class_issues
+                        .get(&parsed.file)
+                        .cloned()
+                        .unwrap_or_else(|| Arc::from([]));
                     let crashed = issues
                         .iter()
+                        .chain(class_issues.iter())
                         .any(|i| matches!(i.kind, mir_issues::IssueKind::AnalyzerError { .. }));
                     if !crashed {
                         let cache_locs: Arc<[crate::cache::CachedRefLoc]> = pending
@@ -531,10 +552,6 @@ impl AnalysisSession {
                             issues.as_slice().into(),
                             cache_locs,
                         );
-                        let class_issues = fresh_class_issues
-                            .get(&parsed.file)
-                            .cloned()
-                            .unwrap_or_else(|| Arc::from([]));
                         cache.put_class_issues(&parsed.file, &h, class_issues);
                     }
                     if let Some(cb) = &opts.on_file_done {
@@ -595,12 +612,20 @@ impl AnalysisSession {
                 .filter(|p| !files_with_incomplete_ast.contains(&p.file))
                 .map_with(self.db.snapshot_db(), |db, parsed| {
                     let driver = BodyAnalyzer::new(&*db as &dyn MirDatabase, php_version);
-                    let output = driver.run_after_class_like_plugins(
-                        parsed.owned(),
-                        &parsed.file,
-                        parsed.source(),
-                        parsed.source_map(),
-                    );
+                    let output = crate::diagnostics::catch_file_panic(&parsed.file, || {
+                        driver.run_after_class_like_plugins(
+                            parsed.owned(),
+                            &parsed.file,
+                            parsed.source(),
+                            parsed.source_map(),
+                        )
+                    })
+                    .unwrap_or_else(|issue| {
+                        crate::body_analysis::class_like_plugins::ClassLikePluginOutput {
+                            issues: vec![*issue],
+                            ..Default::default()
+                        }
+                    });
                     (parsed.file.clone(), output)
                 })
                 .collect();

@@ -114,6 +114,9 @@ impl MirPlugin for TestPlugin {
     }
 
     fn after_class_like_analysis(&self, event: &mut AfterClassLikeAnalysisEvent<'_>) {
+        if event.fqcn == "PluginPanicsOnClass" {
+            panic!("class hook panicked");
+        }
         if !event.fqcn.starts_with("PluginFlagged") {
             return;
         }
@@ -517,4 +520,32 @@ fn panic_in_one_file_is_reported_and_other_files_still_analyzed() {
         .filter(|i| matches!(i.kind, IssueKind::UndefinedFunction { .. }))
         .count();
     assert_eq!(undefined, 5, "{:?}", result.issues);
+}
+
+#[test]
+fn panic_in_a_class_hook_is_reported_on_its_file() {
+    use mir_analyzer::{BatchOptions, PhpVersion};
+    setup();
+
+    let dir = crate::common::create_temp_dir("panicking-class-hook");
+    let panicking = dir.path().join("a.php");
+    let other = dir.path().join("b.php");
+    fs::write(&panicking, "<?php class PluginPanicsOnClass {}").unwrap();
+    fs::write(&other, "<?php function h(): void { undefined_function_there(); }").unwrap();
+
+    let mut session = fresh_session(PhpVersion::LATEST);
+    let result = session.analyze_paths(&[panicking, other], &BatchOptions::new().without_symbols());
+
+    let errors: Vec<_> = result
+        .issues
+        .iter()
+        .filter(|i| matches!(i.kind, IssueKind::AnalyzerError { .. }))
+        .collect();
+    assert_eq!(errors.len(), 1, "{:?}", result.issues);
+    assert!(errors[0].location.file.ends_with("a.php"));
+    assert!(errors[0].kind.message().contains("class hook panicked"));
+    assert!(result
+        .issues
+        .iter()
+        .any(|i| matches!(i.kind, IssueKind::UndefinedFunction { .. })));
 }

@@ -1167,6 +1167,40 @@ pub(crate) fn emit_unused_variables(
     }
 }
 
+/// Turns a panic in one file's analysis into an issue on that file. Salsa
+/// cancellation still unwinds; a panic propagated from another thread's query
+/// is reported here too, since this file's result depends on it.
+pub(crate) fn analyzer_error(file: std::sync::Arc<str>, payload: Box<dyn std::any::Any + Send>) -> mir_issues::Issue {
+    if let Some(cancelled) = payload.downcast_ref::<salsa::Cancelled>() {
+        if !matches!(cancelled, salsa::Cancelled::PropagatedPanic) {
+            std::panic::resume_unwind(payload);
+        }
+    }
+    let message = payload
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| payload.downcast_ref::<String>().cloned())
+        .or_else(|| {
+            payload
+                .downcast_ref::<salsa::Cancelled>()
+                .map(|c| c.to_string())
+        })
+        .unwrap_or_else(|| "panic".to_string());
+    mir_issues::Issue::new(
+        mir_issues::IssueKind::AnalyzerError { message },
+        mir_types::Location::new(file, 1, 1, 0, 0),
+    )
+}
+
+/// Runs `f` for `file`, turning a panic into an [`analyzer_error`] issue.
+pub(crate) fn catch_file_panic<T>(
+    file: &std::sync::Arc<str>,
+    f: impl FnOnce() -> T,
+) -> Result<T, Box<mir_issues::Issue>> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .map_err(|payload| Box::new(analyzer_error(file.clone(), payload)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::is_view_template_path;
