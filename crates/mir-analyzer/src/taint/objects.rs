@@ -225,6 +225,26 @@ impl php_ast::owned::visitor::OwnedVisitor for ValueKeyReads {
                 let args: Vec<&Expr> = fc.args.iter().filter_map(|a| a.value()).collect();
                 return self.tested(&args);
             }
+            // `Element::children($param)`: the body reads the parameter's child elements.
+            ExprKind::StaticMethodCall(smc)
+                if matches!(&smc.method.kind, ExprKind::Identifier(m)
+                    if m.eq_ignore_ascii_case("children") || m.eq_ignore_ascii_case("getVisibleChildren"))
+                    && smc.class.kind.name_bare().is_some_and(|c| c.ends_with("Element")) =>
+            {
+                let param = smc.args.first().and_then(|a| a.value()).and_then(|v| match &v.kind {
+                    ExprKind::Variable(name) => {
+                        let name = name.trim_start_matches('$');
+                        self.params.iter().position(|p| p.as_str() == name)
+                    }
+                    _ => None,
+                });
+                if let Some(param) = param {
+                    let key = crate::frameworks::drupal::children_key();
+                    if !self.reads.contains(&(param, key)) {
+                        self.reads.push((param, key));
+                    }
+                }
+            }
             ExprKind::ArrayAccess(aa) if self.testing == 0 => {
                 if let (ExprKind::Variable(name), Some(key)) = (
                     &aa.array.kind,

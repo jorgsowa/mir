@@ -3870,17 +3870,21 @@ pub struct TrailStep {
     pub writes: Option<Name>,
 }
 
-/// The literal values a variable may hold: `One` of `values`, or a `List` of only those.
+/// The literal values a variable may hold: `One` of `values`, or a `List` of only those. A
+/// Drupal render array's `ChildKey`, or a list of them (`ChildKeys`), never starts with `#`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LiteralValues {
     One(Arc<[Name]>),
     List(Arc<[Name]>),
+    ChildKey,
+    ChildKeys,
 }
 
 impl LiteralValues {
-    fn values(&self) -> &Arc<[Name]> {
+    fn values(&self) -> &[Name] {
         match self {
             LiteralValues::One(values) | LiteralValues::List(values) => values,
+            LiteralValues::ChildKey | LiteralValues::ChildKeys => &[],
         }
     }
 
@@ -3888,6 +3892,7 @@ impl LiteralValues {
         match self {
             LiteralValues::One(_) => LiteralValues::One(values),
             LiteralValues::List(_) => LiteralValues::List(values),
+            other => other.clone(),
         }
     }
 }

@@ -923,6 +923,21 @@ fn local_prop_element_taint(
     Some(held | stored | expr_taint(&pa.object, ctx, db, file))
 }
 
+/// Taint of the child elements of render array `$n`: its keys that don't start with `#`.
+pub fn child_elements_taint(n: &str, ctx: &FlowState) -> Taint {
+    let (listed, rest) = match ctx.key_taints(n) {
+        Some(keys) => (
+            keys.keys
+                .iter()
+                .filter(|(key, _)| crate::frameworks::drupal::is_child_key(key.as_str()))
+                .fold(Taint::NONE, |acc, (_, taint)| acc | *taint),
+            keys.rest,
+        ),
+        None => (Taint::NONE, ctx.var_taint(n)),
+    };
+    listed | param_element_labels(n, crate::frameworks::drupal::children_key(), rest, ctx)
+}
+
 /// Taint of `$n[key]` for a literal `key`.
 fn variable_key_taint(
     n: &str,
@@ -1048,6 +1063,11 @@ fn own_expr_taint(
                 crate::expr::assignment::literal_key_name(aa.index.as_ref()),
             ) {
                 variable_key_taint(name.trim_start_matches('$'), key, ctx, db)
+            } else if let (ExprKind::Variable(name), true) = (
+                &aa.array.kind,
+                crate::frameworks::drupal::is_child_key_var(aa.index.as_ref(), ctx),
+            ) {
+                child_elements_taint(name.trim_start_matches('$'), ctx)
             } else if let (ExprKind::Variable(name), Some(keys)) = (
                 &aa.array.kind,
                 crate::expr::assignment::one_of_literal_keys(aa.index.as_ref(), ctx),

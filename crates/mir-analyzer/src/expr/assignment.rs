@@ -218,7 +218,7 @@ pub(crate) fn literal_list_values(
                 .get(&mir_types::Name::from(name.trim_start_matches('$')))?
             {
                 crate::flow_state::LiteralValues::List(values) => Some(values.clone()),
-                crate::flow_state::LiteralValues::One(_) => None,
+                _ => None,
             }
         }
         _ => None,
@@ -241,7 +241,7 @@ pub(crate) fn one_of_literal_keys(
         .get(&mir_types::Name::from(name.trim_start_matches('$')))?
     {
         crate::flow_state::LiteralValues::One(values) => Some(values.clone()),
-        crate::flow_state::LiteralValues::List(_) => None,
+        _ => None,
     }
 }
 
@@ -1075,10 +1075,17 @@ impl<'a> ExpressionAnalyzer<'a> {
                     ExprKind::Variable(name) => {
                         ctx.invalidate_prop_refined_receiver(name);
                         if !a.by_ref {
-                            if let Some(values) = literal_list_values(&a.value, ctx) {
+                            let literal = match literal_list_values(&a.value, ctx) {
+                                Some(values) => Some(crate::flow_state::LiteralValues::List(values)),
+                                None => crate::frameworks::drupal::lists_child_keys(
+                                    &a.value, ctx, self.db, &self.file,
+                                )
+                                .then_some(crate::flow_state::LiteralValues::ChildKeys),
+                            };
+                            if let Some(literal) = literal {
                                 std::sync::Arc::make_mut(&mut ctx.literal_values).insert(
                                     mir_types::Name::from(name.trim_start_matches('$')),
-                                    crate::flow_state::LiteralValues::List(values),
+                                    literal,
                                 );
                             }
                         }

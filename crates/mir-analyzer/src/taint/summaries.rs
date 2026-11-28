@@ -1538,6 +1538,9 @@ pub(super) fn arg_element_taint(
     db: &dyn crate::db::MirDatabase,
     file: &str,
 ) -> Taint {
+    if key == crate::frameworks::drupal::children_key() {
+        return arg_children_taint(arg, ctx, db, file);
+    }
     match &unwrap_parens(arg).kind {
         ExprKind::Array(elements)
             if elements
@@ -1562,6 +1565,37 @@ pub(super) fn arg_element_taint(
         }
         _ => match crate::expr::assignment::value_key_taints(arg, ctx, db, file) {
             Some(keys) => keys.get(key),
+            None => value_taint(arg, ctx, db, file),
+        },
+    }
+}
+
+/// Taint of the child elements of the render array `arg` passes: its keys that don't start with `#`.
+fn arg_children_taint(
+    arg: &Expr,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Taint {
+    use crate::frameworks::drupal::is_child_key;
+    match &unwrap_parens(arg).kind {
+        ExprKind::Array(elements) => elements
+            .iter()
+            .filter(|el| match &el.key {
+                None => true,
+                Some(key) => crate::expr::assignment::literal_key_name(Some(key))
+                    .is_none_or(|name| is_child_key(name.as_str())),
+            })
+            .fold(Taint::NONE, |acc, el| acc | value_taint(el.value(), ctx, db, file)),
+        ExprKind::Variable(name) => {
+            super::propagation::child_elements_taint(name.trim_start_matches('$'), ctx)
+        }
+        _ => match crate::expr::assignment::value_key_taints(arg, ctx, db, file) {
+            Some(keys) => keys
+                .keys
+                .iter()
+                .filter(|(key, _)| is_child_key(key.as_str()))
+                .fold(keys.rest, |acc, (_, taint)| acc | *taint),
             None => value_taint(arg, ctx, db, file),
         },
     }

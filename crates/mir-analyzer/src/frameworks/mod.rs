@@ -10,6 +10,7 @@ use crate::db::MirDatabase;
 
 pub(crate) mod container;
 pub(crate) mod controller_access;
+pub(crate) mod drupal;
 pub(crate) mod laravel;
 pub(crate) mod wordpress;
 
