@@ -4044,7 +4044,9 @@ impl KeyTaint {
             rest: self.rest | other.rest,
             keys: Vec::new(),
             spread,
-            rest_parts: self.rest_parts.intersection(other.rest_parts),
+            rest_parts: self.rest_parts.intersection(other.rest_parts)
+                | self.rest_parts.difference(other.rest.label_slots())
+                | other.rest_parts.difference(self.rest.label_slots()),
         };
         for (key, _) in self.keys.iter().chain(other.keys.iter()) {
             merged.set(*key, self.get(*key) | other.get(*key));
