@@ -17,11 +17,22 @@ use crate::parser::type_from_hint_owned;
 /// trailing variadic parameter so the arity checker does not emit
 /// `TooManyArguments` for such functions.
 pub(crate) fn stmts_use_func_get_args(stmts: &[php_ast::owned::Stmt]) -> bool {
+    finds_arg_reads(stmts, true)
+}
+
+/// Whether the body reads its arguments through `func_get_args()` or `func_get_arg()`.
+pub(crate) fn stmts_read_func_args(stmts: &[php_ast::owned::Stmt]) -> bool {
+    finds_arg_reads(stmts, false)
+}
+
+fn finds_arg_reads(stmts: &[php_ast::owned::Stmt], with_count: bool) -> bool {
     use php_ast::owned::visitor::OwnedVisitor;
     use php_ast::owned::{Expr, ExprKind, Stmt, StmtKind};
     use std::ops::ControlFlow;
 
-    struct Finder;
+    struct Finder {
+        with_count: bool,
+    }
 
     impl OwnedVisitor for Finder {
         type Break = ();
@@ -40,10 +51,11 @@ pub(crate) fn stmts_use_func_get_args(stmts: &[php_ast::owned::Stmt]) -> bool {
         fn visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
             match &expr.kind {
                 ExprKind::FunctionCall(call)
-                    if matches!(
-                        crate::ast_ext::NameBareExt::name_bare(&call.name.kind),
-                        Some("func_get_args" | "func_get_arg" | "func_num_args")
-                    ) =>
+                    if match crate::ast_ext::NameBareExt::name_bare(&call.name.kind) {
+                        Some("func_get_args" | "func_get_arg") => true,
+                        Some("func_num_args") => self.with_count,
+                        _ => false,
+                    } =>
                 {
                     ControlFlow::Break(())
                 }
@@ -55,7 +67,7 @@ pub(crate) fn stmts_use_func_get_args(stmts: &[php_ast::owned::Stmt]) -> bool {
         }
     }
 
-    let mut finder = Finder;
+    let mut finder = Finder { with_count };
     stmts.iter().any(|s| finder.visit_stmt(s).is_break())
 }
 

@@ -229,15 +229,23 @@ impl php_ast::owned::visitor::OwnedVisitor for ValueKeyReads {
             ExprKind::StaticMethodCall(smc)
                 if matches!(&smc.method.kind, ExprKind::Identifier(m)
                     if m.eq_ignore_ascii_case("children") || m.eq_ignore_ascii_case("getVisibleChildren"))
-                    && smc.class.kind.name_bare().is_some_and(|c| c.ends_with("Element")) =>
+                    && smc
+                        .class
+                        .kind
+                        .name_bare()
+                        .is_some_and(|c| c.ends_with("Element")) =>
             {
-                let param = smc.args.first().and_then(|a| a.value()).and_then(|v| match &v.kind {
-                    ExprKind::Variable(name) => {
-                        let name = name.trim_start_matches('$');
-                        self.params.iter().position(|p| p.as_str() == name)
-                    }
-                    _ => None,
-                });
+                let param = smc
+                    .args
+                    .first()
+                    .and_then(|a| a.value())
+                    .and_then(|v| match &v.kind {
+                        ExprKind::Variable(name) => {
+                            let name = name.trim_start_matches('$');
+                            self.params.iter().position(|p| p.as_str() == name)
+                        }
+                        _ => None,
+                    });
                 if let Some(param) = param {
                     let key = crate::frameworks::drupal::children_key();
                     if !self.reads.contains(&(param, key)) {
@@ -1363,6 +1371,40 @@ pub fn class_property_taint(
             acc | crate::db::method_taint_summary(db, from, owner.as_str(), method.as_str())
                 .map_or(Taint::NONE, |s| s.prop_write(key))
         })
+}
+
+/// `f(...func_get_args())` passes the body's own parameters on by position, each its own argument.
+pub fn forwarded_args<'a>(
+    args: &'a [php_ast::owned::Arg],
+    ctx: &FlowState,
+) -> std::borrow::Cow<'a, [php_ast::owned::Arg]> {
+    use php_ast::owned::{Arg, ArgKind};
+    let forwards = |a: &Arg| {
+        a.unpack()
+            && a.value().is_some_and(|v| {
+                matches!(&unwrap_parens(v).kind, ExprKind::FunctionCall(fc)
+                    if crate::ast_ext::NameBareExt::name_bare(&fc.name.kind)
+                        .is_some_and(|n| n.eq_ignore_ascii_case("func_get_args")))
+            })
+    };
+    if !ctx.summarizing_taint || !args.iter().any(forwards) {
+        return std::borrow::Cow::Borrowed(args);
+    }
+    let mut out = Vec::with_capacity(args.len() + ctx.param_slots.len());
+    for arg in args {
+        if !forwards(arg) {
+            out.push(arg.clone());
+            continue;
+        }
+        for name in ctx.param_slots.iter() {
+            let value = Expr {
+                kind: ExprKind::Variable(name.as_str().into()),
+                span: arg.span,
+            };
+            out.push(Arg::new(None, ArgKind::Value(value), arg.span));
+        }
+    }
+    std::borrow::Cow::Owned(out)
 }
 
 /// Expressions passed for declared parameter `index`, including a spread that may cover it.

@@ -505,7 +505,9 @@ pub(crate) fn intersected_arg_key_taints(
     let array = args[0].value()?;
     let kept = listed_keys(args[1].value()?, ctx, db, file)?;
     let literal = match &array.kind {
-        ExprKind::Array(elements) => Some(array_literal_key_taints(elements, false, ctx, db, file)?),
+        ExprKind::Array(elements) => {
+            Some(array_literal_key_taints(elements, false, ctx, db, file)?)
+        }
         _ => None,
     };
     let mut keys = crate::flow_state::KeyTaint::default();
@@ -513,7 +515,10 @@ pub(crate) fn intersected_arg_key_taints(
     if let (ExprKind::Variable(name), None) = (&array.kind, &literal) {
         keys.spread = match ctx.key_taints(name) {
             Some(held) => held.spread,
-            None => ctx.var_taint(name).label_slots().intersection(ctx.param_wholes(name)),
+            None => ctx
+                .var_taint(name)
+                .label_slots()
+                .intersection(ctx.param_wholes(name)),
         };
     }
     for key in kept.iter() {
@@ -970,7 +975,12 @@ impl<'a> ExpressionAnalyzer<'a> {
             let source = rhs_taint.concrete();
             if !source.is_empty() && self.taint_summary.prop_source_via(key).is_none() {
                 let trail = crate::taint::taint_trail(
-                    &a.value, source, ctx, self.db, &self.file, self.source,
+                    &a.value,
+                    source,
+                    ctx,
+                    self.db,
+                    &self.file,
+                    self.source,
                 );
                 if !trail.is_empty() {
                     let trail = crate::taint::extend_trail(trail, &a.target, self.source);
@@ -1076,7 +1086,9 @@ impl<'a> ExpressionAnalyzer<'a> {
                         ctx.invalidate_prop_refined_receiver(name);
                         if !a.by_ref {
                             let literal = match literal_list_values(&a.value, ctx) {
-                                Some(values) => Some(crate::flow_state::LiteralValues::List(values)),
+                                Some(values) => {
+                                    Some(crate::flow_state::LiteralValues::List(values))
+                                }
                                 None => crate::frameworks::drupal::lists_child_keys(
                                     &a.value, ctx, self.db, &self.file,
                                 )
@@ -1164,6 +1176,24 @@ impl<'a> ExpressionAnalyzer<'a> {
                             crate::taint::assigned_closure(value, ctx, self.db, &self.file);
                         if let Some(closure) = closure.filter(|_| !a.by_ref) {
                             ctx.bind_closure(name.as_ref(), closure);
+                        }
+                        if let ExprKind::Array(elements) = &value.kind {
+                            for el in elements.iter() {
+                                let Some(key) = el.key.as_ref().and_then(|k| match &k.kind {
+                                    ExprKind::String(s) => Some(s.as_str().to_string()),
+                                    ExprKind::Int(i) => Some(i.to_string()),
+                                    _ => None,
+                                }) else {
+                                    continue;
+                                };
+                                let el_value = crate::taint::unwrap_parens(el.value());
+                                if let Some(closure) = crate::taint::assigned_closure(
+                                    el_value, ctx, self.db, &self.file,
+                                ) {
+                                    let key = crate::flow_state::element_closure_key(name, &key);
+                                    ctx.bind_closure(key.as_str(), closure);
+                                }
+                            }
                         }
                         match &value.kind {
                             ExprKind::New(new) => {
@@ -1361,7 +1391,9 @@ impl<'a> ExpressionAnalyzer<'a> {
                             ctx.set_static_prop_taint(&fqcn, &prop_name, rhs_taint);
                             let name = crate::taint::static_prop_trail_name(&fqcn, &prop_name);
                             std::sync::Arc::make_mut(&mut ctx.taint_trails).remove(&name);
-                            self.record_static_prop_trail(name, &a.value, &a.target, rhs_taint, ctx);
+                            self.record_static_prop_trail(
+                                name, &a.value, &a.target, rhs_taint, ctx,
+                            );
                         }
                     }
                     _ => {}

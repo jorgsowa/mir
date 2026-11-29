@@ -982,14 +982,11 @@ impl<'a> ExpressionAnalyzer<'a> {
         propagate_readonly_prop_refinements(self.db, ctx, &mut arrow_ctx);
         // Arrow functions auto-capture every outer variable by value (no
         // explicit `use()` list), so taint on any of them must carry over too.
-        arrow_ctx.tainted_vars = ctx.tainted_vars.clone();
-        for param in af.params.iter() {
-            arrow_ctx.set_var_taint(param.name.as_str().unwrap_or(""), crate::taint::Taint::NONE);
-        }
+        // Captured labels move past the parameters' slots, so the body records its own sinks.
+        let (_, arrow_captures) = crate::taint::seed_arrow_labels(af, ctx, &mut arrow_ctx);
         arrow_ctx.closures = ctx.closures.clone();
         arrow_ctx.summarizing_taint = ctx.summarizing_taint;
-        let summary = crate::taint::arrow_summary(af, ctx, self.db, &self.file);
-        ctx.record_closure(expr_span.start, summary);
+        let mut summary = crate::taint::arrow_summary(af, ctx, self.db, &self.file);
         let this_sym = mir_types::Name::from("this");
         if std::mem::take(&mut ctx.rebound_closure_this) && !af.is_static {
             arrow_ctx.set_unknown_this();
@@ -1072,7 +1069,15 @@ impl<'a> ExpressionAnalyzer<'a> {
             seed_route_action_params(&af.params, &mut arrow_ctx);
         }
         let outer_yields = self.yielded_types.len();
+        let outer_summary = std::mem::take(&mut *self.taint_summary);
         let inferred_return = self.analyze(&af.body, &mut arrow_ctx);
+        let inner_summary = std::mem::replace(&mut *self.taint_summary, outer_summary);
+        summary.summary.param_sinks = self.taint_summary.absorb_arrow_body(
+            &inner_summary,
+            summary.params.len(),
+            &arrow_captures,
+        );
+        ctx.record_closure(expr_span.start, summary);
         // The body shares the enclosing analyzer, so its yields belong to the arrow function.
         let arrow_yields: Vec<_> = self.yielded_types.drain(outer_yields..).collect();
         let inferred_return = if arrow_yields.is_empty() {

@@ -41,18 +41,35 @@ pub(super) fn callee_closure(
                 .cloned()
                 .unwrap_or_else(|| std::sync::Arc::new(arrow_summary(af, ctx, db, file))),
         ),
+        ExprKind::ArrayAccess(aa) => {
+            let ExprKind::Variable(array) = &unwrap_parens(&aa.array).kind else {
+                return None;
+            };
+            let key = match &unwrap_parens(aa.index.as_ref()?).kind {
+                ExprKind::String(s) => s.as_str().to_string(),
+                ExprKind::Int(i) => i.to_string(),
+                _ => return None,
+            };
+            ctx.closures
+                .by_var
+                .get(&crate::flow_state::element_closure_key(array, &key))
+                .cloned()
+        }
         ExprKind::PropertyAccess(pa) => {
             let ExprKind::Variable(object) = &pa.object.kind else {
                 return None;
             };
             let prop = crate::expr::helpers::extract_string_from_expr(&pa.property)?;
+            let object = object.trim_start_matches('$');
             ctx.closures
                 .by_var
-                .get(&crate::flow_state::prop_closure_key(
-                    object.trim_start_matches('$'),
-                    &prop,
-                ))
+                .get(&crate::flow_state::prop_closure_key(object, &prop))
                 .cloned()
+                .or_else(|| {
+                    (object == "this")
+                        .then(|| class_prop_closure(&prop, ctx, db, file))
+                        .flatten()
+                })
         }
         _ => None,
     }
@@ -134,9 +151,175 @@ pub fn assigned_closure(
             .get(&mir_types::Name::from(source.trim_start_matches('$')))
             .cloned(),
         ExprKind::PropertyAccess(_) => callee_closure(value, ctx, db, file),
-        ExprKind::CallableCreate(_) => callable_summary(value, db, file),
+        ExprKind::CallableCreate(_) => callable_summary(value, db, file)
+            .or_else(|| method_callable_summary(value, ctx, db, file)),
+        ExprKind::FunctionCall(_) | ExprKind::MethodCall(_) | ExprKind::StaticMethodCall(_) => {
+            returned_closure(value, ctx, db, file)
+        }
         _ => None,
     }
+}
+
+/// Whether a declared return type can be a closure.
+fn may_return_closure(ty: Option<&mir_types::Type>) -> bool {
+    ty.is_some_and(|ty| {
+        ty.types.iter().any(|a| match a {
+            mir_types::Atomic::TClosure { .. } | mir_types::Atomic::TCallable { .. } => true,
+            mir_types::Atomic::TNamedObject { fqcn, .. } => fqcn
+                .as_ref()
+                .trim_start_matches('\\')
+                .eq_ignore_ascii_case("Closure"),
+            _ => false,
+        })
+    })
+}
+
+/// The closure a call of the program's own function or method returns, by its summary; only
+/// callees declaring a closure or callable return type are asked.
+fn returned_closure(
+    call: &Expr,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Option<std::sync::Arc<crate::flow_state::ClosureSummary>> {
+    if !db.taint_analysis() {
+        return None;
+    }
+    let summary = match &call.kind {
+        ExprKind::FunctionCall(fc) => {
+            let name = fc.name.kind.function_ref(db, file)?;
+            let (_, func) = name.find(db, file)?;
+            if !may_return_closure(func.return_type.as_deref()) {
+                return None;
+            }
+            crate::db::function_taint_summary(db, file, func.fqn.as_ref())?
+        }
+        ExprKind::MethodCall(mc) => {
+            let ExprKind::Identifier(method) = &mc.method.kind else {
+                return None;
+            };
+            let method = crate::util::php_ident_lowercase(method.as_ref());
+            let class = match &unwrap_parens(&mc.object).kind {
+                ExprKind::New(new) => {
+                    std::sync::Arc::from(new.class.kind.resolve_name_ref(db, file)?)
+                }
+                _ => receiver_classes(&mc.object, ctx, db, file)
+                    .into_iter()
+                    .next()?,
+            };
+            let here = crate::db::Fqcn::from_str(db, &class);
+            let (owner, def) = crate::db::find_method_in_chain(db, here, &method)?;
+            if !may_return_closure(def.return_type.as_deref()) {
+                return None;
+            }
+            crate::db::method_taint_summary(db, file, owner.as_ref(), &method)?
+        }
+        ExprKind::StaticMethodCall(smc) => {
+            let ExprKind::Identifier(method) = &smc.method.kind else {
+                return None;
+            };
+            let method = crate::util::php_ident_lowercase(method.as_ref());
+            let class = smc.class.kind.resolve_name_ref(db, file)?;
+            let class = match class.as_str() {
+                "self" | "static" => ctx.self_fqcn.as_deref()?.to_string(),
+                named => named.to_string(),
+            };
+            let here = crate::db::Fqcn::from_str(db, &class);
+            let (owner, def) = crate::db::find_method_in_chain(db, here, &method)?;
+            if !may_return_closure(def.return_type.as_deref()) {
+                return None;
+            }
+            crate::db::method_taint_summary(db, file, owner.as_ref(), &method)?
+        }
+        _ => return None,
+    };
+    summary.return_closure.as_ref().map(HeldClosure::to_closure)
+}
+
+/// The closure another method of the class leaves in `$this->prop`.
+fn class_prop_closure(
+    prop: &str,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Option<std::sync::Arc<crate::flow_state::ClosureSummary>> {
+    if !db.taint_analysis() {
+        return None;
+    }
+    let class = ctx.self_fqcn.as_deref()?;
+    let key = crate::db::taint_sources::prop_key(prop, false);
+    let mut held: Option<HeldClosure> = None;
+    for (owner, method) in
+        crate::db::taint_sources::class_property_any_writers(db, file, class, key)
+    {
+        let Some(summary) =
+            crate::db::method_taint_summary(db, file, owner.as_str(), method.as_str())
+        else {
+            continue;
+        };
+        for (_, closure) in summary
+            .prop_closures
+            .iter()
+            .filter(|(p, _)| p.as_str() == prop)
+        {
+            match &mut held {
+                Some(existing) => existing.absorb(closure.clone()),
+                None => held = Some(closure.clone()),
+            }
+        }
+    }
+    held.map(|h| h.to_closure())
+}
+
+/// The summary of a first-class callable of a method (`$object->name(...)`), laid out like a
+/// closure's; flows through the receiver's properties are left out.
+fn method_callable_summary(
+    callable: &Expr,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Option<std::sync::Arc<crate::flow_state::ClosureSummary>> {
+    if !db.taint_analysis() {
+        return None;
+    }
+    let (class, method) = callback_method(callable, ctx, db, file)?;
+    let here = crate::db::Fqcn::from_str(db, &class);
+    let (_, def) = crate::db::find_method_in_chain(db, here, &method)?;
+    let params = named_params(&def.params);
+    let mut summary = TaintSummary::default();
+    if let Some(inferred) = crate::db::method_param_sinks(db, file, &class, &method) {
+        let returns = inferred.returns;
+        summary.returns = (0..params.len().min(MAX_TRACKED_PARAMS))
+            .fold(returns.concrete(), |acc, slot| {
+                acc | Taint::label(slot, returns.param_kinds(slot))
+            });
+        summary.param_sinks = inferred
+            .param_sinks
+            .iter()
+            .filter(|sink| inferred.prop_label(sink.param).is_none())
+            .flat_map(|sink| {
+                inferred
+                    .slot_params(sink.param)
+                    .into_iter()
+                    .filter(|param| *param < params.len())
+                    .map(|param| ParamSink {
+                        param,
+                        ..sink.clone()
+                    })
+            })
+            .collect();
+    }
+    summary
+        .param_sinks
+        .extend(annotated_param_sinks(&def.params, &def.taint_sink_params));
+    Some(std::sync::Arc::new(crate::flow_state::ClosureSummary {
+        params: params
+            .iter()
+            .map(|p| (mir_types::Name::new(p.name.as_ref()), p.is_variadic))
+            .collect(),
+        summary,
+        captures: Vec::new(),
+    }))
 }
 
 /// The taint a captured variable carries inside a closure: its source taint,
@@ -175,6 +358,28 @@ pub fn arrow_summary(
     db: &dyn crate::db::MirDatabase,
     file: &str,
 ) -> crate::flow_state::ClosureSummary {
+    let mut body_ctx = ctx.clone();
+    for param in af.params.iter() {
+        body_ctx.set_var(param.name.as_str().unwrap_or(""), mir_types::Type::mixed());
+    }
+    let (params, captures) = seed_arrow_labels(af, ctx, &mut body_ctx);
+    crate::flow_state::ClosureSummary {
+        params,
+        summary: TaintSummary {
+            returns: expr_taint(&af.body, &body_ctx, db, file),
+            ..TaintSummary::default()
+        },
+        captures,
+    }
+}
+
+/// Label an arrow function's parameters in `body_ctx`, and move what the variables it reads
+/// from the enclosing body carry into the slots past them; returns the parameters and captures.
+pub fn seed_arrow_labels(
+    af: &php_ast::owned::ArrowFunctionExpr,
+    ctx: &FlowState,
+    body_ctx: &mut FlowState,
+) -> (Vec<(mir_types::Name, bool)>, Vec<Taint>) {
     let params: Vec<(mir_types::Name, bool)> = af
         .params
         .iter()
@@ -185,16 +390,7 @@ pub fn arrow_summary(
             )
         })
         .collect();
-    let mut body_ctx = ctx.clone();
-    for (name, _) in &params {
-        body_ctx.set_var(name.as_str(), mir_types::Type::mixed());
-    }
-    label_params(&mut body_ctx, params.iter().map(|(n, _)| n.as_str()));
-    for (name, taint) in std::sync::Arc::make_mut(&mut body_ctx.tainted_vars).iter_mut() {
-        if !params.iter().any(|(p, _)| p == name) {
-            *taint = taint.concrete();
-        }
-    }
+    label_params(body_ctx, params.iter().map(|(n, _)| n.as_str()));
     let mut reads = VariableReads(Vec::new());
     let _ = php_ast::owned::visitor::OwnedVisitor::visit_expr(&mut reads, &af.body);
     let mut captures = Vec::new();
@@ -203,18 +399,9 @@ pub fn arrow_summary(
             continue;
         }
         let taint = captured_taint(ctx.var_taint(name.as_str()), params.len(), &mut captures);
-        if !taint.is_empty() {
-            std::sync::Arc::make_mut(&mut body_ctx.tainted_vars).insert(name, taint);
-        }
+        body_ctx.set_var_taint(name.as_str(), taint);
     }
-    crate::flow_state::ClosureSummary {
-        params,
-        summary: TaintSummary {
-            returns: expr_taint(&af.body, &body_ctx, db, file),
-            ..TaintSummary::default()
-        },
-        captures,
-    }
+    (params, captures)
 }
 
 /// Expressions passed for a closure's parameter `index`.
@@ -342,7 +529,12 @@ fn callback_method(
                 let ExprKind::Identifier(method) = &method.kind else {
                     return None;
                 };
-                let class = receiver_classes(object, ctx, db, file).into_iter().next()?;
+                let class = match &unwrap_parens(object).kind {
+                    ExprKind::New(new) => {
+                        std::sync::Arc::from(new.class.kind.resolve_name_ref(db, file)?)
+                    }
+                    _ => receiver_classes(object, ctx, db, file).into_iter().next()?,
+                };
                 Some((class, lower(method.as_ref())))
             }
             php_ast::owned::CallableCreateKind::StaticMethod { class, method } => {
@@ -454,8 +646,11 @@ fn method_callback_result(
     file: &str,
 ) -> Option<Taint> {
     let (class, method) = callback_method(callback, ctx, db, file)?;
-    let (owner, def) =
-        crate::db::find_method_respecting_precedence(db, crate::db::Fqcn::from_str(db, &class), &method)?;
+    let (owner, def) = crate::db::find_method_respecting_precedence(
+        db,
+        crate::db::Fqcn::from_str(db, &class),
+        &method,
+    )?;
     if def
         .return_type
         .as_deref()
@@ -473,14 +668,20 @@ fn method_callback_result(
         let variadic = params.get(slot).is_some_and(|p| p.is_variadic);
         let first = inputs.get(slot).copied().unwrap_or_default();
         match variadic {
-            true => inputs.get(slot..).unwrap_or_default().iter().fold(first, |acc, t| acc | *t),
+            true => inputs
+                .get(slot..)
+                .unwrap_or_default()
+                .iter()
+                .fold(first, |acc, t| acc | *t),
             false => first,
         }
     };
     Some(resolve_labels(summary.returns, |slot| {
         match summary.slot_params(slot).as_slice() {
             [] => summary.slot_taint(slot, receiver, params, &[], ctx, db, file),
-            params => params.iter().fold(Taint::NONE, |acc, p| acc | input_for(*p)),
+            params => params
+                .iter()
+                .fold(Taint::NONE, |acc, p| acc | input_for(*p)),
         }
     }))
 }
@@ -670,6 +871,40 @@ pub fn check_callback_sinks(
     let Some(callback) = args.get(callback_index).and_then(|a| a.value()) else {
         return;
     };
+    let Some((closure, param_sinks)) = callback_param_sinks(ea, callback, ctx) else {
+        return;
+    };
+    let mut emitted: Vec<mir_issues::IssueKind> = Vec::new();
+    for sink in &param_sinks {
+        if let Some(captured) = closure.as_ref().and_then(|c| c.capture(sink.param)) {
+            ea.taint_summary
+                .record_param_sinks(captured, sink.kinds, &sink.issue);
+            continue;
+        }
+        let Some(value) = input_args.get(sink.param).copied().flatten() else {
+            continue;
+        };
+        let taint = expr_taint(value, ctx, ea.db, &ea.file);
+        ea.taint_summary
+            .record_param_sinks(taint, sink.kinds, &sink.issue);
+        if taint.concrete().intersects(sink.kinds) && !emitted.contains(&sink.issue) {
+            emitted.push(sink.issue.clone());
+            ea.emit_taint(sink.issue.clone(), span, value, sink.kinds, ctx);
+        }
+    }
+}
+
+/// The sinks inside the callable `callback` evaluates to, by its parameter position, with its
+/// closure summary when it is a closure.
+#[allow(clippy::type_complexity)]
+fn callback_param_sinks(
+    ea: &crate::expr::ExpressionAnalyzer<'_>,
+    callback: &Expr,
+    ctx: &FlowState,
+) -> Option<(
+    Option<std::sync::Arc<crate::flow_state::ClosureSummary>>,
+    Vec<ParamSink>,
+)> {
     let closure = callee_closure(callback, ctx, ea.db, &ea.file);
     let param_sinks = match &closure {
         Some(closure) => closure.summary.param_sinks.clone(),
@@ -711,26 +946,86 @@ pub fn check_callback_sinks(
                 }
                 sinks
             } else {
-                return;
+                return None;
             }
         }
     };
+    Some((closure, param_sinks))
+}
+
+/// The parameter of the summarized body `callee` names, while it still holds its argument.
+fn summarized_param_index(callee: &Expr, ctx: &FlowState) -> Option<usize> {
+    if !ctx.summarizing_taint {
+        return None;
+    }
+    let ExprKind::Variable(name) = &unwrap_parens(callee).kind else {
+        return None;
+    };
+    let name = name.trim_start_matches('$');
+    let index = ctx.param_slots.iter().position(|p| p.as_str() == name)?;
+    (!ctx.var_taint(name).param_kinds(index).is_empty()).then_some(index)
+}
+
+/// Report data a callee hands to a callable argument it calls, through the closure's sinks.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn check_param_call_sinks(
+    ea: &mut crate::expr::ExpressionAnalyzer<'_>,
+    ctx: &FlowState,
+    callee: &TaintSummary,
+    params: &[mir_codebase::DeclaredParam],
+    args: &[php_ast::owned::Arg],
+    receiver: Option<&Expr>,
+    span: php_ast::Span,
+) {
     let mut emitted: Vec<mir_issues::IssueKind> = Vec::new();
-    for sink in &param_sinks {
-        if let Some(captured) = closure.as_ref().and_then(|c| c.capture(sink.param)) {
-            ea.taint_summary
-                .record_param_sinks(captured, sink.kinds, &sink.issue);
-            continue;
-        }
-        let Some(value) = input_args.get(sink.param).copied().flatten() else {
-            continue;
-        };
-        let taint = expr_taint(value, ctx, ea.db, &ea.file);
-        ea.taint_summary
-            .record_param_sinks(taint, sink.kinds, &sink.issue);
-        if taint.concrete().intersects(sink.kinds) && !emitted.contains(&sink.issue) {
-            emitted.push(sink.issue.clone());
-            ea.emit_taint(sink.issue.clone(), span, value, sink.kinds, ctx);
+    for call in &callee.param_calls {
+        let resolved: Vec<Taint> = call
+            .args
+            .iter()
+            .map(|taint| {
+                resolve_labels(*taint, |slot| {
+                    callee.slot_taint(slot, receiver, params, args, ctx, ea.db, &ea.file)
+                })
+            })
+            .collect();
+        for callback in param_arg_exprs(params, args, call.param) {
+            if let Some(param) = summarized_param_index(callback, ctx) {
+                ea.taint_summary.record_param_call(param, resolved.clone());
+                continue;
+            }
+            let Some((closure, sinks)) = callback_param_sinks(ea, callback, ctx) else {
+                continue;
+            };
+            for sink in &sinks {
+                if closure
+                    .as_ref()
+                    .is_some_and(|c| c.capture(sink.param).is_some())
+                {
+                    continue;
+                }
+                let Some(taint) = resolved.get(sink.param).copied() else {
+                    continue;
+                };
+                ea.taint_summary
+                    .record_param_sinks(taint, sink.kinds, &sink.issue);
+                if !taint.concrete().intersects(sink.kinds) || emitted.contains(&sink.issue) {
+                    continue;
+                }
+                emitted.push(sink.issue.clone());
+                // Point the trace at the argument the data came in through.
+                let value = (0..MAX_TRACKED_PARAMS)
+                    .filter(|slot| !call.args[sink.param].param_kinds(*slot).is_empty())
+                    .flat_map(|slot| {
+                        callee.slot_args(slot, params, args, &[], ctx, ea.db, &ea.file)
+                    })
+                    .find(|value| {
+                        expr_taint(value, ctx, ea.db, &ea.file)
+                            .concrete()
+                            .intersects(sink.kinds)
+                    })
+                    .unwrap_or(callback);
+                ea.emit_taint(sink.issue.clone(), span, value, sink.kinds, ctx);
+            }
         }
     }
 }
@@ -744,6 +1039,17 @@ pub fn check_closure_call_sinks(
     span: php_ast::Span,
 ) {
     let Some(closure) = callee_closure(callee, ctx, ea.db, &ea.file) else {
+        if let Some(param) = summarized_param_index(callee, ctx) {
+            let taints = args
+                .iter()
+                .take_while(|a| a.name.is_none() && !a.unpack())
+                .map(|a| {
+                    a.value()
+                        .map_or(Taint::NONE, |v| expr_taint(v, ctx, ea.db, &ea.file))
+                })
+                .collect();
+            ea.taint_summary.record_param_call(param, taints);
+        }
         return;
     };
     let mut emitted: Vec<mir_issues::IssueKind> = Vec::new();

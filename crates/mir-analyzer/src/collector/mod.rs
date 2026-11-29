@@ -32,7 +32,7 @@ mod r#enum;
 pub(crate) use mutation_free::{expr_has_visible_side_effect, has_visible_side_effect};
 pub(crate) use r#enum::{enum_case_value_key, php_value_type_name};
 pub(crate) use resolution::fill_self_static_parent;
-mod function;
+pub(crate) mod function;
 mod global_writes;
 mod interface;
 mod literal_types;

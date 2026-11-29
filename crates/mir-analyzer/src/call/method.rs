@@ -566,19 +566,30 @@ impl CallAnalyzer {
             None => ea.analyze(&call.object, ctx),
         };
 
+        let literal_method;
         let method_name = match &call.method.kind {
             ExprKind::Identifier(name) => name.as_ref(),
             _ => {
                 crate::taint::check_callable_target(ea, &call.method, ctx, span);
                 let name_ty = ea.analyze(&call.method, ctx);
-                ea.check_dynamic_member_name(&name_ty, true, call.method.span);
-                ea.record_dynamic_member_access(&obj_ty, call.method.span);
-                // Analyze arguments so variables used in them are marked as consumed.
-                for arg in &call.args {
-                    let Some(value) = arg.value() else { continue };
-                    ea.analyze(value, ctx);
+                // `$m = 'query'; $db->$m($sql)` calls that one method.
+                let literal = match name_ty.types.as_slice() {
+                    [Atomic::TLiteralString(name)] if is_identifier(name) => Some(name.clone()),
+                    _ => None,
+                };
+                if let Some(name) = literal {
+                    literal_method = name;
+                    &*literal_method
+                } else {
+                    ea.check_dynamic_member_name(&name_ty, true, call.method.span);
+                    ea.record_dynamic_member_access(&obj_ty, call.method.span);
+                    // Analyze arguments so variables used in them are marked as consumed.
+                    for arg in &call.args {
+                        let Some(value) = arg.value() else { continue };
+                        ea.analyze(value, ctx);
+                    }
+                    return Type::mixed();
                 }
-                return Type::mixed();
             }
         };
 
@@ -2569,4 +2580,13 @@ pub(crate) fn check_receiver_sinks(
             break;
         }
     }
+}
+
+/// A name a method can be declared with.
+fn is_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c == '_' || c.is_ascii_alphabetic() || !c.is_ascii())
+        && chars.all(|c| c == '_' || c.is_ascii_alphanumeric() || !c.is_ascii())
 }

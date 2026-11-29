@@ -2229,16 +2229,15 @@ impl FlowState {
         if self.closures.by_var.is_empty() {
             return;
         }
-        let prefix = format!("{sym}->");
-        if self
-            .closures
-            .by_var
-            .keys()
-            .any(|key| *key == sym || key.as_str().starts_with(&prefix))
-        {
+        let prop = format!("{sym}->");
+        let element = format!("{sym}[");
+        let held = |key: &Name| {
+            *key == sym || key.as_str().starts_with(&prop) || key.as_str().starts_with(&element)
+        };
+        if self.closures.by_var.keys().any(held) {
             Arc::make_mut(&mut self.closures)
                 .by_var
-                .retain(|key, _| *key != sym && !key.as_str().starts_with(&prefix));
+                .retain(|key, _| !held(key));
         }
     }
 
@@ -3545,7 +3544,8 @@ impl FlowState {
         }
 
         result.tainted_keys = merge_key_taints(&if_ctx, &else_ctx);
-        result.literal_values = merge_literal_values(&if_ctx.literal_values, &else_ctx.literal_values);
+        result.literal_values =
+            merge_literal_values(&if_ctx.literal_values, &else_ctx.literal_values);
         result.key_tracking = merge_key_tracking(&if_ctx.key_tracking, &else_ctx.key_tracking);
         result.closures = merge_closures(&if_ctx.closures, &else_ctx.closures);
         for branch in [&else_ctx, &if_ctx] {
@@ -3940,6 +3940,11 @@ impl ClosureSummary {
         slot.checked_sub(self.params.len())
             .and_then(|index| self.captures.get(index).copied())
     }
+}
+
+/// The `by_var` key of a closure held under a literal key of an array variable.
+pub fn element_closure_key(array: &str, key: &str) -> Name {
+    Name::from(format!("{}[{key}]", array.trim_start_matches('$')).as_str())
 }
 
 /// The `by_var` key of a closure held in a property; no variable name contains `->`.

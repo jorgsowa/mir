@@ -27,6 +27,64 @@ pub struct ParamSink {
     pub(super) at: Option<php_ast::Span>,
 }
 
+/// A closure a summary hands out, by the sinks its parameters reach.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldClosure {
+    pub params: Vec<(mir_types::Name, bool)>,
+    pub sinks: Vec<ParamSink>,
+}
+
+impl HeldClosure {
+    /// What `closure` does with its own parameters; `None` when none reaches a sink.
+    pub fn of(closure: &crate::flow_state::ClosureSummary) -> Option<HeldClosure> {
+        let sinks: Vec<ParamSink> = closure
+            .summary
+            .param_sinks
+            .iter()
+            .filter(|sink| sink.param < closure.params.len())
+            .cloned()
+            .collect();
+        (!sinks.is_empty()).then(|| HeldClosure {
+            params: closure.params.clone(),
+            sinks,
+        })
+    }
+
+    pub fn to_closure(&self) -> std::sync::Arc<crate::flow_state::ClosureSummary> {
+        std::sync::Arc::new(crate::flow_state::ClosureSummary {
+            params: self.params.clone(),
+            summary: TaintSummary {
+                param_sinks: self.sinks.clone(),
+                ..TaintSummary::default()
+            },
+            captures: Vec::new(),
+        })
+    }
+
+    pub(super) fn absorb(&mut self, other: HeldClosure) {
+        for sink in other.sinks {
+            match self
+                .sinks
+                .iter_mut()
+                .find(|s| s.param == sink.param && s.issue == sink.issue)
+            {
+                Some(existing) => existing.kinds |= sink.kinds,
+                None => self.sinks.push(sink),
+            }
+        }
+        if self.params.len() < other.params.len() {
+            self.params = other.params;
+        }
+    }
+}
+
+/// A parameter the body calls as a function, with the taint of each positional argument.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParamCall {
+    pub param: usize,
+    pub args: Vec<Taint>,
+}
+
 /// A function or method of the program's own, as a summary names another.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum CalleeRef {
@@ -160,6 +218,11 @@ pub struct TaintSummary {
     pub return_element_keys: ReturnKeys,
     pub return_elements: ReturnElements,
     pub param_sinks: Vec<ParamSink>,
+    pub param_calls: Vec<ParamCall>,
+    /// A closure some `return` gives back.
+    pub return_closure: Option<HeldClosure>,
+    /// Closures the body leaves in `$this`'s properties.
+    pub prop_closures: Vec<(mir_types::Name, HeldClosure)>,
     /// Taint of the messages of exceptions the body throws and doesn't catch.
     pub throws: Taint,
     /// How source data the body reads reaches its return value.
@@ -222,6 +285,9 @@ impl TaintSummary {
         self.returns.is_empty()
             && self.throws.is_empty()
             && self.param_sinks.is_empty()
+            && self.param_calls.is_empty()
+            && self.return_closure.is_none()
+            && self.prop_closures.is_empty()
             && self.prop_writes.is_empty()
             && self.return_props.is_empty()
             && !self.returns_receiver
@@ -606,6 +672,15 @@ impl TaintSummary {
                 None => self.param_sinks.push(sink),
             }
         }
+        for call in other.param_calls {
+            self.record_param_call(call.param, call.args);
+        }
+        if let Some(closure) = other.return_closure {
+            self.record_return_closure(closure);
+        }
+        for (prop, closure) in other.prop_closures {
+            self.record_prop_closure(prop, closure);
+        }
         for (key, taint) in other.prop_writes {
             self.record_prop_write(key, taint);
         }
@@ -669,6 +744,7 @@ impl TaintSummary {
             .chain(self.return_props.iter_mut())
             .map(|(_, t)| t)
             .chain(self.out_params.iter_mut().map(|(_, t)| t))
+            .chain(self.param_calls.iter_mut().flat_map(|c| c.args.iter_mut()))
         {
             *taint = relabel(*taint);
         }
@@ -750,6 +826,10 @@ impl TaintSummary {
                 .chain(self.out_params.iter().map(|(_, taint)| taint))
                 .any(|taint| taint.intersects(label))
             || self.param_sinks.iter().any(|sink| sink.param == slot)
+            || self
+                .param_calls
+                .iter()
+                .any(|c| c.param == slot || c.args.iter().any(|t| t.intersects(label)))
     }
 
     fn unguard_prop_elements(&mut self) {
@@ -822,6 +902,7 @@ impl TaintSummary {
                     .filter_map(|(_, keys)| keys.as_mut())
                     .flat_map(OutKeys::taints_mut),
             )
+            .chain(self.param_calls.iter_mut().flat_map(|c| c.args.iter_mut()))
         {
             *taint = move_label(*taint);
         }
@@ -899,9 +980,11 @@ impl TaintSummary {
                     .filter_map(|(_, keys)| keys.as_mut())
                     .flat_map(OutKeys::taints_mut),
             )
+            .chain(self.param_calls.iter_mut().flat_map(|c| c.args.iter_mut()))
         {
             *taint = taint.without_label(slot);
         }
+        self.param_calls.retain(|c| c.param != slot);
     }
 
     /// Taint flowing into label slot `slot` at a call: a property of the
@@ -1066,6 +1149,77 @@ impl TaintSummary {
             .map(|(_, prop)| *prop)
     }
 
+    /// Take in what an arrow function's body, analyzed with its own labels, records: sinks of
+    /// its parameters stay with the arrow function, captured slots stand for this body's labels.
+    pub fn absorb_arrow_body(
+        &mut self,
+        inner: &TaintSummary,
+        param_count: usize,
+        captures: &[Taint],
+    ) -> Vec<ParamSink> {
+        let outer = |taint: Taint| {
+            resolve_labels(taint, |slot| {
+                slot.checked_sub(param_count)
+                    .and_then(|i| captures.get(i).copied())
+                    .unwrap_or(Taint::NONE)
+            })
+        };
+        let mut own = Vec::new();
+        for sink in &inner.param_sinks {
+            match sink.param.checked_sub(param_count) {
+                None => own.push(sink.clone()),
+                Some(i) => {
+                    if let Some(captured) = captures.get(i) {
+                        self.record_param_sinks_via(
+                            *captured,
+                            sink.kinds,
+                            &sink.issue,
+                            sink.at,
+                            sink.via.clone(),
+                        );
+                    }
+                }
+            }
+        }
+        for (key, taint) in &inner.prop_writes {
+            self.record_prop_write(*key, outer(*taint));
+        }
+        self.throws |= outer(inner.throws);
+        own
+    }
+
+    pub fn record_return_closure(&mut self, closure: HeldClosure) {
+        match &mut self.return_closure {
+            Some(existing) => existing.absorb(closure),
+            None => self.return_closure = Some(closure),
+        }
+    }
+
+    pub fn record_prop_closure(&mut self, prop: mir_types::Name, closure: HeldClosure) {
+        match self.prop_closures.iter_mut().find(|(p, _)| *p == prop) {
+            Some((_, existing)) => existing.absorb(closure),
+            None => self.prop_closures.push((prop, closure)),
+        }
+    }
+
+    /// Record that the body calls parameter `param` with arguments carrying `args`.
+    pub fn record_param_call(&mut self, param: usize, args: Vec<Taint>) {
+        if args.iter().all(|t| t.is_empty()) {
+            return;
+        }
+        match self.param_calls.iter_mut().find(|c| c.param == param) {
+            Some(existing) => {
+                if existing.args.len() < args.len() {
+                    existing.args.resize(args.len(), Taint::NONE);
+                }
+                for (have, add) in existing.args.iter_mut().zip(args) {
+                    *have |= add;
+                }
+            }
+            None => self.param_calls.push(ParamCall { param, args }),
+        }
+    }
+
     /// Record that `taint`, reaching a sink of `kinds`, carries parameter labels.
     pub fn record_param_sinks(
         &mut self,
@@ -1195,6 +1349,13 @@ pub fn finish_summary(summary: &mut TaintSummary, ctx: &FlowState, source: &str)
         summary.record_overwritten_props(ctx);
         summary.record_out_params(ctx);
     }
+    for (key, closure) in &ctx.closures.by_var {
+        if let Some(prop) = key.as_str().strip_prefix("this->") {
+            if let Some(held) = HeldClosure::of(closure) {
+                summary.record_prop_closure(mir_types::Name::new(prop), held);
+            }
+        }
+    }
     let mut summary = std::mem::take(summary);
     summary.overwritten_props.clear();
     if ctx.is_generator {
@@ -1248,6 +1409,7 @@ pub fn finish_summary(summary: &mut TaintSummary, ctx: &FlowState, source: &str)
                 .filter_map(|(_, keys)| keys.as_ref())
                 .flat_map(OutKeys::taints),
         )
+        .chain(summary.param_calls.iter().flat_map(|c| &c.args))
         .fold(summary.returns | summary.throws, |acc, taint| acc | *taint);
     summary.object_guards = ctx
         .object_guards()
@@ -1292,12 +1454,19 @@ pub fn finish_summary(summary: &mut TaintSummary, ctx: &FlowState, source: &str)
 pub fn seed_param_labels(
     ctx: &mut FlowState,
     params: &[mir_codebase::DeclaredParam],
+    body: &[php_ast::owned::Stmt],
     summarize: bool,
 ) {
     if summarize {
         ctx.summarizing_taint = true;
         let named = named_params(params);
-        label_params(ctx, named.iter().map(|p| p.name.as_ref()));
+        // The unnamed variadic gets a label only where `func_get_args()` reads it.
+        let labelled = if crate::collector::function::stmts_read_func_args(body) {
+            params
+        } else {
+            named
+        };
+        label_params(ctx, labelled.iter().map(|p| p.name.as_ref()));
         ctx.byref_out_slots = byref_out_slots(named);
         ctx.param_slots = named
             .iter()
@@ -1586,7 +1755,9 @@ fn arg_children_taint(
                 Some(key) => crate::expr::assignment::literal_key_name(Some(key))
                     .is_none_or(|name| is_child_key(name.as_str())),
             })
-            .fold(Taint::NONE, |acc, el| acc | value_taint(el.value(), ctx, db, file)),
+            .fold(Taint::NONE, |acc, el| {
+                acc | value_taint(el.value(), ctx, db, file)
+            }),
         ExprKind::Variable(name) => {
             super::propagation::child_elements_taint(name.trim_start_matches('$'), ctx)
         }

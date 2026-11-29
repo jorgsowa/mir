@@ -394,6 +394,7 @@ pub(super) fn user_call_taint(
     db: &dyn crate::db::MirDatabase,
     file: &str,
 ) -> Taint {
+    let args = &*forwarded_args(args, ctx);
     if return_type.is_some_and(return_drops_taint) {
         return Taint::NONE;
     }
@@ -761,8 +762,7 @@ fn builtin_args_taint(
         return Taint::NONE;
     }
     if lower_name == "array_intersect_key" {
-        if let Some(keys) =
-            crate::expr::assignment::intersected_arg_key_taints(args, ctx, db, file)
+        if let Some(keys) = crate::expr::assignment::intersected_arg_key_taints(args, ctx, db, file)
         {
             return keys.whole();
         }
@@ -1363,7 +1363,15 @@ fn own_expr_taint(
                 if reads_cli_input(db, &lower_name, &fc.args) {
                     return CLI_INPUT_TAINT;
                 }
-                if reads_raw_request_body(&lower_name, &fc.args)
+                if ctx.summarizing_taint
+                    && matches!(lower_name.as_str(), "func_get_args" | "func_get_arg")
+                {
+                    return ctx
+                        .param_slots
+                        .iter()
+                        .fold(ctx.var_taint("..."), |acc, p| acc | ctx.var_taint(p));
+                }
+                if reads_raw_request_body(&lower_name, &fc.args, ctx)
                     || reads_stored_data(db, &lower_name, &fc.args)
                     || reads_client_connection(&lower_name, &fc.args, ctx)
                     || reads_request_header_env(&lower_name, &fc.args)
@@ -1595,6 +1603,7 @@ fn own_expr_taint(
             Taint::NONE
         }
 
+        ExprKind::New(new) if opens_raw_request_body(new, ctx, db, file) => Taint::ALL,
         ExprKind::New(new) => iterator_wrapper_taint(new, ctx, db, file),
 
         ExprKind::StaticPropertyAccess(spa) => crate::expr::assignment::resolve_static_prop_target(
@@ -2055,6 +2064,7 @@ pub(super) fn method_call_taint(
     db: &dyn crate::db::MirDatabase,
     file: &str,
 ) -> Option<Taint> {
+    let args = &*forwarded_args(args, ctx);
     let (owner, m) = crate::db::find_method_respecting_precedence(db, class, method_lower)?;
     let annotated = annotated_declaration(db, &owner, method_lower, &m);
     if annotated.is_taint_source {

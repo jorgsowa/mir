@@ -328,6 +328,16 @@ impl<'a> StatementsAnalyzer<'a> {
                 );
                 let props = crate::taint::object_prop_taints(expr, ctx, self.db, &self.file);
                 self.taint_summary.record_return_props(props, returns_this);
+                if let Some(held) = crate::taint::assigned_closure(
+                    crate::taint::unwrap_parens(expr),
+                    ctx,
+                    self.db,
+                    &self.file,
+                )
+                .and_then(|c| crate::taint::HeldClosure::of(&c))
+                {
+                    self.taint_summary.record_return_closure(held);
+                }
             }
             if crate::taint::is_injection_safe_type(&ret_ty) {
                 self.taint_summary

@@ -647,15 +647,55 @@ pub fn is_source_function(fn_name_lower: &str) -> bool {
 }
 
 /// `file_get_contents('php://input')` and friends read the raw request body.
-pub(super) fn reads_raw_request_body(fn_name_lower: &str, args: &[php_ast::owned::Arg]) -> bool {
+pub(super) fn reads_raw_request_body(
+    fn_name_lower: &str,
+    args: &[php_ast::owned::Arg],
+    ctx: &FlowState,
+) -> bool {
     matches!(
         fn_name_lower,
         "file_get_contents" | "fopen" | "file" | "readfile" | "stream_get_contents"
-    ) && matches!(
-        args.first().and_then(|a| a.value()).map(|v| &v.kind),
-        Some(ExprKind::String(path))
-            if path.as_str().eq_ignore_ascii_case("php://input")
-    )
+    ) && args
+        .first()
+        .and_then(|a| a.value())
+        .is_some_and(|path| names_raw_request_body(path, ctx))
+}
+
+/// `'php://input'`, or a local only ever holding it.
+pub(super) fn names_raw_request_body(path: &Expr, ctx: &FlowState) -> bool {
+    let is_input = |s: &str| s.eq_ignore_ascii_case("php://input");
+    match &unwrap_parens(path).kind {
+        ExprKind::String(path) => is_input(path.as_str()),
+        ExprKind::Variable(name) => {
+            let ty = ctx.get_var(name);
+            ty.types
+                .iter()
+                .any(|a| matches!(a, mir_types::Atomic::TLiteralString(s) if is_input(s)))
+        }
+        _ => false,
+    }
+}
+
+/// `new SplFileObject('php://input')` opens the raw request body.
+pub(super) fn opens_raw_request_body(
+    new: &php_ast::owned::NewExpr,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> bool {
+    new.class
+        .kind
+        .resolve_name_ref(db, file)
+        .is_some_and(|class| {
+            class
+                .trim_start_matches('\\')
+                .eq_ignore_ascii_case("SplFileObject")
+        })
+        && new
+            .args
+            .first()
+            .and_then(|a| a.value())
+            .is_some_and(|path| names_raw_request_body(path, ctx))
 }
 
 /// Console input classes, with the methods returning what the user passed or typed.

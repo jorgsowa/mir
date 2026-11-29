@@ -63,6 +63,14 @@ pub fn check_call_sinks(
     summary: impl FnOnce(&dyn crate::db::MirDatabase, &str) -> Option<TaintSummary>,
     span: php_ast::Span,
 ) {
+    let forwarded = forwarded_args(args, ctx);
+    let args = &*forwarded;
+    // Types line up with the arguments as written only.
+    let arg_types = if matches!(forwarded, std::borrow::Cow::Owned(_)) {
+        &[]
+    } else {
+        arg_types
+    };
     if params.len() >= 2 || params.iter().any(|p| p.is_variadic) {
         for spread in args.iter().filter(|a| a.unpack()).filter_map(|a| a.value()) {
             check_named_arg_spread(ea, spread, ctx, span);
@@ -84,6 +92,9 @@ pub fn check_call_sinks(
         .map(|sink| (sink, &unlabelled))
         .chain(callee.param_sinks.iter().map(|sink| (sink, &callee)));
     let mut emitted: Vec<mir_issues::IssueKind> = Vec::new();
+    if !callee.param_calls.is_empty() {
+        super::callbacks::check_param_call_sinks(ea, ctx, &callee, params, args, receiver, span);
+    }
     for (sink, labels) in sinks {
         let prop_element = labels.prop_element(sink.param);
         if let Some(prop) = labels

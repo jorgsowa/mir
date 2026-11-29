@@ -63,6 +63,8 @@ struct DeclFacts {
     body: ValueFacts,
     /// Values written to `$this->prop` or a static property of the class.
     prop_writes: Vec<(Name, ValueFacts)>,
+    /// Properties of `$this` given a closure or first-class callable.
+    closure_prop_writes: Vec<Name>,
     /// Calls to the class's own methods `(class, lowercased method)`, with what their arguments carry.
     own_calls: Vec<((Name, Name), ValueFacts)>,
     /// Some `return` may carry a parameter's data.
@@ -89,6 +91,7 @@ impl DeclFacts {
     fn is_empty(&self) -> bool {
         self.body.is_empty()
             && self.prop_writes.is_empty()
+            && self.closure_prop_writes.is_empty()
             && self.own_calls.is_empty()
             && !self.returns_param
             && !self.returns_prop
@@ -195,7 +198,12 @@ pub(crate) fn file_source_facts(db: &dyn MirDatabase, file: SourceFile) -> Arc<F
         .collect();
     for ((owner, method), decl) in &facts.decls {
         let Some(method) = method else { continue };
-        for (key, _) in &decl.prop_writes {
+        for key in decl
+            .prop_writes
+            .iter()
+            .map(|(k, _)| k)
+            .chain(&decl.closure_prop_writes)
+        {
             let writers = facts.prop_writers.entry((*owner, *key)).or_default();
             if !writers.contains(method) {
                 writers.push(*method);
@@ -970,6 +978,18 @@ impl OwnedVisitor for Scan<'_> {
             }
             let value = self.value_facts(&a.value);
             self.record_assign(&a.target, value);
+            if matches!(
+                crate::taint::unwrap_parens(&a.value).kind,
+                ExprKind::Closure(_) | ExprKind::ArrowFunction(_) | ExprKind::CallableCreate(_)
+            ) {
+                if let Some((class, key)) = self.property_of(&a.target) {
+                    if self.self_fqcn == Some(class)
+                        && !self.facts.closure_prop_writes.contains(&key)
+                    {
+                        self.facts.closure_prop_writes.push(key);
+                    }
+                }
+            }
         }
         if self.is_sink(expr) {
             self.facts.may_reach_sink = true;
@@ -1178,6 +1198,37 @@ pub(crate) fn class_property_writers(
 ) -> Vec<(Name, Name)> {
     let from_package = crate::taint::vendor_package(from).map(Name::new);
     property_writers(db, Name::new(class), key, from_package).clone()
+}
+
+/// Every method of `class` or its ancestors writing property `key`, whatever it stores.
+pub(crate) fn class_property_any_writers(
+    db: &dyn MirDatabase,
+    from: &str,
+    class: &str,
+    key: Name,
+) -> Vec<(Name, Name)> {
+    let from_package = crate::taint::vendor_package(from);
+    let mut writers = Vec::new();
+    let here = crate::db::Fqcn::from_str(db, class);
+    for owner in crate::db::class_ancestors_by_fqcn(db, here).iter() {
+        let Some(sf) = crate::db::class_like_loc(db, crate::db::Fqcn::from_str(db, owner.as_ref()))
+            .map(|loc| loc.file())
+        else {
+            continue;
+        };
+        let path = sf.path(db);
+        if crate::stubs::is_stub_path(path.as_ref())
+            || crate::taint::vendor_package(path).is_some_and(|p| Some(p) != from_package)
+        {
+            continue;
+        }
+        let owner = Name::new(owner.as_ref());
+        let facts = file_source_facts(db, sf);
+        for method in facts.prop_writers.get(&(owner, key)).into_iter().flatten() {
+            writers.push((owner, *method));
+        }
+    }
+    writers
 }
 
 /// [`class_property_writers`] for callers in Composer package `from_package`
