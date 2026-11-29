@@ -1831,8 +1831,26 @@ impl Type {
         }
         self.types.iter().all(|a| {
             let fits = |a: &Atomic| other.accepts_atomic_structural(a);
-            fits(a) || composite_parts(a).is_some_and(|parts| parts.iter().all(fits))
+            fits(a)
+                || composite_parts(a).is_some_and(|parts| parts.iter().all(fits))
+                || small_int_range(a)
+                    .is_some_and(|mut values| values.all(|n| fits(&Atomic::TLiteralInt(n))))
         })
+    }
+
+    /// Rewrites small bounded int ranges as literal ints so `int<-1, 1>` fits `-1|0|1`.
+    pub fn expand_small_int_ranges(&self) -> Option<Type> {
+        if !self.types.iter().any(|a| small_int_range(a).is_some()) {
+            return None;
+        }
+        let mut out = Type::empty();
+        for a in &self.types {
+            match small_int_range(a) {
+                Some(values) => values.for_each(|n| out.add_type(Atomic::TLiteralInt(n))),
+                None => out.add_type(a.clone()),
+            }
+        }
+        Some(out)
     }
 
     /// Like `is_subtype_structural`, but a template atom is judged by its bound
@@ -2289,6 +2307,24 @@ fn substitute_in_fn_param(
 
 /// Atomics that are exactly a union of other atomics, so a union spelling out
 /// every part (e.g. `string|int|float|bool`) accepts them.
+/// Widest bounded `int<min, max>` checked value by value against literal ints.
+const MAX_EXPANDED_INT_RANGE_SPAN: i64 = 16;
+
+fn small_int_range(atomic: &Atomic) -> Option<std::ops::RangeInclusive<i64>> {
+    match atomic {
+        Atomic::TIntRange {
+            min: Some(lo),
+            max: Some(hi),
+        } if hi
+            .checked_sub(*lo)
+            .is_some_and(|d| (0..MAX_EXPANDED_INT_RANGE_SPAN).contains(&d)) =>
+        {
+            Some(*lo..=*hi)
+        }
+        _ => None,
+    }
+}
+
 fn composite_parts(atomic: &Atomic) -> Option<&'static [Atomic]> {
     match atomic {
         Atomic::TScalar => Some(&[Atomic::TInt, Atomic::TFloat, Atomic::TString, Atomic::TBool]),
