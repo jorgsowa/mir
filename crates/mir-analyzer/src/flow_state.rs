@@ -2671,6 +2671,20 @@ impl FlowState {
     }
 
     /// Forget the property taint of the object `obj_var` held.
+    /// Forget what the object held in `$obj->prop` had in its own properties.
+    pub fn clear_nested_prop_taints(&mut self, obj_var: &str, prop: &str) {
+        let obj = Name::from(obj_var.trim_start_matches('$'));
+        let prefix = format!("{prop}->");
+        if self
+            .tainted_props
+            .keys()
+            .any(|(o, k)| *o == obj && k.as_str().starts_with(&prefix))
+        {
+            Arc::make_mut(&mut self.tainted_props)
+                .retain(|(o, k), _| *o != obj || !k.as_str().starts_with(&prefix));
+        }
+    }
+
     pub fn clear_prop_taints(&mut self, obj_var: &str) {
         let obj = Name::from(obj_var.trim_start_matches('$'));
         self.forget_local_props(obj);

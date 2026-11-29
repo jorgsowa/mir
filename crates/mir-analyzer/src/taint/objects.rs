@@ -1566,7 +1566,17 @@ pub fn constructed_prop_taints(
         };
     }
     // Like a receiver's, an object's properties only demand summaries for source data.
-    if demanding_taint(args_taint(&new.args, ctx, db, file), ctx).is_empty()
+    let object_args = || {
+        new.args.iter().filter_map(|a| a.value()).any(|v| {
+            matches!(
+                unwrap_parens(v).kind,
+                ExprKind::New(_) | ExprKind::Variable(_)
+            ) && object_prop_taints(v, ctx, db, file)
+                .iter()
+                .any(|(_, taint)| !demanding_taint(*taint, ctx).is_empty())
+        })
+    };
+    if (demanding_taint(args_taint(&new.args, ctx, db, file), ctx).is_empty() && !object_args())
         || !crate::db::taint_sources::method_stores_param(db, file, owner.as_ref(), "__construct")
     {
         return Vec::new();
@@ -1602,14 +1612,29 @@ pub fn constructed_prop_taints(
     } else {
         Taint::NONE
     };
-    summary
+    let mut props: Vec<(mir_types::Name, Taint)> = summary
         .prop_writes
         .iter()
         .filter(|(key, _)| !key.as_str().starts_with('$'))
         .map(|(key, taint)| (*key, resolve_labels(*taint, arg_taint)))
         .map(|(key, taint)| (key, taint.without(rendered_safe)))
         .filter(|(_, taint)| !taint.is_empty())
-        .collect()
+        .collect();
+    // A property storing an argument whole holds that object's properties too.
+    for (key, taint) in summary.prop_writes.iter() {
+        if key.as_str().starts_with('$') || !taint.concrete().is_empty() {
+            continue;
+        }
+        let Some(slot) = (0..ctor.params.len().min(MAX_TRACKED_PARAMS))
+            .find(|slot| taint.labels() == Taint::param(*slot))
+        else {
+            continue;
+        };
+        for arg in param_arg_exprs(&ctor.params, &new.args, slot) {
+            props.extend(nested_prop_taints(key.as_str(), arg, ctx, db, file));
+        }
+    }
+    props
 }
 
 /// A property a call writes: its taint, and its per-key taint when known.

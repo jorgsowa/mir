@@ -80,6 +80,11 @@ pub(crate) fn checks_file_type(db: &dyn MirDatabase, fn_name_lower: &str) -> boo
     ) && active(db)
 }
 
+/// `wp_json_encode()` hands its value and flags to `json_encode()`.
+pub(crate) fn encodes_json(db: &dyn MirDatabase, fn_name_lower: &str) -> bool {
+    fn_name_lower == "wp_json_encode" && active(db)
+}
+
 /// `wp_unslash()` returns its argument without the slashes WordPress adds to request data.
 pub(crate) fn passes_value_through(db: &dyn MirDatabase, fn_name_lower: &str) -> bool {
     fn_name_lower == "wp_unslash" && active(db)

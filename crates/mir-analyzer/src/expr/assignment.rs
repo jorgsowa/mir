@@ -1289,6 +1289,17 @@ impl<'a> ExpressionAnalyzer<'a> {
                                         }
                                 };
                                 ctx.set_prop_taint_through_aliases(obj_var, &prop_name, stored);
+                                ctx.clear_nested_prop_taints(obj_var, &prop_name);
+                                if !a.by_ref {
+                                    for (key, taint) in crate::taint::nested_prop_taints(
+                                        &prop_name, &a.value, ctx, self.db, &self.file,
+                                    ) {
+                                        ctx.set_prop_taint(obj_var, key.as_str(), taint);
+                                        if obj_var == "this" {
+                                            self.taint_summary.note_prop_overwrite(key);
+                                        }
+                                    }
+                                }
                                 // The object keeps how its first tainted property got the data.
                                 let held = stored.concrete();
                                 let obj_sym = mir_types::Name::from(obj_var);

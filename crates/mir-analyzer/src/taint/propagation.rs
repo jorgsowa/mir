@@ -293,6 +293,9 @@ fn own_object_prop_taints(
                 .collect()
         }
         ExprKind::New(new) => constructed_prop_taints(new, ctx, db, file),
+        ExprKind::PropertyAccess(pa) | ExprKind::NullsafePropertyAccess(pa) => {
+            held_object_prop_taints(pa, ctx, db, file)
+        }
         ExprKind::Clone(inner) => object_prop_taints(inner, ctx, db, file),
         ExprKind::Ternary(t) => {
             let mut props =
@@ -311,6 +314,79 @@ fn own_object_prop_taints(
         | ExprKind::StaticMethodCall(_) => returned_prop_taints(expr, ctx, db, file),
         _ => Vec::new(),
     }
+}
+
+/// What the object held in `$var->prop` has in its own properties: kept as `prop->inner` keys
+/// of `$var`, and for `$this`, what the class's methods store there.
+fn held_object_prop_taints(
+    pa: &php_ast::owned::PropertyAccessExpr,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Vec<(mir_types::Name, Taint)> {
+    let ExprKind::Variable(var) = &unwrap_parens(&pa.object).kind else {
+        return Vec::new();
+    };
+    let Some(prop) = crate::expr::helpers::extract_string_from_expr(&pa.property) else {
+        return Vec::new();
+    };
+    let var = mir_types::Name::from(var.trim_start_matches('$'));
+    let prefix = format!("{prop}->");
+    let inner = |key: &str| key.strip_prefix(&prefix).map(mir_types::Name::new);
+    let mut out: Vec<(mir_types::Name, Taint)> = ctx
+        .tainted_props
+        .iter()
+        .filter(|((object, _), _)| *object == var)
+        .filter_map(|((_, key), taint)| Some((inner(key.as_str())?, *taint)))
+        .collect();
+    if var.as_str() == "this" && !ctx.is_local_prop("this", &prop) {
+        if let Some(class) = ctx.self_fqcn.as_deref() {
+            let key = crate::db::taint_sources::prop_key(&prop, false);
+            for (owner, method) in
+                crate::db::taint_sources::class_property_writers(db, file, class, key)
+            {
+                let Some(summary) =
+                    crate::db::method_taint_summary(db, file, owner.as_str(), method.as_str())
+                else {
+                    continue;
+                };
+                for (key, taint) in &summary.prop_writes {
+                    if let Some(inner) = inner(key.as_str()) {
+                        out.push((inner, taint.concrete()));
+                    }
+                }
+            }
+        }
+    }
+    out.retain(|(_, taint)| !taint.is_empty());
+    out
+}
+
+/// Properties of the object `value` evaluates to, as keys of the property `prop` storing it.
+pub fn nested_prop_taints(
+    prop: &str,
+    value: &Expr,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Vec<(mir_types::Name, Taint)> {
+    if !matches!(
+        unwrap_parens(value).kind,
+        ExprKind::New(_)
+            | ExprKind::Variable(_)
+            | ExprKind::PropertyAccess(_)
+            | ExprKind::MethodCall(_)
+            | ExprKind::StaticMethodCall(_)
+            | ExprKind::FunctionCall(_)
+    ) {
+        return Vec::new();
+    }
+    object_prop_taints(value, ctx, db, file)
+        .into_iter()
+        // One level deep: an object inside a held object is followed no further.
+        .filter(|(inner, taint)| !inner.as_str().contains("->") && !taint.is_empty())
+        .map(|(inner, taint)| (mir_types::Name::new(&format!("{prop}->{inner}")), taint))
+        .collect()
 }
 
 /// Taint an inline `new` leaves in `prop` of the object it creates.
@@ -352,6 +428,11 @@ pub(super) fn receiver_demands_summary(
         Some(ExprKind::New(new)) => constructed_prop_taints(new, ctx, db, file)
             .iter()
             .any(|(_, taint)| !taint.concrete().is_empty()),
+        Some(ExprKind::PropertyAccess(pa) | ExprKind::NullsafePropertyAccess(pa)) => {
+            held_object_prop_taints(pa, ctx, db, file)
+                .iter()
+                .any(|(_, taint)| !demanding_taint(*taint, ctx).is_empty())
+        }
         Some(
             ExprKind::FunctionCall(_)
             | ExprKind::MethodCall(_)
@@ -1490,7 +1571,9 @@ fn own_expr_taint(
                     };
                 }
                 // `JSON_HEX_TAG` also encodes `<` and `>`, so the JSON can't open a tag.
-                if lower_name == "json_encode" {
+                if lower_name == "json_encode"
+                    || crate::frameworks::wordpress::encodes_json(db, &lower_name)
+                {
                     let taint = args_taint(&fc.args[..fc.args.len().min(1)], ctx, db, file)
                         | builtin_key_names_taint(&lower_name, &fc.args, ctx);
                     let hex_tag = fc
