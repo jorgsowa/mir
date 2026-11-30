@@ -1066,6 +1066,16 @@ impl<'a> ExpressionAnalyzer<'a> {
                     ctx.unbind_ref(name);
                 }
                 self.assign_to_target(&a.target, rhs_ty.clone(), ctx, expr_span);
+                // In script scope `$GLOBALS['x']` is the variable `$x`.
+                if let ExprKind::ArrayAccess(aa) = &a.target.kind {
+                    if let Some(name) =
+                        crate::taint::globals_entry(aa).filter(|_| !ctx.in_function_like)
+                    {
+                        let taint = crate::taint::expr_taint(&a.value, ctx, self.db, &self.file);
+                        ctx.set_var(name, rhs_ty.clone());
+                        ctx.set_var_taint(name, taint);
+                    }
+                }
                 self.pure_write_target = false;
                 // A PLAIN (non-`=&`) write to a variable already ref-aliased
                 // to a property mutates that property through the reference
