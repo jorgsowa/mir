@@ -126,23 +126,7 @@ impl<'a> ExpressionAnalyzer<'a> {
                 }
                 if let Some(var_name) = extract_simple_var(&u.operand) {
                     let ty = ctx.get_var(var_name);
-                    let new_ty = if ty.contains(|t| {
-                        matches!(
-                            t,
-                            Atomic::TFloat | Atomic::TIntegralFloat | Atomic::TLiteralFloat(..)
-                        )
-                    }) {
-                        Type::single(Atomic::TFloat)
-                    } else {
-                        let op = if u.op == UnaryPrefixOp::PreIncrement {
-                            BinaryOp::Add
-                        } else {
-                            BinaryOp::Sub
-                        };
-                        let one = Type::single(Atomic::TLiteralInt(1));
-                        infer_int_range_arithmetic(&ty, &one, op)
-                            .unwrap_or_else(|| Type::single(Atomic::TInt))
-                    };
+                    let new_ty = stepped_var_type(&ty, u.op == UnaryPrefixOp::PreIncrement);
                     ctx.set_var(var_name, new_ty.clone());
                     let (line, col_start) = self.offset_to_line_col(u.operand.span.start);
                     let (line_end, col_end) = self.offset_to_line_col(u.operand.span.end);
@@ -198,23 +182,8 @@ impl<'a> ExpressionAnalyzer<'a> {
                     );
                 }
                 if let Some(var_name) = extract_simple_var(&u.operand) {
-                    let new_ty = if operand_ty.contains(|t| {
-                        matches!(
-                            t,
-                            Atomic::TFloat | Atomic::TIntegralFloat | Atomic::TLiteralFloat(..)
-                        )
-                    }) {
-                        Type::single(Atomic::TFloat)
-                    } else {
-                        let op = if u.op == UnaryPostfixOp::PostIncrement {
-                            BinaryOp::Add
-                        } else {
-                            BinaryOp::Sub
-                        };
-                        let one = Type::single(Atomic::TLiteralInt(1));
-                        infer_int_range_arithmetic(&operand_ty, &one, op)
-                            .unwrap_or_else(|| Type::single(Atomic::TInt))
-                    };
+                    let new_ty =
+                        stepped_var_type(&operand_ty, u.op == UnaryPostfixOp::PostIncrement);
                     ctx.set_var(var_name, new_ty);
                     let (line, col_start) = self.offset_to_line_col(u.operand.span.start);
                     let (line_end, col_end) = self.offset_to_line_col(u.operand.span.end);
@@ -232,6 +201,36 @@ impl<'a> ExpressionAnalyzer<'a> {
             _ => operand_ty,
         }
     }
+}
+
+/// The value `$v++`/`--` stores; a non-numeric string steps as a string (`"a"++` is `"b"`).
+fn stepped_var_type(ty: &Type, increment: bool) -> Type {
+    let mut stepped = if ty.contains(|t| {
+        matches!(
+            t,
+            Atomic::TFloat | Atomic::TIntegralFloat | Atomic::TLiteralFloat(..)
+        )
+    }) {
+        Type::single(Atomic::TFloat)
+    } else {
+        let op = if increment {
+            BinaryOp::Add
+        } else {
+            BinaryOp::Sub
+        };
+        let one = Type::single(Atomic::TLiteralInt(1));
+        infer_int_range_arithmetic(ty, &one, op).unwrap_or_else(|| Type::single(Atomic::TInt))
+    };
+    let may_be_non_numeric = |t: &Atomic| match t {
+        Atomic::TNumericString => false,
+        Atomic::TMixed | Atomic::TScalar => true,
+        Atomic::TLiteralString(s) => s.trim().parse::<f64>().is_err(),
+        t => t.is_string(),
+    };
+    if ty.types.iter().any(may_be_non_numeric) {
+        stepped.add_type(Atomic::TString);
+    }
+    stepped
 }
 
 /// The value `$a[$k]++`/`--` stores when the element is an int (`null++` on a missing key is 1).

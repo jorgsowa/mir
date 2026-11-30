@@ -1077,6 +1077,11 @@ impl TaintSummary {
         {
             return param_arg_exprs(params, args, param);
         }
+        if slot == super::SHARED_PARAM_SLOT && params.len() > MAX_TRACKED_PARAMS {
+            return (slot..params.len())
+                .flat_map(|param| param_arg_exprs(params, args, param))
+                .collect();
+        }
         if !self.is_object_guard(slot) {
             return param_arg_exprs(params, args, slot);
         }

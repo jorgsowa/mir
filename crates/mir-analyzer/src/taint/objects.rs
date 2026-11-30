@@ -81,10 +81,11 @@ pub fn label_params<'p>(ctx: &mut FlowState, names: impl Iterator<Item = &'p str
         ctx.param_wholes = Default::default();
     }
     ctx.object_guard_slots = None;
-    for (index, name) in names.take(MAX_TRACKED_PARAMS).enumerate() {
-        ctx.set_var_taint(name, Taint::param(index));
-        ctx.set_param_parts(name, Taint::param(index));
-        ctx.set_param_wholes(name, Taint::param(index));
+    for (index, name) in names.enumerate() {
+        let label = Taint::param(index.min(super::SHARED_PARAM_SLOT));
+        ctx.set_var_taint(name, label);
+        ctx.set_param_parts(name, label);
+        ctx.set_param_wholes(name, label);
     }
 }
 

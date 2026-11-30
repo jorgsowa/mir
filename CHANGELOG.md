@@ -176,6 +176,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Parameters past the 26th share one taint label with the 26th, so a function with more parameters keeps their sinks and returns instead of losing them silently.
+- `++`/`--` on a string (or untyped) variable keeps it a string, so `$s = $_GET['x']; $s++; echo $s;` is still reported; `"a"++` is `"b"`, not an int.
 - `getSchemeAndHttpHost()` no longer counts as a callable name: it starts with `http://` or `https://`. Drupal's form builder no longer reports `TaintedCallable` through `$base_root`.
 - A small bounded int range fits a declared union that lists each of its values, so `return max(self::ERROR_GENERIC_FAILURE, $e->getCode())` no longer reports `InvalidReturnType 'int<2, 2>'` against `@return self::ERROR_*` (Composer `Installer.php`).
 - In Drupal render arrays, an element read under a key from `Element::children()` or `Element::getVisibleChildren()` is a child element, never a `#` property, so taint in a property (`'#theme'`) no longer reaches a sink on a child's `'#post_render'` in a recursive render. A child's own taint still does.

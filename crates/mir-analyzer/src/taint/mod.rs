@@ -35,6 +35,8 @@ const SLOTS_PER_WORD: u32 = 9;
 const WORDS: usize = 3;
 pub const MAX_TRACKED_PARAMS: usize = WORDS * SLOTS_PER_WORD as usize - 1;
 const EXTRA_STRIDE: u32 = MAX_TRACKED_PARAMS as u32 + 1;
+/// The label slot parameters past [`MAX_TRACKED_PARAMS`] share with the last tracked one.
+pub const SHARED_PARAM_SLOT: usize = MAX_TRACKED_PARAMS - 1;
 const ALL_SLOTS: u128 = (1 << EXTRA_STRIDE) - 1;
 /// Slot 0 of each extra kind.
 const EXTRA_SOURCE: u128 = 1 | 1 << EXTRA_STRIDE | 1 << (2 * EXTRA_STRIDE);
