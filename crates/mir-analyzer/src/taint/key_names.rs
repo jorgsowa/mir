@@ -281,7 +281,14 @@ fn call_returned_part(
                     && f.taint.is_none()
                     && CalleeBody::of(f.location.as_ref(), file) == CalleeBody::Summarized
             })?;
-            let summary = crate::db::function_taint_summary(db, file, func.fqn.as_ref())?;
+            let fqn = func.fqn.as_ref();
+            let worth_summary = (crate::db::taint_sources::function_returns_param(db, file, fqn)
+                && !demanding_taint(args_value_taint(&fc.args, ctx, db, file), ctx).is_empty())
+                || crate::db::taint_sources::function_reads_source(db, file, fqn);
+            if !worth_summary {
+                return None;
+            }
+            let summary = crate::db::function_taint_summary(db, file, fqn)?;
             let found = summary_part(&summary, part)?;
             Some(resolve_part(
                 found,
@@ -508,7 +515,20 @@ fn method_part(
     let summarized = CalleeBody::of(m.location.as_ref(), file) == CalleeBody::Summarized
         && !m.is_abstract
         && !crate::db::is_interface(db, owner.as_ref());
-    if !summarized {
+    // As for the value: a summary only matters when the call can return tainted data.
+    let worth_summary = || {
+        (crate::db::taint_sources::method_returns_param(db, file, owner.as_ref(), method_lower)
+            && !demanding_taint(args_value_taint(args, ctx, db, file), ctx).is_empty())
+            || (receiver_demands_summary(receiver, ctx, db, file)
+                && crate::db::taint_sources::method_returns_prop(
+                    db,
+                    file,
+                    owner.as_ref(),
+                    method_lower,
+                ))
+            || crate::db::taint_sources::method_reads_source(db, file, owner.as_ref(), method_lower)
+    };
+    if !summarized || !worth_summary() {
         return None;
     }
     let summary = crate::db::method_taint_summary(db, file, owner.as_ref(), method_lower)?;
