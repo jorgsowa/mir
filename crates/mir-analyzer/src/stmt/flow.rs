@@ -349,7 +349,23 @@ impl<'a> StatementsAnalyzer<'a> {
                 self.taint_summary
                     .record_return_elements(Some(crate::flow_state::KeyTaint::default()));
             } else {
-                let returned = crate::taint::expr_taint(expr, ctx, self.db, &self.file);
+                let mut returned = crate::taint::expr_taint(expr, ctx, self.db, &self.file);
+                // Its properties carry the data, recorded above; a parameter or `$this` passes through.
+                if ctx.summarizing_taint
+                    && crate::taint::is_opaque_object_type(self.db, &self.file, &ret_ty)
+                {
+                    let passes_through = matches!(
+                        &crate::taint::unwrap_parens(expr).kind,
+                        php_ast::owned::ExprKind::Variable(v)
+                            if v.trim_start_matches('$') == "this"
+                                || ctx.param_names.contains(&mir_types::Name::new(v.trim_start_matches('$')))
+                    );
+                    returned = if passes_through {
+                        returned.labels()
+                    } else {
+                        crate::taint::Taint::NONE
+                    };
+                }
                 if !returned.concrete().is_empty() && self.taint_summary.source_via.is_none() {
                     let trail = crate::taint::taint_trail(
                         expr,

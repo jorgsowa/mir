@@ -33,6 +33,29 @@ pub fn is_injection_safe_type(ty: &mir_types::Type) -> bool {
         })
 }
 
+/// Objects that can't become a string or hand out elements: their data lives in their properties.
+pub(crate) fn is_opaque_object_type(
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+    ty: &mir_types::Type,
+) -> bool {
+    use mir_types::Atomic;
+    !ty.types.is_empty()
+        && ty.types.iter().all(|a| {
+            let Atomic::TNamedObject { fqcn, .. } = a else {
+                return false;
+            };
+            let resolved = crate::db::resolve_name(db, file, fqcn);
+            crate::db::class_exists(db, &resolved)
+                && !["Stringable", "Traversable", "ArrayAccess", "Throwable"]
+                    .iter()
+                    .any(|iface| crate::db::extends_or_implements(db, &resolved, iface))
+                && !crate::db::has_method_in_chain(db, &resolved, "__toString")
+                && !crate::db::has_method_in_chain(db, &resolved, "__call")
+                && !crate::db::has_method_in_chain(db, &resolved, "__get")
+        })
+}
+
 /// Whether every array shape `ty` can be holds an injection-safe value at `key`.
 pub(super) fn shape_entry_is_safe(ty: &mir_types::Type, key: mir_types::Name) -> bool {
     use mir_types::atomic::ArrayKey;
