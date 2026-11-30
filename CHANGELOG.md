@@ -176,6 +176,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A callee returning a parameter's array, whole or merged into another, returns the argument's key names, not its values, so tainted values under literal keys leave `array_keys()` of the result clean (WordPress `populate_options()` through `wp_parse_args()`).
 - `wp_handle_upload()`, `wp_handle_sideload()` and `_wp_handle_upload()` move PHP's temporary file into the uploads directory under a sanitized name with an allowed extension, so neither the `tmp_name` they read nor the path they return is client taint (WordPress REST attachments and font faces, custom headers and backgrounds, media and upgrader uploads).
 - `Request::getUri()` starts with the request's own scheme and host, which carry no SSRF, so it isn't `TaintedSsrf` (Symfony `HttpClientKernel`).
 - A `realpath()` prefix check through `wp_normalize_path()` on either side confines the path like the bare check does (WordPress block template lookups).

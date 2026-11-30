@@ -141,6 +141,14 @@ impl ReturnKeys {
         }
     }
 
+    /// The key names' taint when they are known exactly, else none.
+    fn exact(self) -> Taint {
+        match self {
+            ReturnKeys::Exact(taint) => taint,
+            _ => Taint::NONE,
+        }
+    }
+
     fn map(self, f: impl Fn(Taint) -> Taint) -> ReturnKeys {
         match self {
             ReturnKeys::Exact(taint) => ReturnKeys::Exact(f(taint)),
@@ -827,6 +835,7 @@ impl TaintSummary {
         let label = Taint::param(slot);
         self.returns.intersects(label)
             || self.throws.intersects(label)
+            || self.return_keys.exact().intersects(label)
             || self
                 .prop_writes
                 .iter()
@@ -1455,7 +1464,10 @@ pub fn finish_summary(summary: &mut TaintSummary, ctx: &FlowState, source: &str)
                 .flat_map(OutKeys::taints),
         )
         .chain(summary.param_calls.iter().flat_map(|c| &c.args))
-        .fold(summary.returns | summary.throws, |acc, taint| acc | *taint);
+        .fold(
+            summary.returns | summary.throws | summary.return_keys.exact(),
+            |acc, taint| acc | *taint,
+        );
     summary.object_guards = ctx
         .object_guards()
         .into_iter()

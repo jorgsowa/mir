@@ -61,7 +61,7 @@ pub fn exact_key_names(
         ExprKind::FunctionCall(fc) => match keyed_builtin(fc, db, file) {
             None if let Some(operands) = crate::expr::assignment::merge_operands(fc, db, file) => {
                 operands.into_iter().try_fold(Taint::NONE, |keys, operand| {
-                    Some(keys | exact_key_names(operand, ctx, db, file)?)
+                    Some(keys | param_aware_key_names(operand, ctx, db, file)?)
                 })
             }
             Some((keys, _)) => Some(value_taint(keys, ctx, db, file)),
@@ -95,6 +95,28 @@ pub fn exact_key_names(
         }
         _ => None,
     }
+}
+
+/// [`exact_key_names`], where a parameter's own array gives its key label, which the call
+/// resolves to the argument's key names.
+pub fn param_aware_key_names(
+    operand: &Expr,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Option<Taint> {
+    if let Some(keys) = exact_key_names(operand, ctx, db, file) {
+        return Some(keys);
+    }
+    if !matches!(unwrap_parens(operand).kind, ExprKind::Variable(_)) {
+        return None;
+    }
+    let whole = value_taint(operand, ctx, db, file);
+    if !ctx.summarizing_taint || whole.is_empty() || !whole.concrete().is_empty() {
+        return None;
+    }
+    let keys = param_key_labels(operand, whole, ctx);
+    (keys != whole).then_some(keys)
 }
 
 /// The array whose keys a builtin's result keeps a subset of: `array_filter($a)`.
