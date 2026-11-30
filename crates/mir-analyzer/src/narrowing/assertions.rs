@@ -12,7 +12,7 @@ use crate::db::MirDatabase;
 use crate::flow_state::FlowState;
 
 use super::arrays::{
-    get_shape_path_type, resolve_shape_base_current_type, set_shape_base_narrowed, set_shape_path,
+    collect_array_access_path, get_shape_path_type, resolve_shape_base_current_type, set_shape_base_narrowed, set_shape_path,
     ShapeBase,
 };
 use super::core::{
@@ -425,6 +425,22 @@ pub(crate) fn apply_one_assertion(
                 positive_assertion_type(&current, ty, db)
             };
             ctx.set_prop_refined(&fqcn, &prop, ty);
+            applied = true;
+        } else if let Some((base, path)) = collect_array_access_path(arg_value, ctx, db, file) {
+            let ty = match template_bindings {
+                Some(b) => assertion.ty.substitute_templates(b),
+                None => assertion.ty.clone(),
+            };
+            let current = resolve_shape_base_current_type(ctx, &base, db, file);
+            let leaf = get_shape_path_type(&current, &path);
+            let ty = if assertion.negated {
+                negate_assertion_type(&leaf, &ty, db)
+            } else {
+                instanceof_assertion_type(&leaf, &ty, db, &ctx.template_param_names)
+                    .unwrap_or_else(|| positive_assertion_type(&leaf, ty, db))
+            };
+            let narrowed = set_shape_path(&current, &path, &ty);
+            set_shape_base_narrowed(ctx, &base, current, narrowed);
             applied = true;
         }
     }

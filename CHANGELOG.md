@@ -176,6 +176,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An `@phpstan-assert-if-true` helper narrows an array element passed to it, `is_wp_error($p['a'])`, like `instanceof` does.
 - An omitted argument whose default is a global constant, `$output = OBJECT`, takes the constant's value in a conditional return type (WordPress `wpdb::get_row()`).
 - A raw `echo` in a body that also has an output mode switch, `if (!self::$asFile) { echo htmlspecialchars($line); return; }`, writes another format, like a download, so it isn't `TaintedHtml`. The switch must read no variable but `$this` (phpMyAdmin's export `OutputHandler::addLine()`).
 - Drupal's `StreamWrapperManagerInterface::normalizeUri()` and `ImageStyleInterface::buildUri()` give a `scheme://` URI that Drupal's local stream wrappers resolve only inside the wrapper's directory, so it isn't `TaintedFile` (Drupal's private file and image style download controllers).
