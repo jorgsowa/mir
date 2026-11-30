@@ -339,7 +339,9 @@ impl<'a> StatementsAnalyzer<'a> {
                     self.taint_summary.record_return_closure(held);
                 }
             }
-            if crate::taint::is_injection_safe_type(&ret_ty) {
+            if !ctx.summarizing_taint && !ctx.summarizes_closure {
+                // Nothing reads this body's summary.
+            } else if crate::taint::is_injection_safe_type(&ret_ty) {
                 self.taint_summary
                     .record_return(crate::taint::Taint::NONE, crate::taint::Taint::NONE);
                 self.taint_summary

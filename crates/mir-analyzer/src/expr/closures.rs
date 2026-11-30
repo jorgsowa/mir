@@ -776,6 +776,7 @@ impl<'a> ExpressionAnalyzer<'a> {
         sa.collect_navigation_facts = self.collect_navigation_facts;
         sa.collect_resolved_navigation_facts = self.collect_resolved_navigation_facts;
         closure_ctx.summarizing_taint = ctx.summarizing_taint;
+        closure_ctx.summarizes_closure = true;
         crate::taint::label_params(&mut closure_ctx, params.iter().map(|p| p.name.as_ref()));
         if route_action {
             seed_route_action_params(&c.params, &mut closure_ctx);

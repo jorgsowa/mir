@@ -457,6 +457,9 @@ pub struct FlowState {
     /// arguments carrying only parameter labels still need callee summaries.
     pub summarizing_taint: bool,
 
+    /// Whether this is a closure body, whose summary its enclosing body reads even outside summaries.
+    pub summarizes_closure: bool,
+
     /// Set while narrowing from `assert()`, whose check production builds compile out.
     pub ignore_taint_guards: bool,
 
@@ -1009,6 +1012,7 @@ impl FlowState {
             taint_trails: Arc::default(),
             literal_values: Arc::default(),
             summarizing_taint: false,
+            summarizes_closure: false,
             ignore_taint_guards: false,
             redirect_pending: None,
             redirect_fallthrough: None,
@@ -4289,6 +4293,7 @@ impl FlowState {
             key_tracking,
             closures,
             summarizing_taint,
+            summarizes_closure,
             byref_out_slots,
             param_slots,
             non_array_params,
