@@ -1026,7 +1026,11 @@ fn guard_of_call<'e>(call: &'e Expr, scope: GuardScope<'_>) -> Option<(Guarded<'
             }
         },
     };
-    let guarded = guarded_subject(positional_arg(&fc.args, subject)?)?;
+    let mut subject = positional_arg(&fc.args, subject)?;
+    if lower == "str_starts_with" {
+        subject = path_spelling_of(subject);
+    }
+    let guarded = guarded_subject(subject)?;
     (!safe.is_empty()).then_some((guarded, safe, lower == "preg_match"))
 }
 
@@ -1856,13 +1860,27 @@ fn fixed_origin_prefix_safe_kinds(args: &[Arg], scope: GuardScope<'_>) -> Option
     if crate::taint::starts_with_fixed_url_origin(prefix, scope.ctx, scope.db, scope.file) {
         return Some(Taint::SSRF | Taint::FILE);
     }
-    let canonical = matches!(&subject.value()?.kind, ExprKind::Variable(name)
+    let canonical = matches!(&path_spelling_of(subject.value()?).kind, ExprKind::Variable(name)
         if scope.ctx.has_value_origin(name, crate::flow_state::ValueOrigin::CanonicalPath));
     let trivial = matches!(&prefix.kind, ExprKind::String(s) if s.as_str().len() < 2);
     (canonical
         && !trivial
         && crate::taint::expr_taint(prefix, scope.ctx, scope.db, scope.file).is_empty())
     .then_some(Taint::FILE)
+}
+
+/// The path `wp_normalize_path($p)` spells with forward slashes: `$p`, as it keeps every `..`.
+fn path_spelling_of(expr: &Expr) -> &Expr {
+    if let ExprKind::FunctionCall(fc) = &expr.kind {
+        if let ([arg], Some(name)) = (&fc.args[..], fc.name.kind.name_bare()) {
+            if name.eq_ignore_ascii_case("wp_normalize_path") && arg.name.is_none() && !arg.unpack() {
+                if let Some(path) = arg.value() {
+                    return path_spelling_of(path);
+                }
+            }
+        }
+    }
+    expr
 }
 
 /// Kinds a value is safe for once the one-argument check `name_lower` accepted it.
