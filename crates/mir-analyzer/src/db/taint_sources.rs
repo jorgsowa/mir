@@ -155,7 +155,7 @@ fn global_write_reads_source(
 }
 
 /// Source taint the program's functions and methods write to the global or static property
-/// `key`, from their summaries.
+/// `key`, from their plain inference runs.
 pub(crate) fn global_write_taint(
     db: &dyn MirDatabase,
     from: &str,
@@ -171,13 +171,13 @@ pub(crate) fn global_write_taint(
             return acc;
         }
         let (owner, method) = decl;
-        let summary = match method {
-            Some(method) => {
-                crate::db::method_taint_summary(db, from, owner.as_str(), method.as_str())
-            }
-            None => crate::db::function_taint_summary(db, from, owner.as_str()),
-        };
-        acc | summary.map_or(Taint::NONE, |s| s.global_write(key))
+        acc | crate::db::inferred_types::plain_global_write(
+            db,
+            from,
+            owner.as_str(),
+            method.as_ref().map(|m| m.as_str()),
+            key,
+        )
     })
 }
 

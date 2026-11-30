@@ -1131,7 +1131,7 @@ fn own_expr_taint(
             } else if is_globals_superglobal_alias(aa) {
                 Taint::ALL
             } else if let Some(var) = globals_entry(aa) {
-                crate::db::global_var_taint(db, file, var, !ctx.summarizing_taint)
+                crate::db::global_var_taint(db, file, var, !ctx.skips_global_writers)
             } else if matches!(&aa.array.kind, ExprKind::Variable(name)
                 if ctx.get_var(name).types.iter().any(|atom| matches!(atom,
                     mir_types::Atomic::TNamedObject { fqcn, .. } if reads_input_by_offset(db, fqcn.as_ref()))))
@@ -1694,8 +1694,10 @@ fn own_expr_taint(
         )
         .map_or(Taint::NONE, |(fqcn, prop_name)| {
             let key = crate::db::taint_sources::prop_key(&prop_name, true);
-            // This body's last write wins; summaries skip other writers, which would form one cycle.
-            let elsewhere = if ctx.summarizing_taint || ctx.static_prop_written(&fqcn, &prop_name) {
+            // What this body last wrote there wins over what other functions write.
+            let elsewhere = if ctx.skips_global_writers
+                || ctx.static_prop_written(&fqcn, &prop_name)
+            {
                 Taint::NONE
             } else {
                 let global = crate::db::taint_sources::global_write_key(Some(&fqcn), key.as_str());

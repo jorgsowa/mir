@@ -468,6 +468,8 @@ impl<'a> StatementsAnalyzer<'a> {
         ctx: &mut FlowState,
         after_each: &mut dyn FnMut(&FlowState),
     ) {
+        ctx.skips_global_writers =
+            ctx.summarizing_taint || self.mode != crate::body_analysis::AnalysisMode::Full;
         for (i, stmt) in stmts.iter().enumerate() {
             if ctx.diverges && !self.is_close_tag_nop(stmt) {
                 let (line, col_start) = self.offset_to_line_col(stmt.span.start);

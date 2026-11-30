@@ -1237,7 +1237,7 @@ impl<'a> StatementsAnalyzer<'a> {
                         self.db,
                         &self.file,
                         var_name,
-                        !ctx.summarizing_taint,
+                        !ctx.skips_global_writers,
                     ),
                 );
                 self.taint_summary.declare_global(var_name);

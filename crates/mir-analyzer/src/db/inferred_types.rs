@@ -258,6 +258,64 @@ pub fn method_taint_summary(
     Some(summary)
 }
 
+/// Source taint the function `owner` (or method `owner::method_lower`) writes to global `key`, from
+/// its plain inference run: global writes are concrete, so they need no parameter labels.
+pub(crate) fn plain_global_write(
+    db: &dyn MirDatabase,
+    file: &str,
+    owner: &str,
+    method_lower: Option<&str>,
+    key: mir_types::Name,
+) -> crate::taint::Taint {
+    let found = match method_lower {
+        Some(method) => crate::db::class_like_loc(db, Fqcn::from_str(db, owner))
+            .map(|loc| loc.file())
+            .filter(|sf| summarizable(db, *sf, file))
+            .and_then(|sf| {
+                infer_scopes_matching(
+                    db,
+                    sf,
+                    |k| matches!(k, ScopeKey::ClassLike(name, _) if name.as_ref() == owner),
+                    Some(method),
+                    false,
+                )
+            })
+            .map(|types| {
+                types
+                    .iter()
+                    .flat_map(|t| t.method_taint.iter())
+                    .filter(|(class, name, _)| {
+                        class.as_ref() == owner && name.eq_ignore_ascii_case(method)
+                    })
+                    .fold(crate::taint::Taint::NONE, |acc, (_, _, s)| {
+                        acc | s.global_write(key)
+                    })
+            }),
+        None => crate::db::function_loc_from(db, file, Fqcn::from_str(db, owner))
+            .map(|loc| loc.file())
+            .filter(|sf| summarizable(db, *sf, file))
+            .and_then(|sf| {
+                infer_scopes_matching(
+                    db,
+                    sf,
+                    |k| matches!(k, ScopeKey::Function(name, _) if name.as_ref() == owner),
+                    None,
+                    false,
+                )
+            })
+            .map(|types| {
+                types
+                    .iter()
+                    .flat_map(|t| t.function_taint.iter())
+                    .filter(|(name, _)| name.as_ref() == owner)
+                    .fold(crate::taint::Taint::NONE, |acc, (_, s)| {
+                        acc | s.global_write(key)
+                    })
+            }),
+    };
+    found.unwrap_or(crate::taint::Taint::NONE).concrete()
+}
+
 /// [`function_taint_summary`] for reporting arguments at a call; `None` unless
 /// the body may pass a parameter to a sink.
 pub fn function_param_sinks(

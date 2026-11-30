@@ -460,6 +460,10 @@ pub struct FlowState {
     /// Whether this is a closure body, whose summary its enclosing body reads even outside summaries.
     pub summarizes_closure: bool,
 
+    /// Whether reads of globals and static properties leave out what other functions write:
+    /// set outside the main pass, where writers reading each other's globals would form a cycle.
+    pub skips_global_writers: bool,
+
     /// Set while narrowing from `assert()`, whose check production builds compile out.
     pub ignore_taint_guards: bool,
 
@@ -1013,6 +1017,7 @@ impl FlowState {
             literal_values: Arc::default(),
             summarizing_taint: false,
             summarizes_closure: false,
+            skips_global_writers: false,
             ignore_taint_guards: false,
             redirect_pending: None,
             redirect_fallthrough: None,
@@ -4294,6 +4299,7 @@ impl FlowState {
             closures,
             summarizing_taint,
             summarizes_closure,
+            skips_global_writers,
             byref_out_slots,
             param_slots,
             non_array_params,
