@@ -1076,6 +1076,13 @@ impl<'a> ExpressionAnalyzer<'a> {
                         ctx.set_var_taint(name, taint);
                     }
                 }
+                if let (ExprKind::Variable(name), Some(block)) = (
+                    &a.target.kind,
+                    crate::frameworks::wordpress::registered_block_name(self.db, &a.value),
+                ) {
+                    std::sync::Arc::make_mut(&mut ctx.block_types)
+                        .insert(mir_types::Name::from(name.trim_start_matches('$')), block);
+                }
                 self.pure_write_target = false;
                 // A PLAIN (non-`=&`) write to a variable already ref-aliased
                 // to a property mutates that property through the reference

@@ -667,6 +667,9 @@ pub struct FlowState {
     /// non-object, `"*"` for any), while every write to it was recorded here.
     pub class_taints: Arc<FxHashMap<Name, ClassTaints>>,
 
+    /// WordPress block types fetched by literal name, `$block = $registry->get_registered('core/x')`.
+    pub block_types: Arc<FxHashMap<Name, Arc<str>>>,
+
     /// Pre-converted (line, col_start, line_end, col_end) of the first assignment
     /// to each variable. Used to emit accurate locations for UnusedVariable / UnusedParam.
     pub var_locations: Arc<FxHashMap<Name, (u32, u16, u32, u16)>>,
@@ -999,6 +1002,7 @@ impl FlowState {
             has_dynamic_tainted_var_def: false,
             non_html_response: false,
             class_taints: Arc::default(),
+            block_types: Arc::default(),
             inside_finally: false,
             is_generator: false,
             inside_constructor: false,
@@ -1385,6 +1389,7 @@ impl FlowState {
     }
 
     fn write_var_type(&mut self, sym: Name, ty: Type) {
+        remove_entry(&mut self.block_types, &sym);
         if self.literal_values.contains_key(&sym) {
             Arc::make_mut(&mut self.literal_values).remove(&sym);
         }

@@ -89,6 +89,37 @@ pub(crate) fn handles_upload(db: &dyn MirDatabase, fn_name_lower: &str) -> bool 
     ) && active(db)
 }
 
+/// The block name in `$registry->get_registered('core/x')`.
+pub(crate) fn registered_block_name(
+    db: &dyn MirDatabase,
+    value: &Expr,
+) -> Option<std::sync::Arc<str>> {
+    let ExprKind::MethodCall(mc) = &crate::taint::unwrap_parens(value).kind else {
+        return None;
+    };
+    let ExprKind::Identifier(method) = &mc.method.kind else {
+        return None;
+    };
+    if !method.eq_ignore_ascii_case("get_registered") || !active(db) {
+        return None;
+    }
+    match &crate::taint_guard::positional_arg(&mc.args, 0)?.kind {
+        ExprKind::String(name) => Some(crate::ast_ext::ByteStringExt::as_str(name).into()),
+        _ => None,
+    }
+}
+
+/// The function rendering core block `name`: `core/legacy-widget` renders with
+/// `render_block_core_legacy_widget()`.
+pub(crate) fn core_block_render_callback(name: &str) -> Option<String> {
+    let block = name.strip_prefix("core/")?;
+    (!block.is_empty()
+        && block
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'))
+    .then(|| format!("render_block_core_{}", block.replace('-', "_")))
+}
+
 /// `wp_json_encode()` hands its value and flags to `json_encode()`.
 pub(crate) fn encodes_json(db: &dyn MirDatabase, fn_name_lower: &str) -> bool {
     fn_name_lower == "wp_json_encode" && active(db)

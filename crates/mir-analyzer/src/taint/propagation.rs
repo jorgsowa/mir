@@ -458,6 +458,50 @@ pub(super) fn demanding_taint(taint: Taint, ctx: &FlowState) -> Taint {
     }
 }
 
+/// `$block->render($attributes, $content)` on a core block type fetched by name returns what the
+/// block's render callback returns for those arguments.
+fn block_render_taint(
+    mc: &php_ast::owned::MethodCallExpr,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Option<Taint> {
+    if ctx.block_types.is_empty() {
+        return None;
+    }
+    let ExprKind::Identifier(method) = &mc.method.kind else {
+        return None;
+    };
+    let ExprKind::Variable(var) = &unwrap_parens(&mc.object).kind else {
+        return None;
+    };
+    if !method.eq_ignore_ascii_case("render") {
+        return None;
+    }
+    let block = ctx
+        .block_types
+        .get(&mir_types::Name::from(var.trim_start_matches('$')))?;
+    let callback = crate::frameworks::wordpress::core_block_render_callback(block)?;
+    let f = crate::db::find_function_from(db, file, crate::db::Fqcn::from_str(db, &callback))?;
+    is_user_code(f.location.as_ref()).then(|| {
+        user_call_taint(
+            &f.params,
+            &mc.args,
+            f.return_type.as_deref(),
+            f.taint.as_deref(),
+            CalleeBody::of(f.location.as_ref(), file),
+            None,
+            || crate::db::taint_sources::function_returns_param(db, file, f.fqn.as_ref()),
+            || false,
+            || crate::db::taint_sources::function_reads_source(db, file, f.fqn.as_ref()),
+            || crate::db::function_taint_summary(db, file, f.fqn.as_ref()),
+            ctx,
+            db,
+            file,
+        )
+    })
+}
+
 /// Taint of a call to user code, from the callee's annotations and inferred summary.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn user_call_taint(
@@ -1712,6 +1756,9 @@ fn own_expr_taint(
         }),
 
         ExprKind::MethodCall(mc) | ExprKind::NullsafeMethodCall(mc) => {
+            if let Some(taint) = block_render_taint(mc, ctx, db, file) {
+                return taint;
+            }
             if let Some(key) = server_bag_read_key(&mc.object, &mc.method, &mc.args) {
                 if is_server_bag_receiver(&mc.object, ctx, db, file) {
                     return server_bag_read_taint(key, &mc.args, ctx, db, file);
