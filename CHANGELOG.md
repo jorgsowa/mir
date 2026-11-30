@@ -176,6 +176,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A WordPress HTTP API response (`wp_remote_get()` and its siblings) from a URL whose origin the client can't choose carries none of the request's taint, as `file_get_contents()` returns its file's data (WordPress.org API responses in plugin and theme installs, credits, translations).
 - A core block type fetched by name, `$registry->get_registered('core/x')`, renders through `render_block_core_x()`, so `$block->render($attributes)` returns what that callback returns for those attributes (WordPress legacy widget previews).
 - In script scope `$GLOBALS['x'] = ...` defines the variable `$x` (WordPress `wp-settings.php` setting `$wp_query` and `$wp_rewrite`).
 - Array element taint is kept apart by the class of the object each element is, so narrowing a value read from the array with `instanceof` or an assertion helper keeps only what objects of that class carried (WordPress REST batch `$matches` holding `WP_Error`s beside requests).

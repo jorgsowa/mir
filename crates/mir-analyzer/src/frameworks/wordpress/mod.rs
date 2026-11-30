@@ -89,6 +89,21 @@ pub(crate) fn handles_upload(db: &dyn MirDatabase, fn_name_lower: &str) -> bool 
     ) && active(db)
 }
 
+/// The WordPress HTTP API's request functions, which return the remote server's response.
+pub(crate) fn fetches_url(db: &dyn MirDatabase, fn_name_lower: &str) -> bool {
+    matches!(
+        fn_name_lower,
+        "wp_remote_get"
+            | "wp_remote_post"
+            | "wp_remote_head"
+            | "wp_remote_request"
+            | "wp_safe_remote_get"
+            | "wp_safe_remote_post"
+            | "wp_safe_remote_head"
+            | "wp_safe_remote_request"
+    ) && active(db)
+}
+
 /// The block name in `$registry->get_registered('core/x')`.
 pub(crate) fn registered_block_name(
     db: &dyn MirDatabase,

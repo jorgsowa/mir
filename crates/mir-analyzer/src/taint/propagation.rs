@@ -1541,6 +1541,13 @@ fn own_expr_taint(
                 if crate::frameworks::wordpress::handles_upload(db, &lower_name) {
                     return Taint::NONE;
                 }
+                // A server the client can't choose sends its own response, as `file_get_contents()` reads its own data.
+                if crate::frameworks::wordpress::fetches_url(db, &lower_name)
+                    && crate::taint_guard::positional_arg(&fc.args, 0)
+                        .is_some_and(|url| !expr_taint(url, ctx, db, file).intersects(Taint::SSRF))
+                {
+                    return Taint::NONE;
+                }
                 if let Some(removed) =
                     crate::frameworks::wordpress::sanitized_kinds(db, &lower_name)
                 {
