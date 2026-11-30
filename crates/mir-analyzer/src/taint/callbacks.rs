@@ -250,7 +250,7 @@ fn class_prop_closure(
     let key = crate::db::taint_sources::prop_key(prop, false);
     let mut held: Option<HeldClosure> = None;
     for (owner, method) in
-        crate::db::taint_sources::class_property_any_writers(db, file, class, key)
+        crate::db::taint_sources::class_property_closure_writers(db, file, class, key)
     {
         let Some(summary) =
             crate::db::method_taint_summary(db, file, owner.as_str(), method.as_str())

@@ -1307,8 +1307,8 @@ pub(crate) fn class_property_writers(
     property_writers(db, Name::new(class), key, from_package).clone()
 }
 
-/// Every method of `class` or its ancestors writing property `key`, whatever it stores.
-pub(crate) fn class_property_any_writers(
+/// Every method of `class` or its ancestors storing a closure or callable in property `key`.
+pub(crate) fn class_property_closure_writers(
     db: &dyn MirDatabase,
     from: &str,
     class: &str,
@@ -1332,7 +1332,13 @@ pub(crate) fn class_property_any_writers(
         let owner = Name::new(owner.as_ref());
         let facts = file_source_facts(db, sf);
         for method in facts.prop_writers.get(&(owner, key)).into_iter().flatten() {
-            writers.push((owner, *method));
+            let stores_closure = facts
+                .decls
+                .get(&(owner, Some(*method)))
+                .is_some_and(|decl| decl.closure_prop_writes.contains(&key));
+            if stores_closure {
+                writers.push((owner, *method));
+            }
         }
     }
     writers
