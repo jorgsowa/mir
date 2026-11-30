@@ -308,8 +308,13 @@ pub fn method_param_sinks(
 }
 
 /// Source taint the global `var` holds after the top-level code of `file`
-/// or of the files joined to it by includes.
-pub fn global_var_taint(db: &dyn MirDatabase, file: &str, var: &str) -> crate::taint::Taint {
+/// or of the files joined to it by includes, and, with `with_writers`, what functions write to it.
+pub fn global_var_taint(
+    db: &dyn MirDatabase,
+    file: &str,
+    var: &str,
+    with_writers: bool,
+) -> crate::taint::Taint {
     if !db.taint_analysis() {
         return crate::taint::Taint::NONE;
     }
@@ -318,11 +323,15 @@ pub fn global_var_taint(db: &dyn MirDatabase, file: &str, var: &str) -> crate::t
         return crate::taint::Taint::NONE;
     };
     // Functions and methods writing it through `global` or `$GLOBALS`.
-    let mut taint = super::taint_sources::global_write_taint(
-        db,
-        file,
-        super::taint_sources::global_write_key(None, var.as_str()),
-    );
+    let mut taint = if with_writers {
+        super::taint_sources::global_write_taint(
+            db,
+            file,
+            super::taint_sources::global_write_key(None, var.as_str()),
+        )
+    } else {
+        crate::taint::Taint::NONE
+    };
     for member in super::taint_sources::include_group(db, sf).iter() {
         if !super::taint_sources::global_may_read_source(db, *member, var) {
             continue;

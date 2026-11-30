@@ -1215,7 +1215,12 @@ impl<'a> StatementsAnalyzer<'a> {
                 ctx.mark_escaped(var_name, None);
                 ctx.set_var_taint(
                     var_name,
-                    crate::db::global_var_taint(self.db, &self.file, var_name),
+                    crate::db::global_var_taint(
+                        self.db,
+                        &self.file,
+                        var_name,
+                        !ctx.summarizing_taint,
+                    ),
                 );
                 self.taint_summary.declare_global(var_name);
                 std::sync::Arc::make_mut(&mut ctx.byref_param_names)
