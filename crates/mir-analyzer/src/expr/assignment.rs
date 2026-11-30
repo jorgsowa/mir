@@ -962,6 +962,21 @@ impl<'a> ExpressionAnalyzer<'a> {
         } else {
             rhs_taint
         };
+        let global = match &a.target.kind {
+            ExprKind::Variable(name)
+                if self
+                    .taint_summary
+                    .is_declared_global(name.trim_start_matches('$')) =>
+            {
+                Some(name.trim_start_matches('$'))
+            }
+            ExprKind::ArrayAccess(aa) => crate::taint::globals_entry(aa),
+            _ => None,
+        };
+        if let Some(global) = global {
+            let key = crate::db::taint_sources::global_write_key(None, global);
+            self.taint_summary.record_global_write(key, rhs_taint);
+        }
         if let Some(key) = crate::taint::own_property_written(&a.target, ctx, self.db, &self.file) {
             let plain_this_write = a.op == AssignOp::Assign
                 && !a.by_ref
@@ -1400,6 +1415,15 @@ impl<'a> ExpressionAnalyzer<'a> {
                             resolve_static_prop_target(spa, ctx, self.db, &self.file)
                         {
                             ctx.set_static_prop_taint(&fqcn, &prop_name, rhs_taint);
+                            ctx.mark_static_prop_written(&fqcn, &prop_name);
+                            let key = crate::db::taint_sources::prop_key(&prop_name, true);
+                            self.taint_summary.record_global_write(
+                                crate::db::taint_sources::global_write_key(
+                                    Some(&fqcn),
+                                    key.as_str(),
+                                ),
+                                rhs_taint,
+                            );
                             let name = crate::taint::static_prop_trail_name(&fqcn, &prop_name);
                             std::sync::Arc::make_mut(&mut ctx.taint_trails).remove(&name);
                             self.record_static_prop_trail(

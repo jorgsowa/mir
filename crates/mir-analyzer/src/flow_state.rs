@@ -2903,6 +2903,22 @@ impl FlowState {
         );
     }
 
+    /// Remember that every path so far wrote static property `fqcn::$prop` in this body.
+    pub fn mark_static_prop_written(&mut self, fqcn: &str, prop: &str) {
+        // No variable name contains `::`, so the key can't clash with an object's property.
+        let key = (Name::from(format!("{fqcn}::").as_str()), Name::from(prop));
+        if !self.local_props.contains(&key) {
+            Arc::make_mut(&mut self.local_props).insert(key);
+        }
+    }
+
+    pub fn static_prop_written(&self, fqcn: &str, prop: &str) -> bool {
+        !self.local_props.is_empty()
+            && self
+                .local_props
+                .contains(&(Name::from(format!("{fqcn}::").as_str()), Name::from(prop)))
+    }
+
     pub fn static_prop_taint(&self, fqcn: &str, prop: &str) -> Taint {
         if self.tainted_static_props.is_empty() {
             return Taint::default();

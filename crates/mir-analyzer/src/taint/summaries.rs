@@ -223,6 +223,11 @@ pub struct TaintSummary {
     pub return_closure: Option<HeldClosure>,
     /// Closures the body leaves in `$this`'s properties.
     pub prop_closures: Vec<(mir_types::Name, HeldClosure)>,
+    /// Source taint written to globals and static properties, keyed like
+    /// [`crate::db::taint_sources::global_write_key`].
+    pub global_writes: Vec<(mir_types::Name, Taint)>,
+    /// Variables a `global` statement bound, while the body is analyzed.
+    pub(super) declared_globals: Vec<mir_types::Name>,
     /// Taint of the messages of exceptions the body throws and doesn't catch.
     pub throws: Taint,
     /// How source data the body reads reaches its return value.
@@ -288,6 +293,7 @@ impl TaintSummary {
             && self.param_calls.is_empty()
             && self.return_closure.is_none()
             && self.prop_closures.is_empty()
+            && self.global_writes.is_empty()
             && self.prop_writes.is_empty()
             && self.return_props.is_empty()
             && !self.returns_receiver
@@ -680,6 +686,9 @@ impl TaintSummary {
         }
         for (prop, closure) in other.prop_closures {
             self.record_prop_closure(prop, closure);
+        }
+        for (key, taint) in other.global_writes {
+            self.record_global_write(key, taint);
         }
         for (key, taint) in other.prop_writes {
             self.record_prop_write(key, taint);
@@ -1188,6 +1197,36 @@ impl TaintSummary {
         own
     }
 
+    pub fn declare_global(&mut self, name: &str) {
+        let name = mir_types::Name::new(name);
+        if !self.declared_globals.contains(&name) {
+            self.declared_globals.push(name);
+        }
+    }
+
+    pub fn is_declared_global(&self, name: &str) -> bool {
+        self.declared_globals.iter().any(|g| g.as_str() == name)
+    }
+
+    /// Record source taint written to a global or static property; labels stay with the body.
+    pub fn record_global_write(&mut self, key: mir_types::Name, taint: Taint) {
+        let taint = taint.concrete();
+        if taint.is_empty() {
+            return;
+        }
+        match self.global_writes.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, existing)) => *existing |= taint,
+            None => self.global_writes.push((key, taint)),
+        }
+    }
+
+    pub fn global_write(&self, key: mir_types::Name) -> Taint {
+        self.global_writes
+            .iter()
+            .filter(|(k, _)| *k == key)
+            .fold(Taint::NONE, |acc, (_, t)| acc | *t)
+    }
+
     pub fn record_return_closure(&mut self, closure: HeldClosure) {
         match &mut self.return_closure {
             Some(existing) => existing.absorb(closure),
@@ -1358,6 +1397,7 @@ pub fn finish_summary(summary: &mut TaintSummary, ctx: &FlowState, source: &str)
     }
     let mut summary = std::mem::take(summary);
     summary.overwritten_props.clear();
+    summary.declared_globals.clear();
     if ctx.is_generator {
         summary.return_keys = std::mem::take(&mut summary.yield_keys);
         summary.return_element_keys = ReturnKeys::Unknown;

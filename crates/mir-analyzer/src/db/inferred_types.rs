@@ -317,7 +317,12 @@ pub fn global_var_taint(db: &dyn MirDatabase, file: &str, var: &str) -> crate::t
     let Some(sf) = db.lookup_source_file(file) else {
         return crate::taint::Taint::NONE;
     };
-    let mut taint = crate::taint::Taint::NONE;
+    // Functions and methods writing it through `global` or `$GLOBALS`.
+    let mut taint = super::taint_sources::global_write_taint(
+        db,
+        file,
+        super::taint_sources::global_write_key(None, var.as_str()),
+    );
     for member in super::taint_sources::include_group(db, sf).iter() {
         if !super::taint_sources::global_may_read_source(db, *member, var) {
             continue;

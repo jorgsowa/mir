@@ -65,6 +65,9 @@ struct DeclFacts {
     prop_writes: Vec<(Name, ValueFacts)>,
     /// Properties of `$this` given a closure or first-class callable.
     closure_prop_writes: Vec<Name>,
+    /// Globals (`global $x`, `$GLOBALS['x']`) and static properties (`Class::$x`) given a value
+    /// that may carry data, keyed like [`global_write_key`].
+    global_writes: Vec<(Name, ValueFacts)>,
     /// Calls to the class's own methods `(class, lowercased method)`, with what their arguments carry.
     own_calls: Vec<((Name, Name), ValueFacts)>,
     /// Some `return` may carry a parameter's data.
@@ -92,6 +95,7 @@ impl DeclFacts {
         self.body.is_empty()
             && self.prop_writes.is_empty()
             && self.closure_prop_writes.is_empty()
+            && self.global_writes.is_empty()
             && self.own_calls.is_empty()
             && !self.returns_param
             && !self.returns_prop
@@ -103,6 +107,78 @@ impl DeclFacts {
             && !self.throws_first
             && !self.sends_headers
     }
+}
+
+/// The key a summary records a write to a global under: `x` for `global $x` and
+/// `$GLOBALS['x']`, `Class::$x` for a static property.
+pub(crate) fn global_write_key(class: Option<&str>, name: &str) -> Name {
+    match class {
+        Some(class) => Name::new(&format!("{}::{name}", class.trim_start_matches('\\'))),
+        None => Name::new(name),
+    }
+}
+
+/// Every function and method of the program writing each global or static property, by
+/// [`global_write_key`].
+#[salsa::tracked(returns(ref))]
+pub(crate) fn global_writers(db: &dyn MirDatabase) -> FxHashMap<Name, Vec<(SourceFile, DeclKey)>> {
+    let _ = db.workspace_revision().revision(db);
+    let mut writers: FxHashMap<Name, Vec<(SourceFile, DeclKey)>> = FxHashMap::default();
+    for file in db.all_source_files().iter() {
+        if crate::stubs::is_stub_path(file.path(db).as_ref()) {
+            continue;
+        }
+        let facts = file_source_facts(db, *file);
+        for (decl, facts) in &facts.decls {
+            for (key, _) in &facts.global_writes {
+                writers.entry(*key).or_default().push((*file, *decl));
+            }
+        }
+    }
+    writers
+}
+
+/// Whether the value `decl` in `file` writes to global `key` may carry source data.
+#[salsa::tracked]
+fn global_write_reads_source(
+    db: &dyn MirDatabase,
+    file: SourceFile,
+    decl: DeclKey,
+    key: Name,
+) -> bool {
+    let facts = file_source_facts(db, file);
+    facts.decls.get(&decl).is_some_and(|decl| {
+        decl.global_writes
+            .iter()
+            .any(|(k, value)| *k == key && value_reads_source(db, file.path(db), value))
+    })
+}
+
+/// Source taint the program's functions and methods write to the global or static property
+/// `key`, from their summaries.
+pub(crate) fn global_write_taint(
+    db: &dyn MirDatabase,
+    from: &str,
+    key: Name,
+) -> crate::taint::Taint {
+    use crate::taint::Taint;
+    let Some(writers) = global_writers(db).get(&key) else {
+        return Taint::NONE;
+    };
+    writers.iter().fold(Taint::NONE, |acc, (sf, decl)| {
+        // Only a value that may hold source data is worth the writer's summary.
+        if !global_write_reads_source(db, *sf, *decl, key) {
+            return acc;
+        }
+        let (owner, method) = decl;
+        let summary = match method {
+            Some(method) => {
+                crate::db::method_taint_summary(db, from, owner.as_str(), method.as_str())
+            }
+            None => crate::db::function_taint_summary(db, from, owner.as_str()),
+        };
+        acc | summary.map_or(Taint::NONE, |s| s.global_write(key))
+    })
 }
 
 /// `prop` for an instance property, `$prop` for a static one.
@@ -473,6 +549,8 @@ struct Scan<'a> {
     locals: FxHashMap<String, Name>,
     /// What each local may hold, flow-insensitively.
     local_values: FxHashMap<String, ValueFacts>,
+    /// Variables a `global` statement binds in this body.
+    declared_globals: rustc_hash::FxHashSet<String>,
     facts: DeclFacts,
 }
 
@@ -500,6 +578,7 @@ impl<'a> Scan<'a> {
             parent_fqcn,
             locals: FxHashMap::default(),
             local_values: FxHashMap::default(),
+            declared_globals: Default::default(),
             facts: DeclFacts::default(),
         }
     }
@@ -632,6 +711,13 @@ impl<'a> Scan<'a> {
     }
 
     /// The class property an expression names: `$this->p`, `$obj->p`, `self::$p`.
+    fn record_global_write(&mut self, key: Name, value: &ValueFacts) {
+        match self.facts.global_writes.iter_mut().find(|(k, _)| *k == key) {
+            Some((_, existing)) => existing.merge(value),
+            None => self.facts.global_writes.push((key, value.clone())),
+        }
+    }
+
     fn property_of(&self, expr: &Expr) -> Option<(Name, Name)> {
         match &expr.kind {
             ExprKind::PropertyAccess(pa) | ExprKind::NullsafePropertyAccess(pa) => {
@@ -837,7 +923,16 @@ impl<'a> Scan<'a> {
         match &target.kind {
             ExprKind::Variable(name) => {
                 let name = name.trim_start_matches('$').to_string();
+                if !value.is_empty() && self.declared_globals.contains(&name) {
+                    self.record_global_write(global_write_key(None, &name), &value);
+                }
                 self.local_values.entry(name).or_default().merge(&value);
+            }
+            ExprKind::ArrayAccess(aa) if crate::taint::globals_entry(aa).is_some() => {
+                if !value.is_empty() {
+                    let name = crate::taint::globals_entry(aa).unwrap_or_default();
+                    self.record_global_write(global_write_key(None, name), &value);
+                }
             }
             ExprKind::ArrayAccess(aa) => self.record_assign(&aa.array, value),
             ExprKind::Array(elements) => {
@@ -853,6 +948,10 @@ impl<'a> Scan<'a> {
                 let Some((class, key)) = self.property_of(target) else {
                     return;
                 };
+                if !value.is_empty() && matches!(target.kind, ExprKind::StaticPropertyAccess(_)) {
+                    let global = global_write_key(Some(class.as_str()), key.as_str());
+                    self.record_global_write(global, &value);
+                }
                 if value.is_empty() || self.self_fqcn != Some(class) {
                     return;
                 }
@@ -917,6 +1016,14 @@ impl OwnedVisitor for Scan<'_> {
 
     fn visit_stmt(&mut self, stmt: &php_ast::owned::Stmt) -> ControlFlow<()> {
         match &stmt.kind {
+            StmtKind::Global(vars) => {
+                for var in vars.iter() {
+                    if let ExprKind::Variable(name) = &var.kind {
+                        self.declared_globals
+                            .insert(name.trim_start_matches('$').to_string());
+                    }
+                }
+            }
             StmtKind::Foreach(f) => {
                 let value = self.value_facts(&f.expr);
                 if let Some(key) = &f.key {

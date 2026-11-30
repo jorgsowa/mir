@@ -168,7 +168,7 @@ pub fn is_trusted_superglobal_field(aa: &php_ast::owned::ArrayAccessExpr) -> boo
 }
 
 /// The global variable `$GLOBALS['name']` reads.
-pub(super) fn globals_entry(aa: &php_ast::owned::ArrayAccessExpr) -> Option<&str> {
+pub fn globals_entry(aa: &php_ast::owned::ArrayAccessExpr) -> Option<&str> {
     let Some(ExprKind::String(key)) = aa.index.as_ref().map(|i| &i.kind) else {
         return None;
     };
@@ -371,7 +371,8 @@ pub(super) fn request_source_safe_kinds(method_lower: &str) -> Taint {
         // Symfony rejects hosts with characters outside `[-a-zA-Z0-9_.:\[\]]`: no `/` or shell
         // metacharacter. A URL aimed at the request's own host is HostHeaderInjection, not SSRF.
         "gethost" | "gethttphost" => Taint::FILE | Taint::SHELL | Taint::SSRF,
-        "getschemeandhttphost" => Taint::SHELL | Taint::SSRF,
+        // Starts with `http://` or `https://`, so it can't name a function or method either.
+        "getschemeandhttphost" => Taint::SHELL | Taint::SSRF | Taint::CALLABLE,
         // The base path is where the site sits under that host, as every absolute URL it builds starts.
         "getbasepath" | "getbaseurl" => Taint::SSRF,
         _ => Taint::NONE,

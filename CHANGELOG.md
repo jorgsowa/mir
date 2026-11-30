@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Request data a function or method writes to a global (`global $x; $x = ...` or `$GLOBALS['x'] = ...`) or to a static property of any class (`Registry::$title = ...`) reaches the functions that read it, not only data written at file scope. A summary records the source taint a body writes to each global; a static property the reading body itself wrote keeps what it wrote. `$_SESSION` round trips stay with `--taint-stored`.
 - An object stored in another object's property keeps its own properties apart, one level deep: `$box = new Box(new Item($_GET['x'])); echo $box->item->value;`, `$holder->item = new Item($x)`, and `$this->item = new Item($_GET['x'])` in one method read as `$this->item->get()` or `$this->item->value` in another. A summary records what a stored object holds as `prop->inner` writes.
 - `wp_json_encode()` with `JSON_HEX_TAG` clears HTML taint like `json_encode()`, so JSON printed into a `<script>` block isn't reported.
 - A callable a function or method calls hands it the arguments it passes, so the callable's sinks report at the call: a closure, arrow function, function name, `[$object, 'method']` or first-class callable passed to `apply($f, $x)` whose body runs `$f($x)`, also through another function forwarding the callable. Summaries record which parameters a body calls and with what.
@@ -175,6 +176,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `getSchemeAndHttpHost()` no longer counts as a callable name: it starts with `http://` or `https://`. Drupal's form builder no longer reports `TaintedCallable` through `$base_root`.
 - A small bounded int range fits a declared union that lists each of its values, so `return max(self::ERROR_GENERIC_FAILURE, $e->getCode())` no longer reports `InvalidReturnType 'int<2, 2>'` against `@return self::ERROR_*` (Composer `Installer.php`).
 - In Drupal render arrays, an element read under a key from `Element::children()` or `Element::getVisibleChildren()` is a child element, never a `#` property, so taint in a property (`'#theme'`) no longer reaches a sink on a child's `'#post_render'` in a recursive render. A child's own taint still does.
 - A method used as a callback (`array_map($this->quote(...), $values)`, `Util::backquote(...)`, `[$this, 'quote']`) returns what its body returns, so an escaping method clears the values it maps; before, the result kept every input's taint. A method called on a tainted receiver keeps the keys its body returns, each also holding the receiver's taint. On phpMyAdmin this removes 4 SQL findings where each value was escaped this way.

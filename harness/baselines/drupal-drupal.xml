@@ -2241,9 +2241,6 @@
     <InvalidMethodCall>
       <code><![CDATA[$parsed_entity->save()]]></code>
     </InvalidMethodCall>
-    <TaintedCallable>
-      <code><![CDATA[$this->getIncludes($request, $primary_data)]]></code>
-    </TaintedCallable>
     <UndefinedFunction>
       <code><![CDATA[user_cancel([], $entity->id(), $cancel_method)]]></code>
       <code><![CDATA[batch_get()]]></code>

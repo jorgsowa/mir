@@ -1217,6 +1217,7 @@ impl<'a> StatementsAnalyzer<'a> {
                     var_name,
                     crate::db::global_var_taint(self.db, &self.file, var_name),
                 );
+                self.taint_summary.declare_global(var_name);
                 std::sync::Arc::make_mut(&mut ctx.byref_param_names)
                     .insert(mir_types::Name::from(var_name));
                 let (line, col_start) = self.offset_to_line_col(var.span.start);

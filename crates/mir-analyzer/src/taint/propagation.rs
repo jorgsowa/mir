@@ -1694,7 +1694,16 @@ fn own_expr_taint(
         )
         .map_or(Taint::NONE, |(fqcn, prop_name)| {
             let key = crate::db::taint_sources::prop_key(&prop_name, true);
-            ctx.static_prop_taint(&fqcn, &prop_name) | class_property_taint(db, file, &fqcn, key)
+            // What this body last wrote there wins over what other functions write.
+            let elsewhere = if ctx.static_prop_written(&fqcn, &prop_name) {
+                Taint::NONE
+            } else {
+                let global = crate::db::taint_sources::global_write_key(Some(&fqcn), key.as_str());
+                crate::db::taint_sources::global_write_taint(db, file, global)
+            };
+            ctx.static_prop_taint(&fqcn, &prop_name)
+                | class_property_taint(db, file, &fqcn, key)
+                | elsewhere
         }),
 
         ExprKind::MethodCall(mc) | ExprKind::NullsafeMethodCall(mc) => {
