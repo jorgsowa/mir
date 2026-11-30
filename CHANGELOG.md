@@ -176,6 +176,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A generic class written without type arguments (`@return Collection`) binds the templates a parameter would take from it to `mixed`. A `flatMap()` callback returning a literal array on one path and an untyped collection on another no longer binds the result's values to the literal's shape, so `prepend()` and `push()` of other arrays aren't `InvalidArgument` (Laravel `LengthAwarePaginator::linkCollection()`).
 - Parameters past the 26th share one taint label with the 26th, so a function with more parameters keeps their sinks and returns instead of losing them silently.
 - `++`/`--` on a string (or untyped) variable keeps it a string, so `$s = $_GET['x']; $s++; echo $s;` is still reported; `"a"++` is `"b"`, not an int.
 - `getSchemeAndHttpHost()` no longer counts as a callable name: it starts with `http://` or `https://`. Drupal's form builder no longer reports `TaintedCallable` through `$base_root`.

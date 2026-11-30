@@ -1315,6 +1315,14 @@ fn infer_from_pair(
                     if let Some((afqcn, ap)) = arg_class {
                         if pfqcn == afqcn {
                             let ap = iteration_shorthand_args(afqcn, ap);
+                            // A bare `ClassName` says nothing about its params, so they bind to mixed.
+                            let unknown;
+                            let ap = if ap.is_empty() && !pp.is_empty() {
+                                unknown = vec![Type::mixed(); pp.len()];
+                                &unknown[..]
+                            } else {
+                                &ap[..]
+                            };
                             for (p_param, a_param) in pp.iter().zip(ap.iter()) {
                                 infer_from_pair(
                                     db,
