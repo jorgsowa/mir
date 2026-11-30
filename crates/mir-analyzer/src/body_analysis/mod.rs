@@ -133,6 +133,9 @@ pub(crate) struct InferredTypes {
     pub(crate) global_taint: Vec<(mir_types::Name, crate::taint::Taint)>,
     /// Variables a file's top-level code leaves defined: type, and whether every path assigns it.
     pub(crate) top_level_vars: Vec<(mir_types::Name, Arc<Type>, bool)>,
+    /// Whether a file's top-level code may define variables it doesn't name, through `extract()`
+    /// or an include outside the analyzed code.
+    pub(crate) top_level_defines_any: bool,
 }
 
 /// Nearest ancestor `@param` docblock type for parameter `index` that refines
@@ -1112,6 +1115,7 @@ impl<'a> BodyAnalyzer<'a> {
             .collect();
         vars.sort_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
         types.top_level_vars = vars;
+        types.top_level_defines_any = ctx.has_dynamic_var_def;
     }
 
     fn record_method_taint(&self, fqcn: &str, name: &str, summary: crate::taint::TaintSummary) {

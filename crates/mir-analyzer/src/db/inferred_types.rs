@@ -416,6 +416,22 @@ pub(crate) struct IncludedVar {
 
 /// Variables the include expression starting at `offset` in `file` defines in the including
 /// scope, merged over every file it may load. Empty when no target is a workspace file.
+/// Whether the include at `offset` may define variables it doesn't name: it names no file of the
+/// analyzed project, or the file it runs may itself define any.
+pub(crate) fn include_defines_any(db: &dyn MirDatabase, file: &str, offset: u32) -> bool {
+    let Some(sf) = db.lookup_source_file(file) else {
+        return true;
+    };
+    let sites = super::taint_sources::include_site_files(db, sf);
+    let mut targets = sites.iter().filter(|(at, _)| *at == offset).peekable();
+    if targets.peek().is_none() {
+        return true;
+    }
+    targets.any(|(_, target)| {
+        crate::db::infer_member(db, *target, ScopeKey::FileExec, None, false).top_level_defines_any
+    })
+}
+
 pub(crate) fn included_file_vars(
     db: &dyn MirDatabase,
     file: &str,

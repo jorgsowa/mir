@@ -1128,6 +1128,10 @@ impl<'a> ExpressionAnalyzer<'a> {
                     &self.file,
                     expr.span.start,
                 ));
+                // A file outside the analyzed code, like an install's `wp-config.php`, may define anything.
+                if crate::db::include_defines_any(self.db, &self.file, expr.span.start) {
+                    ctx.has_dynamic_var_def = true;
+                }
                 // A require/include can read any variable currently in scope, so
                 // mark all pending writes as consumed and mark the names as read.
                 // This covers both the last_write_locs path and the assigned_vars
