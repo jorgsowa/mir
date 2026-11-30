@@ -80,6 +80,15 @@ pub(crate) fn checks_file_type(db: &dyn MirDatabase, fn_name_lower: &str) -> boo
     ) && active(db)
 }
 
+/// Upload handlers moving a PHP temporary file into the uploads directory under a sanitized
+/// name with an allowed extension; the client picks neither the path nor `tmp_name`.
+pub(crate) fn handles_upload(db: &dyn MirDatabase, fn_name_lower: &str) -> bool {
+    matches!(
+        fn_name_lower,
+        "wp_handle_upload" | "wp_handle_sideload" | "_wp_handle_upload"
+    ) && active(db)
+}
+
 /// `wp_json_encode()` hands its value and flags to `json_encode()`.
 pub(crate) fn encodes_json(db: &dyn MirDatabase, fn_name_lower: &str) -> bool {
     fn_name_lower == "wp_json_encode" && active(db)

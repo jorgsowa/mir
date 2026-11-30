@@ -1494,6 +1494,9 @@ fn own_expr_taint(
                 ) {
                     return args_taint(&fc.args, ctx, db, file);
                 }
+                if crate::frameworks::wordpress::handles_upload(db, &lower_name) {
+                    return Taint::NONE;
+                }
                 if let Some(removed) =
                     crate::frameworks::wordpress::sanitized_kinds(db, &lower_name)
                 {

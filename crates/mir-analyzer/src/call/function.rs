@@ -937,7 +937,12 @@ impl CallAnalyzer {
                 &arg_types,
                 None,
                 &taint_sink_params,
-                |db, file| crate::db::function_param_sinks(db, file, &resolved.fqn),
+                |db, file| {
+                    if crate::frameworks::wordpress::handles_upload(db, &fn_name_lower) {
+                        return None;
+                    }
+                    crate::db::function_param_sinks(db, file, &resolved.fqn)
+                },
                 span,
             );
             crate::taint::check_callback_sinks(ea, &fn_name_lower, &call.args, ctx, span);
