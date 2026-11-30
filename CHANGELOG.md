@@ -176,6 +176,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A file-scope call to a function documenting `@global Type $x` defines `$x`, which PHP shares with the function's `global $x` (WordPress `setup-config.php` after `require_wp_db()`).
 - An `@phpstan-assert-if-true` helper narrows an array element passed to it, `is_wp_error($p['a'])`, like `instanceof` does.
 - An omitted argument whose default is a global constant, `$output = OBJECT`, takes the constant's value in a conditional return type (WordPress `wpdb::get_row()`).
 - A raw `echo` in a body that also has an output mode switch, `if (!self::$asFile) { echo htmlspecialchars($line); return; }`, writes another format, like a download, so it isn't `TaintedHtml`. The switch must read no variable but `$this` (phpMyAdmin's export `OutputHandler::addLine()`).

@@ -1899,6 +1899,22 @@ impl CallAnalyzer {
                 span,
             );
 
+            // At file scope a callee's `global $x` is this scope's `$x`, so its `@global` defines it.
+            if ctx.current_function_fqn.is_none()
+                && ctx.self_fqcn.is_none()
+                && ctx.current_method_name.is_none()
+                && !ctx.summarizes_closure
+            {
+                let here = crate::db::Fqcn::from_str(ea.db, &resolved.fqn);
+                if let Some(def) = crate::db::find_function_from(ea.db, &ea.file, here) {
+                    for (name, ty) in def.globals.iter() {
+                        if !ctx.var_is_defined(name) {
+                            ctx.set_var(name, ty.clone());
+                        }
+                    }
+                }
+            }
+
             ea.record_symbol(
                 call.name.span,
                 ReferenceKind::FunctionCall(resolved.fqn.clone()),
