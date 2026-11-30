@@ -176,6 +176,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An omitted argument whose default is a global constant, `$output = OBJECT`, takes the constant's value in a conditional return type (WordPress `wpdb::get_row()`).
 - A raw `echo` in a body that also has an output mode switch, `if (!self::$asFile) { echo htmlspecialchars($line); return; }`, writes another format, like a download, so it isn't `TaintedHtml`. The switch must read no variable but `$this` (phpMyAdmin's export `OutputHandler::addLine()`).
 - Drupal's `StreamWrapperManagerInterface::normalizeUri()` and `ImageStyleInterface::buildUri()` give a `scheme://` URI that Drupal's local stream wrappers resolve only inside the wrapper's directory, so it isn't `TaintedFile` (Drupal's private file and image style download controllers).
 - A function or method returning an object that can't become a string or hand out elements (no `__toString()`, `Traversable`, `ArrayAccess` or magic access) passes on the request data the object's properties hold, not the whole value's taint. A function returning a path or a `WP_Error` no longer taints the path with the error's request data, so WordPress `download_url()` results reaching `wp_delete_file()` aren't `TaintedFile`. A parameter or `$this` returned unchanged still passes through.

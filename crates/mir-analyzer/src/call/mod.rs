@@ -255,7 +255,7 @@ pub(crate) fn conditional_param_type(
     literal_default_type(db, &params[idx], self_fqcn)
 }
 
-/// The type of a `true`/`false`/`null`/integer/`self::CONST` parameter default;
+/// The type of a `true`/`false`/`null`/integer/`self::CONST`/global constant parameter default;
 /// `self_fqcn` is the class declaring the parameter.
 pub(crate) fn literal_default_type(
     db: &dyn crate::db::MirDatabase,
@@ -270,16 +270,15 @@ pub(crate) fn literal_default_type(
     {
         let fqcn = crate::db::Fqcn::from_str(db, self_fqcn?);
         let (_, constant) = crate::db::find_class_constant_in_chain(db, fqcn, name)?;
-        let ty = constant.literal_value.unwrap_or(constant.ty);
-        return matches!(
-            ty.types.as_slice(),
-            [Atomic::TLiteralInt(_)
-                | Atomic::TLiteralString(_)
-                | Atomic::TTrue
-                | Atomic::TFalse
-                | Atomic::TNull]
-        )
-        .then_some(ty);
+        return single_literal(constant.literal_value.unwrap_or(constant.ty));
+    }
+    let global = text.trim_start_matches('\\');
+    if global.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && global.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !matches!(global.to_ascii_lowercase().as_str(), "true" | "false" | "null")
+    {
+        let ty = crate::db::find_global_constant(db, crate::db::Fqcn::from_str(db, global))?;
+        return single_literal((*ty).clone());
     }
     let quoted = text
         .strip_prefix('\'')
@@ -302,6 +301,15 @@ pub(crate) fn literal_default_type(
         text => Atomic::TLiteralInt(text.parse().ok()?),
     };
     Some(mir_types::Type::single(atomic))
+}
+
+fn single_literal(ty: mir_types::Type) -> Option<mir_types::Type> {
+    use mir_types::Atomic;
+    matches!(
+        ty.types.as_slice(),
+        [Atomic::TLiteralInt(_) | Atomic::TLiteralString(_) | Atomic::TTrue | Atomic::TFalse | Atomic::TNull]
+    )
+    .then_some(ty)
 }
 
 /// `@return ($this is X ? A : B)` / `@return ($param is X ? A : B)` /
