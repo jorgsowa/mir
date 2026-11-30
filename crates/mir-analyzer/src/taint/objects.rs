@@ -1858,3 +1858,53 @@ pub fn receiver_call_prop_writes(
         })
         .collect()
 }
+
+/// Narrows each variable whose taint is split by class to the classes its type still admits.
+pub fn restrict_class_taints(ctx: &mut FlowState, db: &dyn crate::db::MirDatabase) {
+    if ctx.class_taints.is_empty() {
+        return;
+    }
+    let names: Vec<mir_types::Name> = ctx.class_taints.keys().copied().collect();
+    for name in names {
+        let Some(split) = ctx.class_taints(name.as_str()) else {
+            continue;
+        };
+        let ty = ctx.get_var(name.as_str());
+        // An array's split is of its elements, which its own type doesn't narrow.
+        if ty.types.iter().any(mir_types::Atomic::is_array) {
+            continue;
+        }
+        let kept: Vec<_> = split
+            .iter()
+            .filter(|(class, _)| admits_class(&ty, class.as_deref(), db))
+            .cloned()
+            .collect();
+        if kept.len() != split.len() {
+            ctx.set_class_taints(name.as_str(), kept.into());
+        }
+    }
+}
+
+/// Whether a value of type `ty` may be an object of `class` (`None`: a non-object).
+fn admits_class(
+    ty: &mir_types::Type,
+    class: Option<&str>,
+    db: &dyn crate::db::MirDatabase,
+) -> bool {
+    use mir_types::Atomic;
+    match class {
+        Some("*") => true,
+        None => ty.types.is_empty() || ty.types.iter().any(|a| !a.is_object()),
+        Some(class) => {
+            ty.types.is_empty()
+                || ty.types.iter().any(|atom| match atom {
+                    Atomic::TNamedObject { fqcn, .. } => {
+                        fqcn.eq_ignore_ascii_case(class)
+                            || crate::db::extends_or_implements(db, fqcn, class)
+                            || crate::db::extends_or_implements(db, class, fqcn)
+                    }
+                    other => !other.is_definitely_non_object(),
+                })
+        }
+    }
+}

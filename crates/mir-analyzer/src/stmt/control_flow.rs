@@ -595,6 +595,7 @@ impl<'a> StatementsAnalyzer<'a> {
             entry.set_var(vname, value_ty.clone());
             entry.clear_prop_taints(vname);
             entry.taint_var_with_parts(vname, iterable_taint, value_parts);
+            inherit_class_taints(&mut entry, &fe.expr, vname, iterable_taint);
             if let Some(literal) = &value_literals {
                 std::sync::Arc::make_mut(&mut entry.literal_values)
                     .insert(Name::from(vname), literal.clone());
@@ -716,6 +717,7 @@ impl<'a> StatementsAnalyzer<'a> {
                     iter.set_var(vname, value_ty.clone());
                     iter.clear_prop_taints(vname);
                     iter.taint_var_with_parts(vname, iterable_taint, value_parts);
+                    inherit_class_taints(iter, &fe.expr, vname, iterable_taint);
                     if let Some(literal) = &value_literals {
                         std::sync::Arc::make_mut(&mut iter.literal_values)
                             .insert(Name::from(vname), literal.clone());
@@ -1843,6 +1845,24 @@ fn is_headers_unsent_check(cond: &php_ast::owned::Expr) -> bool {
             &not.operand.kind,
             ExprKind::FunctionCall(call) if call.name.kind.name_bare().is_some_and(|n| n.eq_ignore_ascii_case("headers_sent"))
         )
+}
+
+/// A foreach value over an array whose element taint is split by class keeps the split.
+fn inherit_class_taints(
+    ctx: &mut FlowState,
+    iterable: &php_ast::owned::Expr,
+    value: &str,
+    iterable_taint: crate::taint::Taint,
+) {
+    let ExprKind::Variable(array) = &crate::taint::unwrap_parens(iterable).kind else {
+        return;
+    };
+    let Some(split) = ctx.class_taints(array) else {
+        return;
+    };
+    if ctx.var_taint(array) == iterable_taint && ctx.var_taint(value) == iterable_taint {
+        ctx.set_class_taints(value, split);
+    }
 }
 
 /// Statements holding an output mode switch, `if (!self::$asFile) { echo htmlspecialchars($s); return; }`,

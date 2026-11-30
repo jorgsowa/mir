@@ -663,6 +663,10 @@ pub struct FlowState {
     /// A `header()` call on every path here set a literal content type HTML can't run in.
     pub non_html_response: bool,
 
+    /// Taint of a variable's elements by the class of the object each one is (`None` for a
+    /// non-object, `"*"` for any), while every write to it was recorded here.
+    pub class_taints: Arc<FxHashMap<Name, ClassTaints>>,
+
     /// Pre-converted (line, col_start, line_end, col_end) of the first assignment
     /// to each variable. Used to emit accurate locations for UnusedVariable / UnusedParam.
     pub var_locations: Arc<FxHashMap<Name, (u32, u16, u32, u16)>>,
@@ -994,6 +998,7 @@ impl FlowState {
             has_dynamic_var_read: false,
             has_dynamic_tainted_var_def: false,
             non_html_response: false,
+            class_taints: Arc::default(),
             inside_finally: false,
             is_generator: false,
             inside_constructor: false,
@@ -1910,6 +1915,9 @@ impl FlowState {
     fn add_var_taint(&mut self, name: &str, taint: Taint) {
         let sym = Name::from(name.trim_start_matches('$'));
         if !taint.is_empty() {
+            remove_entry(&mut self.class_taints, &sym);
+        }
+        if !taint.is_empty() {
             if let Some(keys) = Arc::make_mut(&mut self.tainted_keys).get_mut(&sym) {
                 keys.rest |= taint;
                 keys.rest_parts = keys.rest_parts.difference(taint.label_slots());
@@ -2120,6 +2128,27 @@ impl FlowState {
         set_taint(&mut self.tainted_vars, sym, taint);
     }
 
+    /// The class split of `$name`'s element taint, when it still accounts for all of it.
+    pub fn class_taints(&self, name: &str) -> Option<ClassTaints> {
+        if self.class_taints.is_empty() {
+            return None;
+        }
+        let sym = Name::from(name.trim_start_matches('$'));
+        let split = self.class_taints.get(&sym)?;
+        let total = split.iter().fold(Taint::NONE, |acc, (_, t)| acc | *t);
+        (total == self.var_taint(name)).then(|| split.clone())
+    }
+
+    /// Set the class split of `$name`'s taint, which becomes their union.
+    pub fn set_class_taints(&mut self, name: &str, split: ClassTaints) {
+        let split = dedupe_class_taints(&split);
+        let sym = Name::from(name.trim_start_matches('$'));
+        let total = split.iter().fold(Taint::NONE, |acc, (_, t)| acc | *t);
+        self.map_var_taint(name, |taint| taint.intersection(total));
+        set_taint(&mut self.tainted_vars, sym, total);
+        Arc::make_mut(&mut self.class_taints).insert(sym, split);
+    }
+
     /// Replace the variable's taint; `Taint::NONE` clears it.
     pub fn set_var_taint(&mut self, name: &str, taint: Taint) {
         self.set_own_var_taint(name, taint);
@@ -2129,6 +2158,7 @@ impl FlowState {
     /// [`Self::set_var_taint`] of the variable alone, not what it is bound to by reference.
     fn set_own_var_taint(&mut self, name: &str, taint: Taint) {
         let sym = Name::from(name.trim_start_matches('$'));
+        remove_entry(&mut self.class_taints, &sym);
         remove_entry(&mut self.param_parts, &sym);
         remove_entry(&mut self.param_wholes, &sym);
         remove_entry(&mut self.tainted_keys, &sym);
@@ -2294,6 +2324,7 @@ impl FlowState {
     /// [`Self::set_key_taints`] of the variable alone, not what it is bound to by reference.
     fn set_own_key_taints(&mut self, name: &str, keys: KeyTaint) {
         let sym = Name::from(name.trim_start_matches('$'));
+        remove_entry(&mut self.class_taints, &sym);
         remove_entry(&mut self.param_parts, &sym);
         remove_entry(&mut self.param_wholes, &sym);
         remove_entry(&mut self.key_names, &sym);
@@ -3610,6 +3641,7 @@ impl FlowState {
                 add_taint(&mut result.tainted_vars, *name, *taint);
             }
         }
+        result.class_taints = merge_class_taints(&if_ctx, &else_ctx);
         result.param_parts = merge_param_parts(&if_ctx, &else_ctx);
         result.param_wholes = merge_param_wholes(&if_ctx, &else_ctx);
         if !(if_ctx.plain_vars.is_empty() && else_ctx.plain_vars.is_empty()) {
@@ -4112,6 +4144,50 @@ impl KeyTaint {
     }
 }
 
+/// Element taint by object class; see [`FlowState::class_taints`].
+pub type ClassTaints = Arc<[(Option<Arc<str>>, Taint)]>;
+
+/// One entry per class, holding the union of its taints, in first-seen order.
+fn dedupe_class_taints(split: &[(Option<Arc<str>>, Taint)]) -> ClassTaints {
+    let mut out: Vec<(Option<Arc<str>>, Taint)> = Vec::with_capacity(split.len());
+    for (class, taint) in split {
+        match out.iter_mut().find(|(c, _)| c == class) {
+            Some((_, t)) => *t |= *taint,
+            None => out.push((class.clone(), *taint)),
+        }
+    }
+    out.into()
+}
+
+/// A split survives a merge where both branches keep it, or where the branch without it left the
+/// variable untainted.
+fn merge_class_taints(a: &FlowState, b: &FlowState) -> Arc<FxHashMap<Name, ClassTaints>> {
+    if Arc::ptr_eq(&a.class_taints, &b.class_taints) {
+        return a.class_taints.clone();
+    }
+    let mut merged: FxHashMap<Name, ClassTaints> = FxHashMap::default();
+    for (x, y) in [(a, b), (b, a)] {
+        for (name, split) in x.class_taints.iter() {
+            if merged.contains_key(name) {
+                continue;
+            }
+            let joined: ClassTaints = match y.class_taints.get(name) {
+                Some(other) => dedupe_class_taints(
+                    &split
+                        .iter()
+                        .chain(other.iter())
+                        .cloned()
+                        .collect::<Vec<_>>(),
+                ),
+                None if y.var_taint(name.as_str()).is_empty() => split.clone(),
+                None => continue,
+            };
+            merged.insert(*name, joined);
+        }
+    }
+    Arc::new(merged)
+}
+
 /// A label slot stays (part of) an argument where no branch carries it otherwise.
 fn merge_param_parts(a: &FlowState, b: &FlowState) -> Arc<FxHashMap<Name, Taint>> {
     if a.param_parts.is_empty() && b.param_parts.is_empty() {
@@ -4346,6 +4422,7 @@ impl FlowState {
             &mut names,
         );
         diff_map_keys(&self.tainted_vars, &other.tainted_vars, &mut names);
+        diff_map_keys(&self.class_taints, &other.class_taints, &mut names);
         diff_map_keys(&self.tainted_keys, &other.tainted_keys, &mut names);
         diff_map_keys(&self.key_names, &other.key_names, &mut names);
         diff_map_keys(&self.taint_trails, &other.taint_trails, &mut names);

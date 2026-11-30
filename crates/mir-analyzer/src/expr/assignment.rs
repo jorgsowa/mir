@@ -180,6 +180,15 @@ fn taint_array_write_base(
     }
 }
 
+/// The class of the object a stored value is, `None` for a non-object, `"*"` when unknown.
+fn value_class(ty: &mir_types::Type) -> Option<std::sync::Arc<str>> {
+    match ty.types.as_slice() {
+        [mir_types::Atomic::TNamedObject { fqcn, .. }] => Some(fqcn.as_ref().into()),
+        atoms if !atoms.is_empty() && atoms.iter().all(|a| a.is_definitely_non_object()) => None,
+        _ => Some(std::sync::Arc::from("*")),
+    }
+}
+
 /// A literal array key as a [`Name`]: `'id'`, `3`.
 pub(crate) fn literal_key_name(index: Option<&Expr>) -> Option<mir_types::Name> {
     match &index?.kind {
@@ -1397,7 +1406,24 @@ impl<'a> ExpressionAnalyzer<'a> {
                     ExprKind::ArrayAccess(aa) => {
                         let stored = rhs_taint
                             | crate::taint::held_prop_taint(&a.value, ctx, self.db, &self.file);
+                        let split_before = match &aa.array.kind {
+                            ExprKind::Variable(base) if !stored.is_empty() => {
+                                Some((ctx.class_taints(base), ctx.var_taint(base)))
+                            }
+                            _ => None,
+                        };
                         taint_array_element_write(aa, ctx, self.db, &self.file, stored, true);
+                        if let (Some((split, prior)), ExprKind::Variable(base)) =
+                            (split_before, &aa.array.kind)
+                        {
+                            let mut split: Vec<_> = match split {
+                                Some(split) => split.to_vec(),
+                                None if prior.is_empty() => Vec::new(),
+                                None => vec![(Some(std::sync::Arc::from("*")), prior)],
+                            };
+                            split.push((value_class(&rhs_ty), stored));
+                            ctx.set_class_taints(base, split.into());
+                        }
                         let may_be_array = rhs_ty.is_mixed()
                             || rhs_ty.types.iter().any(mir_types::Atomic::is_array);
                         if let (true, ExprKind::Variable(base)) = (may_be_array, &aa.array.kind) {

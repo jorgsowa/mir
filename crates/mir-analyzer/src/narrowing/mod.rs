@@ -175,6 +175,17 @@ pub fn narrow_from_condition(
     db: &dyn MirDatabase,
     file: &str,
 ) {
+    narrow_condition(expr, ctx, is_true, db, file);
+    crate::taint::restrict_class_taints(ctx, db);
+}
+
+fn narrow_condition(
+    expr: &php_ast::owned::Expr,
+    ctx: &mut FlowState,
+    is_true: bool,
+    db: &dyn MirDatabase,
+    file: &str,
+) {
     if let Some(guard) = established_guard(expr, is_true) {
         for var in ctx.vars_guarded_by(guard) {
             let ty = ctx.get_var_sym(var);
