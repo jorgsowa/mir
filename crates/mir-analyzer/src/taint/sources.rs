@@ -373,6 +373,8 @@ pub(super) fn request_source_safe_kinds(method_lower: &str) -> Taint {
         "gethost" | "gethttphost" => Taint::FILE | Taint::SHELL | Taint::SSRF,
         // Starts with `http://` or `https://`, so it can't name a function or method either.
         "getschemeandhttphost" => Taint::SHELL | Taint::SSRF | Taint::CALLABLE,
+        // Starts with the scheme and host above; the client picks only the path and query.
+        "geturi" => Taint::SSRF | Taint::CALLABLE,
         // The base path is where the site sits under that host, as every absolute URL it builds starts.
         "getbasepath" | "getbaseurl" => Taint::SSRF,
         _ => Taint::NONE,

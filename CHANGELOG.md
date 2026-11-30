@@ -176,6 +176,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `Request::getUri()` starts with the request's own scheme and host, which carry no SSRF, so it isn't `TaintedSsrf` (Symfony `HttpClientKernel`).
 - A `realpath()` prefix check through `wp_normalize_path()` on either side confines the path like the bare check does (WordPress block template lookups).
 - An exact match of `'prefix' . $p` against known values, `in_array('link_' . $p, $allowed, true)`, fixes `$p` too (WordPress `get_bookmarks()` `orderby`).
 - A `preg_replace()` class with `\p{L}`, `\p{Lu}`, `\p{Ll}` or `\p{N}` bounds the characters it keeps, so `[^\p{N}\p{L}._-]` leaves no line break for a header (phpMyAdmin's `Sanitize::sanitizeFilename()`).
