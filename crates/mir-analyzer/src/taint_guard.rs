@@ -390,7 +390,10 @@ fn class_chars(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<C
             ']' if !first => return Some(set),
             '\\' => {
                 let escaped = chars.next()?;
-                let class = escape_class(escaped)?;
+                let class = match escaped {
+                    'p' => unicode_property_class(chars)?,
+                    _ => escape_class(escaped)?,
+                };
                 set = set.union(class);
                 previous = (class.ascii.count_ones() == 1 && !class.non_ascii)
                     .then(|| char::from_u32(class.ascii.trailing_zeros()))
@@ -416,6 +419,29 @@ fn class_chars(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<C
         }
         first = false;
     }
+}
+
+/// The letters or digits of a `\pL`, `\p{L}`, `\p{Lu}` or `\p{N}` class, with every non-ASCII character.
+fn unicode_property_class(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<CharSet> {
+    let name: String = if chars.peek() == Some(&'{') {
+        chars.next();
+        let name: String = chars.by_ref().take_while(|c| *c != '}').collect();
+        name
+    } else {
+        chars.next()?.to_string()
+    };
+    let ascii = match name.as_str() {
+        "L" => letters(),
+        "Lu" => CharSet::range('A', 'Z'),
+        "Ll" => CharSet::range('a', 'z'),
+        "N" | "Nd" => digits(),
+        "Lt" | "Lm" | "Lo" | "Nl" | "No" => CharSet::default(),
+        _ => return None,
+    };
+    Some(CharSet {
+        non_ascii: true,
+        ..ascii
+    })
 }
 
 /// Whether `str_replace()`, `str_ireplace()`, `strtr()` or `addcslashes()` leaves no carriage
