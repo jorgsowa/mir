@@ -176,6 +176,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- An exact match of `'prefix' . $p` against known values, `in_array('link_' . $p, $allowed, true)`, fixes `$p` too (WordPress `get_bookmarks()` `orderby`).
 - A `preg_replace()` class with `\p{L}`, `\p{Lu}`, `\p{Ll}` or `\p{N}` bounds the characters it keeps, so `[^\p{N}\p{L}._-]` leaves no line break for a header (phpMyAdmin's `Sanitize::sanitizeFilename()`).
 - A file-scope call to a function documenting `@global Type $x` defines `$x`, which PHP shares with the function's `global $x` (WordPress `setup-config.php` after `require_wp_db()`).
 - An `@phpstan-assert-if-true` helper narrows an array element passed to it, `is_wp_error($p['a'])`, like `instanceof` does.

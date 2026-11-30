@@ -838,6 +838,18 @@ fn compared_subject<'e>(expr: &'e Expr, scope: GuardScope<'_>) -> Option<(Guarde
         };
         return Some((guarded_subject(arg.value()?)?, safe));
     }
+    // `'link_' . $p` equal to a known value fixes `$p` to the rest of it.
+    if let ExprKind::Binary(b) = &expr.kind {
+        let fixed = |e: &Expr| matches!(&e.kind, ExprKind::String(s) if !s.is_empty() && !looks_numeric(s.as_str()));
+        if b.op == BinaryOp::Concat {
+            if fixed(&b.left) {
+                return Some((guarded_subject(&b.right)?, Taint::ALL));
+            }
+            if fixed(&b.right) {
+                return Some((guarded_subject(&b.left)?, Taint::ALL));
+            }
+        }
+    }
     Some((guarded_subject(expr)?, Taint::ALL))
 }
 
