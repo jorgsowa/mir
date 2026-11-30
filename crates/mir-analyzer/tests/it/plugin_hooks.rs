@@ -531,7 +531,11 @@ fn panic_in_a_class_hook_is_reported_on_its_file() {
     let panicking = dir.path().join("a.php");
     let other = dir.path().join("b.php");
     fs::write(&panicking, "<?php class PluginPanicsOnClass {}").unwrap();
-    fs::write(&other, "<?php function h(): void { undefined_function_there(); }").unwrap();
+    fs::write(
+        &other,
+        "<?php function h(): void { undefined_function_there(); }",
+    )
+    .unwrap();
 
     let mut session = fresh_session(PhpVersion::LATEST);
     let result = session.analyze_paths(&[panicking, other], &BatchOptions::new().without_symbols());

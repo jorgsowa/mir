@@ -1629,13 +1629,14 @@ mod tests {
         for parallel in [true, false] {
             let files: Vec<Arc<str>> = (0..64).map(|i| Arc::from(format!("f{i}.php"))).collect();
             let db = MirDbStorage::default();
-            let staged = stage_in_parallel(&db, &files, &IndexCancel::new(), parallel, |_, path| {
-                if path.as_ref() == "f7.php" {
-                    std::panic::resume_unwind(Box::new("worker boom"));
-                }
-                Some(path.clone())
-            })
-            .expect("a panic doesn't cancel the pass");
+            let staged =
+                stage_in_parallel(&db, &files, &IndexCancel::new(), parallel, |_, path| {
+                    if path.as_ref() == "f7.php" {
+                        std::panic::resume_unwind(Box::new("worker boom"));
+                    }
+                    Some(path.clone())
+                })
+                .expect("a panic doesn't cancel the pass");
             assert_eq!(staged.len(), files.len() - 1);
             assert!(!staged.iter().any(|p| p.as_ref() == "f7.php"));
         }

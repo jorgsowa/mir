@@ -562,15 +562,15 @@ impl<'a> StatementsAnalyzer<'a> {
         let value_var = extract_simple_var(&fe.value);
         let value_is_by_ref = value_var.is_some() && fe.by_ref;
         let value_literals = (!value_is_by_ref)
-            .then(|| {
-                match crate::expr::assignment::literal_list_values(&fe.expr, ctx) {
+            .then(
+                || match crate::expr::assignment::literal_list_values(&fe.expr, ctx) {
                     Some(values) => Some(crate::flow_state::LiteralValues::One(values)),
                     None => crate::frameworks::drupal::lists_child_keys(
                         &fe.expr, ctx, self.db, &self.file,
                     )
                     .then_some(crate::flow_state::LiteralValues::ChildKey),
-                }
-            })
+                },
+            )
             .flatten();
         // Writes through a by-reference value change the iterated array too.
         let value_parts = if value_is_by_ref {

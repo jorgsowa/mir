@@ -1170,7 +1170,10 @@ pub(crate) fn emit_unused_variables(
 /// Turns a panic in one file's analysis into an issue on that file. Salsa
 /// cancellation still unwinds; a panic propagated from another thread's query
 /// is reported here too, since this file's result depends on it.
-pub(crate) fn analyzer_error(file: std::sync::Arc<str>, payload: Box<dyn std::any::Any + Send>) -> mir_issues::Issue {
+pub(crate) fn analyzer_error(
+    file: std::sync::Arc<str>,
+    payload: Box<dyn std::any::Any + Send>,
+) -> mir_issues::Issue {
     if let Some(cancelled) = payload.downcast_ref::<salsa::Cancelled>() {
         if !matches!(cancelled, salsa::Cancelled::PropagatedPanic) {
             std::panic::resume_unwind(payload);

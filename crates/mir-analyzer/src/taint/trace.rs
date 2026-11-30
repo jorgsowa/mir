@@ -57,16 +57,17 @@ pub fn taint_trail(
         | ExprKind::Cast(_, inner)
         | ExprKind::Print(inner) => Some(child(inner)),
         ExprKind::Assign(a) => Some(child(&a.value)),
-        ExprKind::StaticPropertyAccess(spa) => {
-            crate::expr::assignment::resolve_static_prop_target(spa, ctx, db, file).and_then(
-                |(fqcn, prop)| {
-                    let trail = ctx.taint_trails.get(&static_prop_trail_name(&fqcn, &prop))?;
-                    let mut trail = trail.to_vec();
-                    trail.push(trail_step(expr, source));
-                    Some(trail)
-                },
-            )
-        }
+        ExprKind::StaticPropertyAccess(spa) => crate::expr::assignment::resolve_static_prop_target(
+            spa, ctx, db, file,
+        )
+        .and_then(|(fqcn, prop)| {
+            let trail = ctx
+                .taint_trails
+                .get(&static_prop_trail_name(&fqcn, &prop))?;
+            let mut trail = trail.to_vec();
+            trail.push(trail_step(expr, source));
+            Some(trail)
+        }),
         ExprKind::PropertyAccess(pa) | ExprKind::NullsafePropertyAccess(pa) => {
             match &unwrap_parens(&pa.object).kind {
                 ExprKind::Variable(name) => ctx
@@ -344,7 +345,11 @@ fn prop_source_chain(
     file: &str,
 ) -> Option<String> {
     let via = callee.summary(db, file)?.prop_source_via(key)?.clone();
-    let path = match via.from.as_ref().and_then(|from| source_chain(from, db, file)) {
+    let path = match via
+        .from
+        .as_ref()
+        .and_then(|from| source_chain(from, db, file))
+    {
         Some(inner) => format!("{inner} → {}", via.path),
         None => via.path.to_string(),
     };
@@ -442,7 +447,14 @@ impl crate::expr::ExpressionAnalyzer<'_> {
     ) {
         let mut trail = object_trail(receiver, kinds, ctx, self.db, &self.file, self.source);
         if trail.is_empty() {
-            trail.extend(stored_prop_step(receiver, prop, ctx, self.db, &self.file, self.source));
+            trail.extend(stored_prop_step(
+                receiver,
+                prop,
+                ctx,
+                self.db,
+                &self.file,
+                self.source,
+            ));
         }
         let trace = self.trace_steps(&trail);
         self.emit_traced(kind, span, trace, via);

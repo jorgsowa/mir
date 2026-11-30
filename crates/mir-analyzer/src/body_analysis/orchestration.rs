@@ -16,7 +16,12 @@ impl<'a> BodyAnalyzer<'a> {
                 self.analyze_bodies_inner(program, file.clone(), source, source_map)
             })
         }));
-        analyzed.unwrap_or_else(|payload| (vec![crate::diagnostics::analyzer_error(file, payload)], Vec::new()))
+        analyzed.unwrap_or_else(|payload| {
+            (
+                vec![crate::diagnostics::analyzer_error(file, payload)],
+                Vec::new(),
+            )
+        })
     }
 
     fn analyze_bodies_inner(
