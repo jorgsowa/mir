@@ -274,8 +274,13 @@ pub(crate) fn literal_default_type(
     }
     let global = text.trim_start_matches('\\');
     if global.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
-        && global.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        && !matches!(global.to_ascii_lowercase().as_str(), "true" | "false" | "null")
+        && global
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_')
+        && !matches!(
+            global.to_ascii_lowercase().as_str(),
+            "true" | "false" | "null"
+        )
     {
         let ty = crate::db::find_global_constant(db, crate::db::Fqcn::from_str(db, global))?;
         return single_literal((*ty).clone());
@@ -307,7 +312,11 @@ fn single_literal(ty: mir_types::Type) -> Option<mir_types::Type> {
     use mir_types::Atomic;
     matches!(
         ty.types.as_slice(),
-        [Atomic::TLiteralInt(_) | Atomic::TLiteralString(_) | Atomic::TTrue | Atomic::TFalse | Atomic::TNull]
+        [Atomic::TLiteralInt(_)
+            | Atomic::TLiteralString(_)
+            | Atomic::TTrue
+            | Atomic::TFalse
+            | Atomic::TNull]
     )
     .then_some(ty)
 }

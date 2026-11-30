@@ -1873,7 +1873,8 @@ fn fixed_origin_prefix_safe_kinds(args: &[Arg], scope: GuardScope<'_>) -> Option
 fn path_spelling_of(expr: &Expr) -> &Expr {
     if let ExprKind::FunctionCall(fc) = &expr.kind {
         if let ([arg], Some(name)) = (&fc.args[..], fc.name.kind.name_bare()) {
-            if name.eq_ignore_ascii_case("wp_normalize_path") && arg.name.is_none() && !arg.unpack() {
+            if name.eq_ignore_ascii_case("wp_normalize_path") && arg.name.is_none() && !arg.unpack()
+            {
                 if let Some(path) = arg.value() {
                     return path_spelling_of(path);
                 }
