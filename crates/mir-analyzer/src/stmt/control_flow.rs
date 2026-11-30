@@ -1845,6 +1845,97 @@ fn is_headers_unsent_check(cond: &php_ast::owned::Expr) -> bool {
         )
 }
 
+/// Statements holding an output mode switch, `if (!self::$asFile) { echo htmlspecialchars($s); return; }`,
+/// whose raw echoes write the other format.
+pub(super) fn has_escaped_html_mode(stmts: &[Stmt]) -> bool {
+    use php_ast::owned::StmtKind;
+    stmts.iter().any(|stmt| {
+        let StmtKind::If(if_stmt) = &stmt.kind else {
+            return false;
+        };
+        let then_leaves = match &if_stmt.then_branch.kind {
+            StmtKind::Block(b) => b.stmts.last().is_some_and(leaves_body),
+            _ => leaves_body(&if_stmt.then_branch),
+        };
+        if_stmt.elseif_branches.is_empty()
+            && (if_stmt.else_branch.is_some() || then_leaves)
+            && is_mode_condition(&if_stmt.condition)
+            && echoes_only_escaped_html(&if_stmt.then_branch)
+    })
+}
+
+fn leaves_body(stmt: &Stmt) -> bool {
+    use php_ast::owned::StmtKind;
+    match &stmt.kind {
+        StmtKind::Return(_) | StmtKind::Throw(_) => true,
+        StmtKind::Expression(e) => matches!(e.kind, ExprKind::Throw(_) | ExprKind::Exit(_)),
+        _ => false,
+    }
+}
+
+/// A condition reading no variable but `$this`, like `!self::$asFile`.
+fn is_mode_condition(cond: &php_ast::owned::Expr) -> bool {
+    use php_ast::owned::visitor::{walk_owned_expr, OwnedVisitor};
+    use php_ast::owned::Expr;
+    use std::ops::ControlFlow;
+
+    struct Scan;
+    impl OwnedVisitor for Scan {
+        type Break = ();
+        fn visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            match &expr.kind {
+                ExprKind::Variable(v) if v.trim_start_matches('$') != "this" => {
+                    ControlFlow::Break(())
+                }
+                ExprKind::VariableVariable(_)
+                | ExprKind::Closure(_)
+                | ExprKind::ArrowFunction(_) => ControlFlow::Break(()),
+                _ => walk_owned_expr(self, expr),
+            }
+        }
+    }
+    Scan.visit_expr(cond).is_continue()
+}
+
+/// A branch with at least one `echo`, each of which prints only `htmlspecialchars()` results.
+fn echoes_only_escaped_html(branch: &Stmt) -> bool {
+    use php_ast::owned::visitor::{walk_owned_expr, walk_owned_stmt, OwnedVisitor};
+    use php_ast::owned::{Expr, StmtKind};
+    use std::ops::ControlFlow;
+
+    struct Scan {
+        escaped: bool,
+    }
+    impl OwnedVisitor for Scan {
+        type Break = ();
+        fn visit_stmt(&mut self, stmt: &Stmt) -> ControlFlow<()> {
+            match &stmt.kind {
+                StmtKind::Echo(exprs) => {
+                    let all = exprs.iter().all(|e| {
+                        crate::security::html_escape_call_quotes(crate::taint::unwrap_parens(e))
+                            .is_some()
+                    });
+                    if !all {
+                        return ControlFlow::Break(());
+                    }
+                    self.escaped = true;
+                    ControlFlow::Continue(())
+                }
+                StmtKind::InlineHtml(_) => ControlFlow::Break(()),
+                _ => walk_owned_stmt(self, stmt),
+            }
+        }
+        fn visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+            match &expr.kind {
+                ExprKind::Print(_) => ControlFlow::Break(()),
+                _ => walk_owned_expr(self, expr),
+            }
+        }
+    }
+    let mut scan = Scan { escaped: false };
+    scan.visit_stmt(branch).is_continue() && scan.escaped
+}
+
 /// The value a foreach body stores back into every element it visits, `$a[$k] = esc($v)` in
 /// `foreach ($a as $k => $v)`: a computed value stored by a top-level statement of a body that
 /// leaves no iteration early and writes `$a` nowhere else.

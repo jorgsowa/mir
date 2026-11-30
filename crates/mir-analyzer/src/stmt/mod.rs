@@ -470,6 +470,8 @@ impl<'a> StatementsAnalyzer<'a> {
     ) {
         ctx.skips_global_writers =
             ctx.summarizing_taint || self.mode != crate::body_analysis::AnalysisMode::Full;
+        let output_mode = !ctx.non_html_response && control_flow::has_escaped_html_mode(stmts);
+        ctx.non_html_response |= output_mode;
         for (i, stmt) in stmts.iter().enumerate() {
             if ctx.diverges && !self.is_close_tag_nop(stmt) {
                 let (line, col_start) = self.offset_to_line_col(stmt.span.start);
@@ -520,6 +522,9 @@ impl<'a> StatementsAnalyzer<'a> {
                 None => self.analyze_stmt(stmt, ctx),
             }
             after_each(ctx);
+        }
+        if output_mode {
+            ctx.non_html_response = false;
         }
     }
 
