@@ -585,6 +585,13 @@ pub(super) fn sanitized_method_kinds(
     if let Some(kinds) = crate::frameworks::wordpress::wpdb_method_kinds(db, fqcn, method_lower) {
         return Some(kinds);
     }
+    // Drupal's local stream wrappers resolve a `scheme://` URI only inside the wrapper's directory.
+    if (method_lower == "normalizeuri"
+        && is_a("Drupal\\Core\\StreamWrapper\\StreamWrapperManagerInterface"))
+        || (method_lower == "builduri" && is_a("Drupal\\image\\ImageStyleInterface"))
+    {
+        return Some(Taint::FILE);
+    }
     let escapes_sql = match method_lower {
         "quote" if is_a("PDO") => Some(Taint::SQL),
         "quote_string" if is_a("mysqli") => Some(Taint::SQL),
