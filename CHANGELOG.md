@@ -176,6 +176,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- phpMyAdmin's `Core::securePath()` collapses every run of dots to one, so the name it returns, appended to the upload or save directory, isn't `TaintedFile`.
 - A WordPress HTTP API response (`wp_remote_get()` and its siblings) from a URL whose origin the client can't choose carries none of the request's taint, as `file_get_contents()` returns its file's data (WordPress.org API responses in plugin and theme installs, credits, translations).
 - A core block type fetched by name, `$registry->get_registered('core/x')`, renders through `render_block_core_x()`, so `$block->render($attributes)` returns what that callback returns for those attributes (WordPress legacy widget previews).
 - In script scope `$GLOBALS['x'] = ...` defines the variable `$x` (WordPress `wp-settings.php` setting `$wp_query` and `$wp_rewrite`).

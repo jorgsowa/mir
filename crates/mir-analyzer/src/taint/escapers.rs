@@ -638,6 +638,8 @@ pub(super) fn sanitized_static_kinds(fqcn: &str, method_lower: &str) -> Option<T
         }
         "slug" if is("Illuminate\\Support\\Str") => Taint::ALL,
         "clean" if is("Mews\\Purifier\\Facades\\Purifier") => Taint::HTML,
+        // Collapses every run of dots to one, so no `..` is left; callers append it to a directory.
+        "securepath" if is("PhpMyAdmin\\Core") => Taint::FILE,
         _ => return None,
     })
 }
