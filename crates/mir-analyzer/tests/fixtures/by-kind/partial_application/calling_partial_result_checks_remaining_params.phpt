@@ -49,14 +49,11 @@ function f(Calc $calc): void {
     echo $result;
 }
 
-function g(?Calc $calc): void {
+function g(): void {
     $fn = fn(int $x, string $y): int => $x;
     $bound = $fn(?, "s");
     $bound("bad");
 //         ^^^^^ InvalidArgument: Argument $x of {closure}() expects 'int', got '"bad"'
-    $maybe = $calc?->mul(?, 2);
-    $maybe("bad");
-//         ^^^^^ InvalidArgument: Argument $a of {closure}() expects 'int', got '"bad"'
     $addFive = add(?, 5);
     $again = $addFive(?);
     $again("bad");

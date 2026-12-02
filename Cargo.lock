@@ -898,18 +898,18 @@ dependencies = [
 
 [[package]]
 name = "php-ast"
-version = "0.29.1"
+version = "0.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "53e5c56b2c4bcc6b8ebc492ba14bab7f75ccfc3bd613f83d828c6bae488a7321"
+checksum = "25a6ffd63790b51a89cce27d471c65054f873cf706fa14a7b0f540cca29e72aa"
 dependencies = [
  "bumpalo",
 ]
 
 [[package]]
 name = "php-lexer"
-version = "0.29.1"
+version = "0.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f813e48621444078c26a37a3efc620fca0abb37cd65f66b8a1bff2e6e0cbee69"
+checksum = "1570e75bbc17a23004b1cd6eee8e094c1f575e297aba5af1a474bf03754d3ac5"
 dependencies = [
  "memchr",
  "php-ast",
@@ -917,9 +917,9 @@ dependencies = [
 
 [[package]]
 name = "php-rs-parser"
-version = "0.29.1"
+version = "0.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f1e6b8aba8500d702571250614495712094ba59cf9b1201dd06e1566fcd5461e"
+checksum = "e1d05219f7ba71af2d96bb3216cc0672e9c32586c134d997aaec7e2d4d21545b"
 dependencies = [
  "bumpalo",
  "memchr",
@@ -930,9 +930,9 @@ dependencies = [
 
 [[package]]
 name = "phpdoc-parser"
-version = "0.29.1"
+version = "0.30.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5ff5548ed8776553efe0fc3be7decf4698267f80bb745c08d06fa4ed52e7541a"
+checksum = "42c6361ac858a74dcc4782c8b3964b9e9e7820fd13ed10eb17f06823efe27db4"
 dependencies = [
  "php-ast",
 ]
