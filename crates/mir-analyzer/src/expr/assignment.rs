@@ -73,6 +73,19 @@ pub(crate) fn taint_destructured_keys(
     }
 }
 
+/// The slot of a parameter that `$param ??= ...`, or `$param = ...` on a path that proved it null,
+/// writes while it still holds its argument.
+fn null_default_param(name: &str, op: AssignOp, ctx: &FlowState) -> Option<usize> {
+    let sym = mir_types::Name::from(name.trim_start_matches('$'));
+    let param = ctx.param_slots.iter().position(|p| *p == sym)?;
+    let fills_null = match op {
+        AssignOp::Coalesce => true,
+        AssignOp::Assign => crate::taint::is_null_only(&ctx.get_var(name)),
+        _ => false,
+    };
+    (fills_null && !ctx.written_after_declaration(name)).then_some(param)
+}
+
 /// Resolve a `self::$prop`/`static::$prop`/`parent::$prop`/`Foo::$prop`
 /// static-property target to its owning FQCN + bare property name — shared
 /// resolution logic reused by every write/taint call site below. Resolves a
@@ -955,6 +968,9 @@ impl<'a> ExpressionAnalyzer<'a> {
                 base = &aa.array;
             }
         }
+        let null_default_param = target_var_name
+            .filter(|_| !a.by_ref && self.db.taint_analysis())
+            .and_then(|name| null_default_param(name, a.op, ctx));
         let rhs_ty = self.analyze(&a.value, ctx);
         self.vivifying_reference = false;
         ctx.self_ref_closure_hint = prev_self_ref_hint;
@@ -1011,6 +1027,16 @@ impl<'a> ExpressionAnalyzer<'a> {
                     self.taint_summary.record_prop_source_via(key, &trail);
                 }
             }
+        }
+        if let (Some(name), Some(param)) = (target_var_name, null_default_param) {
+            let (line, col_start) = self.offset_to_line_col(a.target.span.start);
+            let (line_end, col_end) = self.offset_to_line_col(a.target.span.end);
+            self.taint_summary.record_null_default(
+                mir_types::Name::from(name.trim_start_matches('$')),
+                (line, col_start, line_end, col_end),
+                param,
+                rhs_taint.concrete(),
+            );
         }
         match a.op {
             AssignOp::Assign => {

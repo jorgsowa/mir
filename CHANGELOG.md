@@ -176,6 +176,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Taint: a call passing a non-null literal or non-nullable variable for `$x` doesn't get the source a callee fills `$x` with only while it's null: `$x ??= $_SERVER['REQUEST_URI']; return $x;`, `if (null === $x) { $x = ...; } return $x;` (also `is_null($x)`), or `if ($x === null) { return ...; }`, as long as nothing else writes `$x`.
 - An include naming no file of the analyzed code, like an install's own `wp-config.php` or DVWA's `config.inc.php`, may define any variable, so reads after it, also in files including that file, aren't `UndefinedVariable` or `PossiblyUndefinedVariable`.
 - phpMyAdmin's `Core::securePath()` collapses every run of dots to one, so the name it returns, appended to the upload or save directory, isn't `TaintedFile`.
 - A WordPress HTTP API response (`wp_remote_get()` and its siblings) from a URL whose origin the client can't choose carries none of the request's taint, as `file_get_contents()` returns its file's data (WordPress.org API responses in plugin and theme installs, credits, translations).

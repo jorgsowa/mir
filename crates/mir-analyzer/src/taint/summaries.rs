@@ -280,6 +280,9 @@ pub struct TaintSummary {
     pub source_if_null: Vec<(usize, Taint)>,
     /// Source taint some `return` carries whatever the arguments, while the body is analyzed.
     pub(super) returned_source: Taint,
+    /// `(param, write, taint)`: writes of source taint to a parameter that was still its null
+    /// argument, while the body is analyzed.
+    pub(super) null_defaults: Vec<(mir_types::Name, crate::flow_state::WriteLoc, usize, Taint)>,
     /// `(param, value, labels)`: label taint returned only when that parameter's argument is that bool.
     pub returns_if_flag: Vec<(usize, bool, Taint)>,
     /// Label taint some `return` carries whatever the flags, while the body is analyzed.
@@ -416,6 +419,18 @@ impl TaintSummary {
         self.record_return(taint, parts);
         self.returned_source = returned_source | taint.concrete().difference(if_null);
         self.source_if_null.push((param, if_null));
+    }
+
+    /// Record that the write at `loc` gives parameter `param` (`name`) `taint` only when its argument
+    /// was null.
+    pub fn record_null_default(
+        &mut self,
+        name: mir_types::Name,
+        loc: crate::flow_state::WriteLoc,
+        param: usize,
+        taint: Taint,
+    ) {
+        self.null_defaults.push((name, loc, param, taint));
     }
 
     /// Record a `return` like [`Self::record_return`], reached only while parameter `param` is `value`.
@@ -1429,6 +1444,7 @@ pub fn finish_summary(summary: &mut TaintSummary, ctx: &FlowState, source: &str)
         .return_props
         .sort_unstable_by(|a, b| a.0.as_str().cmp(b.0.as_str()));
     let returned_source = std::mem::take(&mut summary.returned_source);
+    summary.null_defaults.clear();
     let returned_unflagged = std::mem::take(&mut summary.returned_unflagged);
     if ctx.is_generator {
         summary.source_if_null.clear();
@@ -1683,6 +1699,57 @@ pub fn source_if_param_null(
         .concrete()
         .difference(expr_taint(&nc.left, ctx, db, file).concrete());
     (!if_null.is_empty()).then_some((param, if_null))
+}
+
+/// `return $param` where every write to the parameter filled it from a source while it was null:
+/// the parameter's slot and the source taint those writes add.
+pub fn source_if_null_default(
+    expr: &Expr,
+    ctx: &FlowState,
+    summary: &TaintSummary,
+) -> Option<(usize, Taint)> {
+    let ExprKind::Variable(name) = &unwrap_parens(expr).kind else {
+        return None;
+    };
+    let sym = mir_types::Name::from(name.trim_start_matches('$'));
+    if !ctx.param_names.contains(&sym) {
+        return None;
+    }
+    let (mut param, mut if_null) = (None, Taint::NONE);
+    for loc in ctx.writes_after_declaration(sym)? {
+        let (_, _, slot, taint) = summary
+            .null_defaults
+            .iter()
+            .find(|(n, l, ..)| *n == sym && *l == loc)?;
+        if param.is_some_and(|p| p != *slot) {
+            return None;
+        }
+        param = Some(*slot);
+        if_null |= *taint;
+    }
+    (!if_null.is_empty()).then_some((param?, if_null))
+}
+
+/// A parameter the path to here narrowed to null, and so returns from it hold its null argument.
+pub fn null_param_on_path(ctx: &FlowState) -> Option<usize> {
+    ctx.param_slots
+        .iter()
+        .enumerate()
+        .find_map(|(param, name)| {
+            (!ctx.written_after_declaration(name.as_str())
+                && is_null_only(&ctx.get_var(name.as_str())))
+            .then_some(param)
+        })
+}
+
+/// A type that holds only null.
+pub fn is_null_only(ty: &mir_types::Type) -> bool {
+    !ty.types.is_empty()
+        && !ty.possibly_undefined
+        && ty
+            .types
+            .iter()
+            .all(|t| matches!(t, mir_types::Atomic::TNull))
 }
 
 /// A parameter the path to here narrowed to one bool, the lowest-numbered when several are.

@@ -380,10 +380,16 @@ impl<'a> StatementsAnalyzer<'a> {
                     self.taint_summary.record_source_via(&trail);
                 }
                 let parts = crate::taint::param_parts(expr, ctx, self.db, &self.file);
-                match (
-                    crate::taint::source_if_param_null(expr, ctx, self.db, &self.file),
-                    crate::taint::flag_on_path(ctx),
-                ) {
+                let if_null = crate::taint::source_if_param_null(expr, ctx, self.db, &self.file)
+                    .or_else(|| {
+                        crate::taint::source_if_null_default(expr, ctx, &self.taint_summary)
+                    })
+                    .or_else(|| {
+                        crate::taint::null_param_on_path(ctx)
+                            .map(|param| (param, returned.concrete()))
+                            .filter(|(_, source)| !source.is_empty())
+                    });
+                match (if_null, crate::taint::flag_on_path(ctx)) {
                     (Some((param, if_null)), _) => self
                         .taint_summary
                         .record_return_if_null(returned, parts, param, if_null),

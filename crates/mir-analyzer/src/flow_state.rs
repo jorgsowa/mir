@@ -16,7 +16,7 @@ type DeadWrite = (Name, u32, u16, u32, u16);
 /// Dead writes in the order they were found, each once.
 pub type DeadWrites = indexmap::IndexSet<DeadWrite, rustc_hash::FxBuildHasher>;
 /// `(line, col_start, line_end, col_end)` of a write.
-type WriteLoc = (u32, u16, u32, u16);
+pub type WriteLoc = (u32, u16, u32, u16);
 
 /// `dst ∪= src`, cloning a shared `dst` only when `src` adds something.
 fn union_into<T: Copy + Eq + std::hash::Hash>(
@@ -3055,6 +3055,34 @@ impl FlowState {
             sym,
             smallvec::smallvec![(line, col_start, line_end, col_end)],
         );
+    }
+
+    /// Every write but its declaration on some path to here, `None` for an undeclared variable.
+    pub fn writes_after_declaration(&self, sym: Name) -> Option<Vec<WriteLoc>> {
+        let &declared = self.var_locations.get(&sym)?;
+        let mut locs: Vec<WriteLoc> = self
+            .last_write_locs
+            .get(&sym)
+            .into_iter()
+            .flatten()
+            .copied()
+            .chain(
+                self.consumed_write_locs
+                    .iter()
+                    .filter(|(var, _)| *var == sym)
+                    .map(|(_, loc)| *loc),
+            )
+            .chain(
+                self.dead_writes
+                    .iter()
+                    .filter(|(var, ..)| *var == sym)
+                    .map(|(_, l, c, le, ce)| (*l, *c, *le, *ce)),
+            )
+            .filter(|loc| *loc != declared)
+            .collect();
+        locs.sort_unstable();
+        locs.dedup();
+        Some(locs)
     }
 
     /// Whether anything but its declaration wrote the variable on some path to here.
