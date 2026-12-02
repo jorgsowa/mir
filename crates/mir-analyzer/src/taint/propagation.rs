@@ -1872,11 +1872,14 @@ fn own_expr_taint(
                 {
                     // Validation checks `input()`, where the body wins over the query string;
                     // `query()` and Symfony's `get()` read the query string first.
-                    let validated = if is_laravel_request(db, fqcn.as_ref())
+                    let validated = if (is_laravel_request(db, fqcn.as_ref())
                         && matches!(
                             method_lower.as_str(),
                             "input" | "post" | "string" | "str" | "json" | "validated"
-                        ) {
+                        ))
+                        || (method_lower == "get_param"
+                            && crate::frameworks::wordpress::is_rest_request(db, fqcn.as_ref()))
+                    {
                         validated_input_safe_kinds(ctx, mc.args.first().and_then(|a| a.value()))
                     } else {
                         Taint::NONE

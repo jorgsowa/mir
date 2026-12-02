@@ -781,6 +781,14 @@ impl<'a> ExpressionAnalyzer<'a> {
         if route_action {
             seed_route_action_params(&c.params, &mut closure_ctx);
         }
+        if self.db.taint_analysis() && !closure_ctx.summarizing_taint {
+            crate::frameworks::wordpress::seed_handler_args(
+                &mut closure_ctx,
+                self.db,
+                &self.file,
+                &crate::frameworks::wordpress::closure_handler(expr_span.start),
+            );
+        }
         closure_ctx.byref_out_slots = crate::taint::byref_out_slots(&params);
         closure_ctx.param_slots = std::sync::Arc::default();
         sa.analyze_stmts(&c.body.stmts, &mut closure_ctx);
@@ -1068,6 +1076,14 @@ impl<'a> ExpressionAnalyzer<'a> {
 
         if route_action {
             seed_route_action_params(&af.params, &mut arrow_ctx);
+        }
+        if self.db.taint_analysis() && !arrow_ctx.summarizing_taint {
+            crate::frameworks::wordpress::seed_handler_args(
+                &mut arrow_ctx,
+                self.db,
+                &self.file,
+                &crate::frameworks::wordpress::closure_handler(expr_span.start),
+            );
         }
         let outer_yields = self.yielded_types.len();
         let outer_summary = std::mem::take(&mut *self.taint_summary);

@@ -193,6 +193,16 @@ impl<'a> BodyAnalyzer<'a> {
         keep_native_class_hints(&mut ctx, &decl.params, self.db, file);
         crate::taint::seed_param_labels(&mut ctx, &params, &decl.body.stmts, self.summarize_taint);
         crate::taint::seed_object_guards(&mut ctx, &params, &[], &decl.body.stmts, self.db, file);
+        if self.db.taint_analysis() && !self.summarize_taint {
+            if let Some(fqn) = &fqn {
+                crate::frameworks::wordpress::seed_handler_args(
+                    &mut ctx,
+                    self.db,
+                    file.as_ref(),
+                    &crate::frameworks::wordpress::function_handler(fqn),
+                );
+            }
+        }
         if self.db.taint_analysis() && self.db.public_api_taint() && !self.summarize_taint {
             for name in crate::taint::public_api_params(&decl.params) {
                 ctx.taint_var(name, crate::taint::Taint::ALL);
@@ -990,6 +1000,16 @@ impl<'a> BodyAnalyzer<'a> {
         seed_param_locations(&mut ctx, &decl.params, source, source_map);
         crate::taint::seed_param_labels(&mut ctx, &params, &decl.body.stmts, self.summarize_taint);
         crate::taint::seed_object_guards(&mut ctx, &params, &[], &decl.body.stmts, self.db, file);
+        if self.db.taint_analysis() && !self.summarize_taint {
+            if let Some(fqn) = &fqn {
+                crate::frameworks::wordpress::seed_handler_args(
+                    &mut ctx,
+                    self.db,
+                    file.as_ref(),
+                    &crate::frameworks::wordpress::function_handler(fqn),
+                );
+            }
+        }
         if self.db.taint_analysis() && self.db.public_api_taint() && !self.summarize_taint {
             for name in crate::taint::public_api_params(&decl.params) {
                 ctx.taint_var(name, crate::taint::Taint::ALL);

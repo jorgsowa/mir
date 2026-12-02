@@ -1395,6 +1395,14 @@ impl<'a> BodyAnalyzer<'a> {
         // A summary stays about the arguments: callers of an action pass their own values.
         if self.db.taint_analysis() && !self.summarize_taint {
             crate::taint::seed_form_request_rules(&mut ctx, &params, self.db);
+            if let Some(name) = method.name.as_str() {
+                crate::frameworks::wordpress::seed_handler_args(
+                    &mut ctx,
+                    self.db,
+                    file,
+                    &crate::frameworks::wordpress::method_handler(fqcn, name),
+                );
+            }
             for name in crate::taint::route_params(method, fqcn, self.db, file) {
                 ctx.taint_var(name, crate::taint::ROUTE_PARAM_TAINT);
                 ctx.mark_value_origin(name, crate::flow_state::ValueOrigin::RequestInput);

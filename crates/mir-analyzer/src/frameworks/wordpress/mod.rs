@@ -4,6 +4,9 @@
 
 mod access_control;
 mod access_facts;
+mod rest_args;
+
+pub(crate) use rest_args::{closure_handler, function_handler, method_handler, seed_handler_args};
 
 use php_ast::owned::{Arg, Expr, ExprKind};
 
@@ -31,6 +34,10 @@ pub(crate) fn check_hook_registration(
 
 /// Taint kinds a WordPress escaping or sanitizing function removes from its first argument.
 pub(crate) fn sanitized_kinds(db: &dyn MirDatabase, fn_name_lower: &str) -> Option<Taint> {
+    sanitizer_kinds(fn_name_lower).filter(|_| active(db))
+}
+
+fn sanitizer_kinds(fn_name_lower: &str) -> Option<Taint> {
     // Output limited to `[A-Za-z0-9_-]`, which can still name a function.
     let identifier = Taint::ALL.without(Taint::CALLABLE);
     let kinds = match fn_name_lower {
@@ -65,7 +72,7 @@ pub(crate) fn sanitized_kinds(db: &dyn MirDatabase, fn_name_lower: &str) -> Opti
         | "sanitize_file_name" => identifier,
         _ => return None,
     };
-    active(db).then_some(kinds)
+    Some(kinds)
 }
 
 /// `sanitize_file_name()` keeps the client's extension; `wp_check_filetype()` checks it.
