@@ -43,11 +43,12 @@ impl Scan<'_> {
         params: &[mir_codebase::DeclaredParam],
         args: &[php_ast::owned::Arg],
         receiver: Option<&Expr>,
+        reads_source: impl FnOnce() -> bool,
         summary: impl FnOnce() -> Option<TaintSummary>,
     ) {
         let (ctx, db, file) = (self.ctx, self.db, self.file);
         if CalleeBody::of(location, file) != CalleeBody::Summarized
-            || demanding_taint(args_taint(args, ctx, db, file), ctx).is_empty()
+            || demanding_taint(args_taint(args, ctx, db, file), ctx).is_empty() && !reads_source()
         {
             return;
         }
@@ -75,9 +76,17 @@ impl Scan<'_> {
             return;
         };
         let (db, file) = (self.db, self.file);
-        self.add(m.location.as_ref(), &m.params, args, receiver, || {
-            crate::db::method_taint_summary(db, file, owner.as_ref(), &lower)
-        });
+        if !crate::db::taint_sources::method_may_throw(db, file, owner.as_ref(), &lower) {
+            return;
+        }
+        self.add(
+            m.location.as_ref(),
+            &m.params,
+            args,
+            receiver,
+            || crate::db::taint_sources::method_reads_source(db, file, owner.as_ref(), &lower),
+            || crate::db::method_taint_summary(db, file, owner.as_ref(), &lower),
+        );
     }
 
     fn receiver_class(&self, object: &Expr) -> Option<std::sync::Arc<str>> {
@@ -116,11 +125,18 @@ impl OwnedVisitor for Scan<'_> {
                     .kind
                     .function_ref(self.db, self.file)
                     .and_then(|name| name.find(self.db, self.file).map(|(_, func)| func));
-                if let Some(func) = func {
-                    let (db, file) = (self.db, self.file);
-                    self.add(func.location.as_ref(), &func.params, &fc.args, None, || {
-                        crate::db::function_taint_summary(db, file, func.fqn.as_ref())
-                    });
+                let (db, file) = (self.db, self.file);
+                if let Some(func) =
+                    func.filter(|f| crate::db::taint_sources::function_may_throw(db, file, &f.fqn))
+                {
+                    self.add(
+                        func.location.as_ref(),
+                        &func.params,
+                        &fc.args,
+                        None,
+                        || crate::db::taint_sources::function_reads_source(db, file, &func.fqn),
+                        || crate::db::function_taint_summary(db, file, func.fqn.as_ref()),
+                    );
                 }
             }
             ExprKind::MethodCall(mc) | ExprKind::NullsafeMethodCall(mc) => {

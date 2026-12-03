@@ -86,6 +86,8 @@ struct DeclFacts {
     checks_trusted_hosts: bool,
     /// The body's first statement is a `throw`.
     throws_first: bool,
+    /// The body throws a value built from data: a parameter, a source, a property or a call.
+    throws: bool,
     /// The body calls `header()`.
     sends_headers: bool,
 }
@@ -105,6 +107,7 @@ impl DeclFacts {
             && !self.returns_host_derived
             && !self.checks_trusted_hosts
             && !self.throws_first
+            && !self.throws
             && !self.sends_headers
     }
 }
@@ -1016,6 +1019,9 @@ impl OwnedVisitor for Scan<'_> {
 
     fn visit_stmt(&mut self, stmt: &php_ast::owned::Stmt) -> ControlFlow<()> {
         match &stmt.kind {
+            StmtKind::Throw(thrown) => {
+                self.facts.throws |= !self.value_facts(thrown).is_empty();
+            }
             StmtKind::Global(vars) => {
                 for var in vars.iter() {
                     if let ExprKind::Variable(name) = &var.kind {
@@ -1052,6 +1058,9 @@ impl OwnedVisitor for Scan<'_> {
     }
 
     fn visit_expr(&mut self, expr: &Expr) -> ControlFlow<()> {
+        if let ExprKind::Throw(thrown) = &expr.kind {
+            self.facts.throws |= !self.value_facts(thrown).is_empty();
+        }
         if let ExprKind::FunctionCall(fc) = &expr.kind {
             self.facts.sends_headers |=
                 fc.name
@@ -1759,12 +1768,19 @@ fn decl_stores_param(
             .iter()
             .filter(|(_, passed)| passed.reads_param)
             .any(|(callee, _)| {
-                own_callee_decl(db, file, *callee)
-                    .is_some_and(|(sf, (owner, method))| *decl_stores_param(db, sf, owner, method))
+                stores_throwable_message(db, *callee)
+                    || own_callee_decl(db, file, *callee).is_some_and(|(sf, (owner, method))| {
+                        *decl_stores_param(db, sf, owner, method)
+                    })
             })
 }
 
 /// The declaration a call to the class's own method `(class, method)` runs.
+/// `parent::__construct($message)` reaching the builtin `Exception` or `Error` constructor.
+fn stores_throwable_message(db: &dyn MirDatabase, (class, callee): (Name, Name)) -> bool {
+    callee.as_str() == "__construct" && crate::taint::throwable_constructor(db, class.as_str())
+}
+
 fn own_callee_decl(
     db: &dyn MirDatabase,
     file: SourceFile,
@@ -1936,4 +1952,64 @@ pub(crate) fn method_reads_source(
             Name::new(owner.as_ref()),
             Some(Name::new(method_lower)),
         )
+}
+
+/// Whether a call of the user function `fqn`, seen from `from`, may throw: its body or a function
+/// or method it calls has a `throw`.
+pub(crate) fn function_may_throw(db: &dyn MirDatabase, from: &str, fqn: &str) -> bool {
+    let here = crate::db::Fqcn::from_str(db, fqn);
+    let Some(def) = crate::db::find_function_from(db, from, here) else {
+        return false;
+    };
+    let Some(sf) = crate::db::function_loc_from(db, from, here).map(|loc| loc.file()) else {
+        return false;
+    };
+    super::inferred_types::summarizable(db, sf, from)
+        && *decl_may_throw(db, sf, Name::new(def.fqn.as_ref()), None)
+}
+
+/// [`function_may_throw`] for `method_lower` called on `class`.
+pub(crate) fn method_may_throw(
+    db: &dyn MirDatabase,
+    from: &str,
+    class: &str,
+    method_lower: &str,
+) -> bool {
+    let implementations = method_implementations(db, class, method_lower);
+    if !implementations.is_empty() {
+        return implementations
+            .iter()
+            .any(|implementor| method_may_throw(db, from, implementor.as_str(), method_lower));
+    }
+    let Some((owner, _)) = crate::db::find_method_respecting_precedence(
+        db,
+        crate::db::Fqcn::from_str(db, class),
+        method_lower,
+    ) else {
+        return false;
+    };
+    method_decl(db, from, owner.as_ref(), method_lower)
+        .is_some_and(|(sf, (owner, method))| *decl_may_throw(db, sf, owner, method))
+}
+
+#[salsa::tracked(cycle_fn = reads_source_cycle, cycle_initial = reads_source_initial)]
+fn decl_may_throw(
+    db: &dyn MirDatabase,
+    file: SourceFile,
+    owner: Name,
+    method: Option<Name>,
+) -> bool {
+    let facts = file_source_facts(db, file);
+    let Some(decl) = facts.decls.get(&(owner, method)) else {
+        return false;
+    };
+    let from = file.path(db);
+    decl.throws
+        || decl.body.callees.iter().any(|callee| match callee {
+            Callee::Function(name) => function_may_throw(db, from, name.as_str()),
+            Callee::Method(class, method) => {
+                method_may_throw(db, from, class.as_str(), method.as_str())
+            }
+            Callee::Property(..) => false,
+        })
 }

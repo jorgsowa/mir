@@ -294,6 +294,37 @@ impl<'a> ExpressionAnalyzer<'a> {
         }
     }
 
+    /// `parent::__construct($message)` in a constructor whose parent is the builtin `Exception` or
+    /// `Error` stores the message.
+    fn store_parent_exception_message(
+        &mut self,
+        target: &php_ast::owned::Expr,
+        method: &php_ast::owned::Expr,
+        args: &[php_ast::owned::Arg],
+        ctx: &mut FlowState,
+    ) {
+        let is_parent_constructor = target
+            .kind
+            .name_bare()
+            .is_some_and(|n| n.eq_ignore_ascii_case("parent"))
+            && matches!(&method.kind, ExprKind::Identifier(m) if m.eq_ignore_ascii_case("__construct"));
+        let Some(parent) = ctx.parent_fqcn.clone().filter(|_| is_parent_constructor) else {
+            return;
+        };
+        if !crate::taint::throwable_constructor(self.db, &parent) {
+            return;
+        }
+        let message = crate::taint::throwable_message_taint(args, ctx, self.db, &self.file);
+        if message.is_empty() {
+            return;
+        }
+        let prop = crate::taint::THROWABLE_MESSAGE;
+        let held = ctx.prop_taint("this", prop);
+        ctx.set_prop_taint("this", prop, held | message);
+        self.taint_summary
+            .note_prop_overwrite(mir_types::Name::from(prop));
+    }
+
     /// A call to a method that stores its arguments in a static property taints that property.
     fn store_static_call_props(
         &mut self,
@@ -1037,6 +1068,7 @@ impl<'a> ExpressionAnalyzer<'a> {
                     self.expose_props_to_call(&smc.class, &smc.args, ctx);
                     self.store_own_call_props(&smc.class, &smc.method, &smc.args, ctx);
                     self.store_static_call_props(&smc.class, &smc.method, &smc.args, ctx);
+                    self.store_parent_exception_message(&smc.class, &smc.method, &smc.args, ctx);
                 }
                 partial_application_type(&smc.args, ty, || {
                     self.static_call_closure(&smc.class, &smc.method, ctx)

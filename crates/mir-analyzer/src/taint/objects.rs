@@ -1527,6 +1527,28 @@ pub fn param_arg_taint(
 /// The property of a builtin `Exception` or `Error` holding its message.
 pub const THROWABLE_MESSAGE: &str = "message";
 
+/// Whether `new $class` runs the builtin `Exception` or `Error` constructor.
+pub fn throwable_constructor(db: &dyn crate::db::MirDatabase, class: &str) -> bool {
+    crate::db::find_method_in_chain(db, crate::db::Fqcn::from_str(db, class), "__construct")
+        .is_some_and(|(owner, _)| matches!(owner.as_ref(), "Exception" | "Error"))
+}
+
+/// The message argument of a builtin `Exception` or `Error` constructor call.
+pub fn throwable_message_taint(
+    args: &[php_ast::owned::Arg],
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Taint {
+    crate::taint_guard::positional_arg(args, 0)
+        .or_else(|| {
+            args.iter()
+                .find(|a| a.name.as_ref().is_some_and(|n| n.last_part() == "message"))
+                .and_then(|a| a.value())
+        })
+        .map_or(Taint::NONE, |m| stringified_taint(m, ctx, db, file))
+}
+
 /// Taint `new` leaves in each instance property of the object it creates,
 /// from what the constructor stores there.
 pub fn constructed_prop_taints(
@@ -1552,14 +1574,7 @@ pub fn constructed_prop_taints(
         return Vec::new();
     };
     if matches!(owner.as_ref(), "Exception" | "Error") {
-        let message = crate::taint_guard::positional_arg(&new.args, 0)
-            .or_else(|| {
-                new.args
-                    .iter()
-                    .find(|a| a.name.as_ref().is_some_and(|n| n.last_part() == "message"))
-                    .and_then(|a| a.value())
-            })
-            .map_or(Taint::NONE, |m| stringified_taint(m, ctx, db, file));
+        let message = throwable_message_taint(&new.args, ctx, db, file);
         return if message.is_empty() {
             Vec::new()
         } else {

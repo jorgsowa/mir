@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- An exception message stored through `parent::__construct($message)` in a subclass of `Exception` or `Error` reaches the `catch` that reads it, and so does the message of a call in a `try` body that passes no request data but throws data its function reads. Only functions that can throw such data, directly or through what they call, are summarized for it.
 - `foreach` over an object of the program's own `Iterator` yields what its `current()` returns, and over an `IteratorAggregate` what the iterator from its `getIterator()` holds.
 - Calling an object runs its `__invoke()`: `$handler($x)` and `(new Handler())($x)` report arguments reaching sinks inside it and return what it returns. A call to a method the class lacks reports arguments that `__call()` passes on to a sink from its `$arguments` array.
 - More taint sinks: `ZipArchive::open()`, `extractTo()` and `addFile()`, `DOMDocument::load()` and `loadHTMLFile()`, `XMLReader::open()`, `new Phar()`/`new PharData()`, `tempnam()`, `bzopen()`, `lchown()`/`lchgrp()` and `set_include_path()` take a file path; `new SimpleXMLElement($url, 0, true)` fetches a URL; `ini_set()` and `ini_alter()` change PHP's configuration (`TaintedEnvironment`); the trailing callback of `array_udiff()` and its relatives, the callbacks of `preg_replace_callback_array()` (whose keys are regex patterns) and `Closure::fromCallable()` are callables.
