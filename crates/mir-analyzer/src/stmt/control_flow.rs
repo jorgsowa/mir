@@ -491,7 +491,8 @@ impl<'a> StatementsAnalyzer<'a> {
         // Taint check before the expression is analyzed further below —
         // `expr_taint` only needs the iterable expression + current
         // taint state, same timing as an assignment's RHS taint check.
-        let iterable_taint = crate::taint::expr_taint(&fe.expr, ctx, self.db, &self.file);
+        let iterable_taint = crate::taint::expr_taint(&fe.expr, ctx, self.db, &self.file)
+            | crate::taint::iterator_value_taint(&fe.expr, ctx, self.db, &self.file);
         let iterable_parts = crate::taint::param_parts(&fe.expr, ctx, self.db, &self.file);
         let iterable_trail = (!iterable_taint.concrete().is_empty()).then(|| {
             crate::taint::taint_trail(

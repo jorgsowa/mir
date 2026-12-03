@@ -2040,6 +2040,54 @@ fn magic_member_taint(
     method_call_taint(here, magic, &[], receiver, false, ctx, db, file).unwrap_or_default()
 }
 
+/// What `foreach` yields from an object of the program's own `Iterator` (its `current()`) or
+/// `IteratorAggregate` (what its `getIterator()` returns).
+pub fn iterator_value_taint(
+    iterable: &Expr,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Taint {
+    if !db.taint_analysis() {
+        return Taint::NONE;
+    }
+    let mut taint = Taint::NONE;
+    let classes: Vec<std::sync::Arc<str>> = match &unwrap_parens(iterable).kind {
+        ExprKind::New(_) => produced_object_classes(iterable, db, file)
+            .into_iter()
+            .map(std::sync::Arc::from)
+            .collect(),
+        ExprKind::Variable(name) if &**name != "this" => ctx
+            .get_var(name.trim_start_matches('$'))
+            .types
+            .iter()
+            .filter_map(|atom| match atom {
+                mir_types::Atomic::TNamedObject { fqcn, .. } => {
+                    Some(std::sync::Arc::from(fqcn.as_ref()))
+                }
+                _ => None,
+            })
+            .collect(),
+        _ => return Taint::NONE,
+    };
+    for fqcn in classes {
+        let here = crate::db::Fqcn::from_str(db, &fqcn);
+        for (interface, method) in [
+            ("Iterator", "current"),
+            ("IteratorAggregate", "getiterator"),
+        ] {
+            if !crate::db::extends_or_implements(db, &fqcn, interface) {
+                continue;
+            }
+            let declared = crate::db::find_method_respecting_precedence(db, here, method);
+            if declared.is_some_and(|(_, m)| is_user_code(m.location.as_ref())) {
+                taint |= magic_member_taint(&fqcn, method, Some(iterable), ctx, db, file);
+            }
+        }
+    }
+    taint
+}
+
 /// What `$obj[$key]` reads through the `offsetGet()` of a class of the program's own.
 fn offset_get_taint(
     array: &Expr,
