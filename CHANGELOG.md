@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A closure keeps the sinks its parameters reach when copied with `Closure::bind()` or `bindTo()`, run through `->call($newThis, ...)` or `->__invoke(...)`, stored under a literal key of an existing array (`$h['run'] = function ...`), or returned by a function or method that declares no return type.
 - Request data inside `escapeshellcmd()` reports `TaintedCommandArgument`, as escaping without quoting still lets it add arguments, or `TaintedShell` when it starts the command; `extract()` of request data reports `TaintedInput` (sink `extract`) unless `EXTR_SKIP` or a prefix flag keeps existing variables; `fwrite()` and `fputs()` to a `php://output` handle are HTML output.
 - Data stored in an SPL container (`SplQueue::enqueue()`, `SplStack::push()`, `SplObjectStorage::attach()`, `SplHeap::insert()`) comes back out of it, markup loaded into a `DOMDocument` with `loadHTML()` or `loadXML()` comes back from `saveHTML()`, and `(array) $object` and `get_object_vars($object)` hold the object's properties.
 - An exception message stored through `parent::__construct($message)` in a subclass of `Exception` or `Error` reaches the `catch` that reads it, and so does the message of a call in a `try` body that passes no request data but throws data its function reads. Only functions that can throw such data, directly or through what they call, are summarized for it.

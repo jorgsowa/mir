@@ -1772,6 +1772,9 @@ fn own_expr_taint(
             if let Some(taint) = block_render_taint(mc, ctx, db, file) {
                 return taint;
             }
+            if let Some((closure, args)) = closure_method_call(mc, ctx) {
+                return closure_call_taint(&closure, args, ctx, db, file);
+            }
             if let Some(key) = server_bag_read_key(&mc.object, &mc.method, &mc.args) {
                 if is_server_bag_receiver(&mc.object, ctx, db, file) {
                     return server_bag_read_taint(key, &mc.args, ctx, db, file);

@@ -1043,6 +1043,7 @@ impl<'a> ExpressionAnalyzer<'a> {
                 );
                 ctx.invalidate_escaped_vars();
                 if self.db.taint_analysis() {
+                    crate::taint::check_closure_method_call_sinks(self, mc, ctx, expr.span);
                     self.expose_props_to_call(&mc.object, &mc.args, ctx);
                     self.store_own_call_props(&mc.object, &mc.method, &mc.args, ctx);
                     self.store_receiver_call_props(&mc.object, &mc.method, &mc.args, ctx);

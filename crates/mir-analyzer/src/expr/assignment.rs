@@ -1447,6 +1447,23 @@ impl<'a> ExpressionAnalyzer<'a> {
                     // simple-variable base is tracked, matching every other
                     // taint-propagating target arm above.
                     ExprKind::ArrayAccess(aa) => {
+                        if let (ExprKind::Variable(array), Some(key)) = (
+                            &aa.array.kind,
+                            aa.index.as_ref().and_then(|k| match &k.kind {
+                                ExprKind::String(s) => Some(s.as_str().to_string()),
+                                ExprKind::Int(i) => Some(i.to_string()),
+                                _ => None,
+                            }),
+                        ) {
+                            let value = crate::taint::unwrap_parens(&a.value);
+                            if let Some(closure) =
+                                crate::taint::assigned_closure(value, ctx, self.db, &self.file)
+                                    .filter(|_| !a.by_ref)
+                            {
+                                let key = crate::flow_state::element_closure_key(array, &key);
+                                ctx.bind_closure(key.as_str(), closure);
+                            }
+                        }
                         let stored = rhs_taint
                             | crate::taint::held_prop_taint(&a.value, ctx, self.db, &self.file);
                         let split_before = match &aa.array.kind {

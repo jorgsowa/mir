@@ -167,6 +167,22 @@ pub fn assigned_closure(
     }
 }
 
+/// Whether a method's declared return type, or its inferred one when it declares none, can be a
+/// closure.
+fn method_returns_closure(
+    db: &dyn crate::db::MirDatabase,
+    owner: &str,
+    method_lower: &str,
+    declared: Option<&mir_types::Type>,
+) -> bool {
+    match declared {
+        Some(declared) => may_return_closure(Some(declared)),
+        None => may_return_closure(
+            crate::db::inferred_method_return_type_demand(db, owner, method_lower).as_deref(),
+        ),
+    }
+}
+
 /// Whether a declared return type can be a closure.
 fn may_return_closure(ty: Option<&mir_types::Type>) -> bool {
     ty.is_some_and(|ty| {
@@ -196,7 +212,14 @@ fn returned_closure(
         ExprKind::FunctionCall(fc) => {
             let name = fc.name.kind.function_ref(db, file)?;
             let (_, func) = name.find(db, file)?;
-            if !may_return_closure(func.return_type.as_deref()) {
+            let returns_closure = match func.return_type.as_deref() {
+                Some(declared) => may_return_closure(Some(declared)),
+                None => may_return_closure(
+                    crate::db::inferred_function_return_type_from(db, file, func.fqn.as_ref())
+                        .as_deref(),
+                ),
+            };
+            if !returns_closure {
                 return None;
             }
             crate::db::function_taint_summary(db, file, func.fqn.as_ref())?
@@ -206,6 +229,12 @@ fn returned_closure(
                 return None;
             };
             let method = crate::util::php_ident_lowercase(method.as_ref());
+            // `$f->bindTo($object)` copies the closure with another `$this`.
+            if method == "bindto" {
+                if let Some(closure) = callee_closure(&mc.object, ctx, db, file) {
+                    return Some(closure);
+                }
+            }
             let class = match &unwrap_parens(&mc.object).kind {
                 ExprKind::New(new) => {
                     std::sync::Arc::from(new.class.kind.resolve_name_ref(db, file)?)
@@ -216,10 +245,18 @@ fn returned_closure(
             };
             let here = crate::db::Fqcn::from_str(db, &class);
             let (owner, def) = crate::db::find_method_in_chain(db, here, &method)?;
-            if !may_return_closure(def.return_type.as_deref()) {
+            if !method_returns_closure(db, owner.as_ref(), &method, def.return_type.as_deref()) {
                 return None;
             }
             crate::db::method_taint_summary(db, file, owner.as_ref(), &method)?
+        }
+        ExprKind::StaticMethodCall(smc)
+            if smc.class.kind.resolve_name_ref(db, file).as_deref() == Some("Closure")
+                && matches!(&smc.method.kind, ExprKind::Identifier(m) if m.eq_ignore_ascii_case("bind")) =>
+        {
+            // `Closure::bind($f, ...)` copies `$f` with another `$this`; its parameters stay.
+            let bound = crate::taint_guard::positional_arg(&smc.args, 0)?;
+            return assigned_closure(unwrap_parens(bound), ctx, db, file);
         }
         ExprKind::StaticMethodCall(smc) => {
             let ExprKind::Identifier(method) = &smc.method.kind else {
@@ -233,7 +270,7 @@ fn returned_closure(
             };
             let here = crate::db::Fqcn::from_str(db, &class);
             let (owner, def) = crate::db::find_method_in_chain(db, here, &method)?;
-            if !may_return_closure(def.return_type.as_deref()) {
+            if !method_returns_closure(db, owner.as_ref(), &method, def.return_type.as_deref()) {
                 return None;
             }
             crate::db::method_taint_summary(db, file, owner.as_ref(), &method)?
@@ -1165,5 +1202,48 @@ pub fn check_magic_call_sinks(
                 ea.emit_taint(sink.issue.clone(), span, value, sink.kinds, ctx);
             }
         }
+    }
+}
+
+/// A closure run through `$f->__invoke(...$args)` or `$f->call($newThis, ...$args)`, with the
+/// arguments its parameters take.
+pub(super) fn closure_method_call<'e>(
+    mc: &'e php_ast::owned::MethodCallExpr,
+    ctx: &FlowState,
+) -> Option<(
+    std::sync::Arc<crate::flow_state::ClosureSummary>,
+    &'e [php_ast::owned::Arg],
+)> {
+    let ExprKind::Identifier(method) = &mc.method.kind else {
+        return None;
+    };
+    let args = if method.eq_ignore_ascii_case("__invoke") {
+        &mc.args[..]
+    } else if method.eq_ignore_ascii_case("call") && !mc.args.is_empty() {
+        &mc.args[1..]
+    } else {
+        return None;
+    };
+    let closure = match &unwrap_parens(&mc.object).kind {
+        ExprKind::Variable(name) => ctx
+            .closures
+            .by_var
+            .get(&mir_types::Name::from(name.trim_start_matches('$')))
+            .cloned()?,
+        _ => return None,
+    };
+    Some((closure, args))
+}
+
+/// Report arguments `$f->__invoke(...)` or `$f->call($newThis, ...)` passes to a sink inside the
+/// closure `$f`.
+pub fn check_closure_method_call_sinks(
+    ea: &mut crate::expr::ExpressionAnalyzer<'_>,
+    mc: &php_ast::owned::MethodCallExpr,
+    ctx: &FlowState,
+    span: php_ast::Span,
+) {
+    if let Some((_, args)) = closure_method_call(mc, ctx) {
+        check_closure_call_sinks(ea, &mc.object, args, ctx, span);
     }
 }
