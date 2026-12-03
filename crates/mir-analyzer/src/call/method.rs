@@ -2366,6 +2366,7 @@ fn resolve_method_return<'a>(
             );
         }
         if has_call_magic {
+            crate::taint::check_magic_call_sinks(ea, fqcn, &call.args, ctx, span);
             // `__call`'s own declared return type is more precise than a blanket
             // `mixed` — e.g. a fluent test-double stub typed `@return static`.
             resolve_method_from_db(ea.db, fqcn, "__call")

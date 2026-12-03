@@ -32,8 +32,15 @@ pub(super) fn callee_closure(
             .closures
             .by_var
             .get(&mir_types::Name::from(name.trim_start_matches('$')))
-            .cloned(),
+            .cloned()
+            .or_else(|| invoked_object_summary(name, ctx, db, file)),
         ExprKind::Closure(_) => ctx.closures.by_span.get(&callee.span.start).cloned(),
+        ExprKind::New(_) => {
+            match &super::propagation::produced_object_classes(callee, db, file)[..] {
+                [class] => invoked_class_summary(class, db, file),
+                _ => None,
+            }
+        }
         ExprKind::ArrowFunction(af) => Some(
             ctx.closures
                 .by_span
@@ -283,11 +290,64 @@ fn method_callable_summary(
         return None;
     }
     let (class, method) = callback_method(callable, ctx, db, file)?;
-    let here = crate::db::Fqcn::from_str(db, &class);
-    let (_, def) = crate::db::find_method_in_chain(db, here, &method)?;
+    method_as_closure(&class, &method, db, file)
+}
+
+/// `$handler($x)` on an object of one class runs its `__invoke()`.
+fn invoked_object_summary(
+    var: &str,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Option<std::sync::Arc<crate::flow_state::ClosureSummary>> {
+    if !db.taint_analysis() {
+        return None;
+    }
+    let ty = ctx.get_var(var.trim_start_matches('$'));
+    let [mir_types::Atomic::TNamedObject { fqcn, .. }] = &ty.types[..] else {
+        return None;
+    };
+    invoked_class_summary(fqcn, db, file)
+}
+
+fn invoked_class_summary(
+    fqcn: &str,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Option<std::sync::Arc<crate::flow_state::ClosureSummary>> {
+    if !db.taint_analysis() || fqcn.eq_ignore_ascii_case("Closure") {
+        return None;
+    }
+    let (owner, _) = crate::db::find_method_respecting_precedence(
+        db,
+        crate::db::Fqcn::from_str(db, fqcn),
+        "__invoke",
+    )?;
+    let mut summary = method_as_closure(fqcn, "__invoke", db, file)?;
+    // A body reaching no sink still returns what it reads.
+    if let Some(returned) = crate::db::method_taint_summary(db, file, &owner, "__invoke") {
+        let arity = summary.params.len().min(MAX_TRACKED_PARAMS);
+        let returns = (0..arity).fold(returned.returns.concrete(), |acc, slot| {
+            acc | Taint::label(slot, returned.returns.param_kinds(slot))
+        });
+        std::sync::Arc::make_mut(&mut summary).summary.returns |= returns;
+    }
+    Some(summary)
+}
+
+/// A method's summary laid out like a closure's; flows through the receiver's properties are
+/// left out.
+fn method_as_closure(
+    class: &str,
+    method: &str,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Option<std::sync::Arc<crate::flow_state::ClosureSummary>> {
+    let here = crate::db::Fqcn::from_str(db, class);
+    let (_, def) = crate::db::find_method_in_chain(db, here, method)?;
     let params = named_params(&def.params);
     let mut summary = TaintSummary::default();
-    if let Some(inferred) = crate::db::method_param_sinks(db, file, &class, &method) {
+    if let Some(inferred) = crate::db::method_param_sinks(db, file, class, method) {
         let returns = inferred.returns;
         summary.returns = (0..params.len().min(MAX_TRACKED_PARAMS))
             .fold(returns.concrete(), |acc, slot| {
@@ -1064,6 +1124,42 @@ pub fn check_closure_call_sinks(
             let taint = expr_taint(value, ctx, ea.db, &ea.file);
             ea.taint_summary
                 .record_param_sinks(taint, sink.kinds, &sink.issue);
+            if taint.concrete().intersects(sink.kinds) && !emitted.contains(&sink.issue) {
+                emitted.push(sink.issue.clone());
+                ea.emit_taint(sink.issue.clone(), span, value, sink.kinds, ctx);
+            }
+        }
+    }
+}
+
+/// Report arguments of a call `__call()` handles that reach a sink through its `$arguments` array.
+pub fn check_magic_call_sinks(
+    ea: &mut crate::expr::ExpressionAnalyzer<'_>,
+    fqcn: &str,
+    args: &[php_ast::owned::Arg],
+    ctx: &FlowState,
+    span: php_ast::Span,
+) {
+    if !ea.db.taint_analysis() || args.is_empty() {
+        return;
+    }
+    let values: Vec<&Expr> = args.iter().filter_map(|a| a.value()).collect();
+    let taints: Vec<Taint> = values
+        .iter()
+        .map(|v| expr_taint(v, ctx, ea.db, &ea.file))
+        .collect();
+    if demanding_taint(taints.iter().fold(Taint::NONE, |acc, t| acc | *t), ctx).is_empty() {
+        return;
+    }
+    let Some(summary) = crate::db::method_param_sinks(ea.db, &ea.file, fqcn, "__call") else {
+        return;
+    };
+    let mut emitted: Vec<mir_issues::IssueKind> = Vec::new();
+    let reaches_arguments = |sink: &ParamSink| summary.slot_params(sink.param).contains(&1);
+    for sink in summary.param_sinks.iter().filter(|s| reaches_arguments(s)) {
+        for (value, taint) in values.iter().zip(&taints) {
+            ea.taint_summary
+                .record_param_sinks(*taint, sink.kinds, &sink.issue);
             if taint.concrete().intersects(sink.kinds) && !emitted.contains(&sink.issue) {
                 emitted.push(sink.issue.clone());
                 ea.emit_taint(sink.issue.clone(), span, value, sink.kinds, ctx);
