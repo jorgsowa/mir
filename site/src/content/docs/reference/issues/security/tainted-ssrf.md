@@ -7,7 +7,7 @@ sidebar:
   order: 807
 ---
 
-User-controlled input reaches a URL or host the server connects to (`curl_init()`, `CURLOPT_URL`, `fsockopen()`, `get_headers()`, `new SoapClient()`), letting an attacker make the server send requests to internal services.
+User-controlled input reaches a URL or host the server connects to (`curl_init()`, `CURLOPT_URL`, `fsockopen()`, `get_headers()`, `new SoapClient()`, `new SimpleXMLElement($url, 0, true)`), letting an attacker make the server send requests to internal services.
 
 ## Example
 

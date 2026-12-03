@@ -17,14 +17,14 @@ the request, such as `SCRIPT_FILENAME` or `HTTPS`, aren't reported.
 <?php
 function selectEnvironment(): void {
     putenv('APP_ENV=' . $_GET['env']);
-//  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedEnvironment: Tainted environment variable — the client can switch the app's environment or inject LD_PRELOAD
+//  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedEnvironment: Tainted environment or PHP setting — the client can switch the app's environment, inject LD_PRELOAD or change PHP's configuration
 }
 
 function debugFromQuery(): void {
     $_SERVER['APP_DEBUG'] = $_GET['debug'];
-//  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedEnvironment: Tainted environment variable — the client can switch the app's environment or inject LD_PRELOAD
+//  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedEnvironment: Tainted environment or PHP setting — the client can switch the app's environment, inject LD_PRELOAD or change PHP's configuration
     $_ENV['APP_DEBUG'] = $_GET['debug'];
-//  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedEnvironment: Tainted environment variable — the client can switch the app's environment or inject LD_PRELOAD
+//  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedEnvironment: Tainted environment or PHP setting — the client can switch the app's environment, inject LD_PRELOAD or change PHP's configuration
 }
 
 function normalizedRequestUri(): void {
@@ -47,5 +47,5 @@ function configured(string $env): void {
 
 function numericStillSwitchesDebug(): void {
     $_SERVER['APP_DEBUG'] = (int) $_GET['debug'];
-//  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedEnvironment: Tainted environment variable — the client can switch the app's environment or inject LD_PRELOAD
+//  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedEnvironment: Tainted environment or PHP setting — the client can switch the app's environment, inject LD_PRELOAD or change PHP's configuration
 }

@@ -7,7 +7,7 @@ sidebar:
   order: 810
 ---
 
-User-controlled input is used as a callable or class name: `call_user_func()`, a callback argument, `$name()`, `$object->$name()` or `new $name()`. The attacker can then run arbitrary functions.
+User-controlled input is used as a callable or class name: `call_user_func()`, a callback argument (including the trailing one of `array_udiff()` and its relatives and those of `preg_replace_callback_array()`), `Closure::fromCallable()`, `$name()`, `$object->$name()` or `new $name()`. The attacker can then run arbitrary functions.
 
 ## Example
 

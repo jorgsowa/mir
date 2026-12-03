@@ -2807,7 +2807,7 @@ impl IssueKind {
             IssueKind::HostHeaderInjection { target } => format!("{target} built from the request's Host header — the client can point it at their own server"),
             IssueKind::TaintedNoSql => "Tainted NoSQL query — possible NoSQL injection".to_string(),
             IssueKind::TaintedRegex => "Tainted regular expression — possible ReDoS or regex injection".to_string(),
-            IssueKind::TaintedEnvironment => "Tainted environment variable — the client can switch the app's environment or inject LD_PRELOAD".to_string(),
+            IssueKind::TaintedEnvironment => "Tainted environment or PHP setting — the client can switch the app's environment, inject LD_PRELOAD or change PHP's configuration".to_string(),
             IssueKind::UnescapedLikeWildcard => "Request data in a LIKE pattern without escaping % and _ — the client can match every row or force a slow scan".to_string(),
             IssueKind::UnquotedSqlEscape => "Quote-escaped request data placed in SQL outside quotes — escaping quotes doesn't stop injection there".to_string(),
             IssueKind::InsufficientHtmlEscape => "HTML-escaped request data placed where the escaping doesn't protect it — possible XSS".to_string(),

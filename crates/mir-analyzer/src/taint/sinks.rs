@@ -284,6 +284,8 @@ pub fn builtin_sinks(fn_name: &str) -> &'static [SinkParam] {
         "header" => sinks![at(0, "header", Header)],
         "error_log" => sinks![at(0, "message", Log)],
         "putenv" => sinks![at(0, "assignment", Env)],
+        "ini_set" | "ini_alter" => sinks![at(0, "option", Env), at(1, "value", Env)],
+        "set_include_path" => sinks![at(0, "include_path", File)],
         "preg_match" | "preg_match_all" | "preg_replace" | "preg_filter" | "preg_split"
         | "preg_grep" => sinks![at(0, "pattern", Regex)],
         "preg_replace_callback" => sinks![at(0, "pattern", Regex), at(1, "callback", Callable)],
@@ -357,7 +359,11 @@ pub fn builtin_sinks(fn_name: &str) -> &'static [SinkParam] {
         | "imagecreatefromwbmp"
         | "imagecreatefromwebp"
         | "imagecreatefromxbm"
-        | "imagecreatefromxpm" => sinks![at(0, "filename", File)],
+        | "imagecreatefromxpm"
+        | "bzopen"
+        | "lchown"
+        | "lchgrp" => sinks![at(0, "filename", File)],
+        "tempnam" => sinks![at(0, "directory", File)],
         "finfo_file" => sinks![at(1, "filename", File)],
         // The file curl reads and uploads to wherever the request goes.
         "curl_file_create" => sinks![at(0, "filename", File)],
@@ -420,13 +426,32 @@ pub fn classify_sink(fn_name: &str) -> Option<SinkKind> {
 
 /// Functions whose arguments [`option_sink_values`] may report: sinks for some arguments only.
 pub fn has_option_sinks(fn_lower: &str) -> bool {
+    trailing_callback(fn_lower)
+        || matches!(
+            fn_lower,
+            "curl_setopt"
+                | "curl_setopt_array"
+                | "preg_replace_callback_array"
+                | "simplexml_load_string"
+                | "fputcsv"
+                | "file_put_contents"
+        )
+}
+
+/// Builtins taking their callback after a variable number of arrays: `array_udiff($a, $b, $cb)`.
+fn trailing_callback(fn_lower: &str) -> bool {
     matches!(
         fn_lower,
-        "curl_setopt"
-            | "curl_setopt_array"
-            | "simplexml_load_string"
-            | "fputcsv"
-            | "file_put_contents"
+        "array_udiff"
+            | "array_udiff_assoc"
+            | "array_udiff_uassoc"
+            | "array_uintersect"
+            | "array_uintersect_assoc"
+            | "array_uintersect_uassoc"
+            | "array_diff_ukey"
+            | "array_diff_uassoc"
+            | "array_intersect_ukey"
+            | "array_intersect_uassoc"
     )
 }
 
@@ -441,6 +466,9 @@ pub fn may_be_method_sink(db: &dyn crate::db::MirDatabase, fqcn: &str, method_lo
         | "log" => is_a("Psr\\Log\\LoggerInterface"),
         "loadxml" => is_a("DOMDocument"),
         "xml" => is_a("XMLReader"),
+        "load" | "loadhtmlfile" => is_a("DOMDocument"),
+        "open" => is_a("XMLReader") || is_a("ZipArchive"),
+        "extractto" | "addfile" => is_a("ZipArchive"),
         "createtemplate" => is_a("Twig\\Environment") || is_a("Smarty") || is_a("Smarty\\Smarty"),
         "fetch" | "display" => is_a("Smarty") || is_a("Smarty\\Smarty"),
         "redirect" | "file" => {
@@ -487,7 +515,37 @@ pub fn option_sink_values<'e>(
         Some("CURLOPT_HTTPHEADER") => Some(SinkKind::Header),
         _ => None,
     };
-    match fn_name_lower.trim_start_matches('\\') {
+    let fn_name_lower = fn_name_lower.trim_start_matches('\\');
+    if trailing_callback(fn_name_lower) {
+        let positional = args.iter().take_while(|a| a.name.is_none() && !a.unpack());
+        return positional
+            .last()
+            .filter(|_| args.iter().all(|a| a.name.is_none() && !a.unpack()))
+            .and_then(|a| a.value())
+            .map(|v| (v, SinkKind::Callable))
+            .into_iter()
+            .collect();
+    }
+    match fn_name_lower {
+        "preg_replace_callback_array" => {
+            match args.first().and_then(|a| a.value()).map(|v| &v.kind) {
+                Some(ExprKind::Array(elements)) => elements
+                    .iter()
+                    .flat_map(|el| {
+                        let pattern = el.key.as_ref().map(|k| (k, SinkKind::Regex));
+                        pattern
+                            .into_iter()
+                            .chain([(el.value(), SinkKind::Callable)])
+                    })
+                    .collect(),
+                Some(_) => args
+                    .first()
+                    .and_then(|a| a.value())
+                    .map(|v| vec![(v, SinkKind::Callable)])
+                    .unwrap_or_default(),
+                None => Vec::new(),
+            }
+        }
         "curl_setopt" => match (args.get(1).and_then(|a| a.value()), args.get(2)) {
             (Some(option), Some(value)) => option_kind(option)
                 .and_then(|kind| value.value().map(|v| (v, kind)))
@@ -668,6 +726,9 @@ pub fn method_sink_value<'e>(
         "xml" if is_a("XMLReader") => {
             xml_with_unsafe_flags(args, 0, "source", 2, "flags", values).map(|v| (v, SinkKind::Xml))
         }
+        "load" | "loadhtmlfile" if is_a("DOMDocument") => first().map(|v| (v, SinkKind::File)),
+        "open" if is_a("XMLReader") || is_a("ZipArchive") => first().map(|v| (v, SinkKind::File)),
+        "extractto" | "addfile" if is_a("ZipArchive") => first().map(|v| (v, SinkKind::File)),
         "createtemplate" if is_a("Twig\\Environment") => first().map(|v| (v, SinkKind::Eval)),
         "redirect" if is_a("Symfony\\Bundle\\FrameworkBundle\\Controller\\AbstractController") => {
             first()
@@ -740,6 +801,7 @@ pub fn static_method_sink_kind(
         "fromshellcommandline" if is_a("Symfony\\Component\\Process\\Process") => {
             Some(SinkKind::Shell)
         }
+        "fromcallable" if fqcn.eq_ignore_ascii_case("Closure") => Some(SinkKind::Callable),
         _ if fqcn.eq_ignore_ascii_case("Illuminate\\Support\\Facades\\DB")
             && LARAVEL_CONNECTION_SQL.contains(&method_lower) =>
         {
@@ -1123,9 +1185,11 @@ pub fn classify_constructor_sink(
     values: &crate::security_value::Values,
 ) -> Option<SinkKind> {
     match constructor_declarer(db, fqcn)?.as_str() {
+        "simplexmlelement" if loads_url(args, values) => Some(SinkKind::Ssrf),
         "simplexmlelement" => {
             xml_with_unsafe_flags(args, 0, "data", 1, "options", values).map(|_| SinkKind::Xml)
         }
+        "phar" | "phardata" => Some(SinkKind::File),
         "splfileobject"
         | "directoryiterator"
         | "filesystemiterator"
@@ -1174,6 +1238,8 @@ pub fn may_be_constructor_sink(db: &dyn crate::db::MirDatabase, fqcn: &str) -> b
         matches!(
             declarer.as_str(),
             "simplexmlelement"
+                | "phar"
+                | "phardata"
                 | "splfileobject"
                 | "directoryiterator"
                 | "filesystemiterator"
@@ -1189,6 +1255,21 @@ pub fn may_be_constructor_sink(db: &dyn crate::db::MirDatabase, fqcn: &str) -> b
                 | "illuminate\\http\\response"
         )
     })
+}
+
+/// `new SimpleXMLElement($url, 0, true)`: the first argument names a document to fetch.
+fn loads_url(args: &[php_ast::owned::Arg], values: &crate::security_value::Values) -> bool {
+    let data_is_url = args.iter().enumerate().find_map(|(i, a)| match &a.name {
+        Some(name) => (crate::parser::name_to_string_owned(name) == "dataIsURL").then_some(a),
+        None => (i == 2).then_some(a),
+    });
+    data_is_url
+        .and_then(|a| a.value())
+        .and_then(|v| values.of(v))
+        .is_some_and(|v| {
+            matches!(v, crate::security_value::Value::Bool(true))
+                || v.as_int().is_some_and(|i| i != 0)
+        })
 }
 
 fn first_arg(args: &[php_ast::owned::Arg]) -> Option<&Expr> {

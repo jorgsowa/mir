@@ -47,6 +47,6 @@ namespace {
 
     function request(): void {
         putenv('APP_ENV=' . $_GET['env']);
-//      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedEnvironment: Tainted environment variable — the client can switch the app's environment or inject LD_PRELOAD
+//      ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedEnvironment: Tainted environment or PHP setting — the client can switch the app's environment, inject LD_PRELOAD or change PHP's configuration
     }
 }

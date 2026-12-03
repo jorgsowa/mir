@@ -29,19 +29,19 @@ function configure(string $value): void {}
 
 function passed(): void {
     setEnvironment((string) $_GET['env']);
-//  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedEnvironment: Tainted environment variable — the client can switch the app's environment or inject LD_PRELOAD
+//  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedEnvironment: Tainted environment or PHP setting — the client can switch the app's environment, inject LD_PRELOAD or change PHP's configuration
 }
 
 function returned(): void {
     putenv('APP_ENV=' . requestedEnvironment());
-//  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedEnvironment: Tainted environment variable — the client can switch the app's environment or inject LD_PRELOAD
+//  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedEnvironment: Tainted environment or PHP setting — the client can switch the app's environment, inject LD_PRELOAD or change PHP's configuration
     $_SERVER['APP_ENV'] = requestedEnvironment();
-//  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedEnvironment: Tainted environment variable — the client can switch the app's environment or inject LD_PRELOAD
+//  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedEnvironment: Tainted environment or PHP setting — the client can switch the app's environment, inject LD_PRELOAD or change PHP's configuration
 }
 
 function tagged(): void {
     configure((string) $_GET['env']);
-//  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedEnvironment: Tainted environment variable — the client can switch the app's environment or inject LD_PRELOAD
+//  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ TaintedEnvironment: Tainted environment or PHP setting — the client can switch the app's environment, inject LD_PRELOAD or change PHP's configuration
 }
 
 function passedLiteral(): void {
