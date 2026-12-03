@@ -370,7 +370,7 @@ impl<'a> ExpressionAnalyzer<'a> {
         }
     }
 
-    /// Storing data in an `ArrayObject` or `ArrayIterator` taints the container.
+    /// Storing data in an SPL container, or loading markup into a `DOMDocument`, taints it.
     fn taint_array_container(
         &mut self,
         target: &php_ast::owned::Expr,
@@ -382,21 +382,32 @@ impl<'a> ExpressionAnalyzer<'a> {
         else {
             return;
         };
-        if !["append", "exchangearray", "offsetset"]
-            .iter()
-            .any(|stores| name.eq_ignore_ascii_case(stores))
-        {
-            return;
-        }
+        let name = crate::util::php_ident_lowercase(name);
+        let containers: &[&str] = match name.as_str() {
+            "append" | "exchangearray" => &["ArrayObject", "ArrayIterator"],
+            "offsetset" => &[
+                "ArrayObject",
+                "ArrayIterator",
+                "SplDoublyLinkedList",
+                "SplFixedArray",
+                "SplObjectStorage",
+            ],
+            "push" | "unshift" | "add" | "enqueue" => &["SplDoublyLinkedList"],
+            "insert" => &["SplHeap", "SplPriorityQueue"],
+            "attach" => &["SplObjectStorage"],
+            "loadhtml" | "loadxml" => &["DOMDocument"],
+            _ => return,
+        };
         let taint = crate::taint::args_taint(args, ctx, self.db, &self.file);
         if taint.is_empty() {
             return;
         }
         let is_container = ctx.get_var(var).types.iter().any(|atom| {
             matches!(atom, mir_types::Atomic::TNamedObject { fqcn, .. }
-                if ["ArrayObject", "ArrayIterator"]
-                    .iter()
-                    .any(|class| crate::db::extends_or_implements(self.db, fqcn.as_ref(), class)))
+            if containers.iter().any(|class| {
+                fqcn.eq_ignore_ascii_case(class)
+                    || crate::db::extends_or_implements(self.db, fqcn.as_ref(), class)
+            }))
         });
         if is_container {
             ctx.taint_var(var, taint);

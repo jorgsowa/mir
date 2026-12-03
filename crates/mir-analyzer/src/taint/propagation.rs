@@ -1435,6 +1435,7 @@ fn own_expr_taint(
             | php_ast::ast::CastKind::Float
             | php_ast::ast::CastKind::Bool => Taint::NONE,
             php_ast::ast::CastKind::String => stringified_taint(inner, ctx, db, file),
+            php_ast::ast::CastKind::Array => object_contents_taint(inner, ctx, db, file),
             _ => expr_taint(inner, ctx, db, file),
         },
 
@@ -1473,6 +1474,11 @@ fn own_expr_taint(
                 let lower_name = name
                     .global_name(db, file)
                     .map_or_else(String::new, crate::util::php_ident_lowercase);
+                if lower_name == "get_object_vars" {
+                    if let Some(object) = crate::taint_guard::positional_arg(&fc.args, 0) {
+                        return object_contents_taint(object, ctx, db, file);
+                    }
+                }
                 if matches!(
                     lower_name.as_str(),
                     "getallheaders" | "apache_request_headers"
@@ -2086,6 +2092,21 @@ pub fn iterator_value_taint(
         }
     }
     taint
+}
+
+/// A value with the properties of an object it may be: what `(array) $object` and
+/// `get_object_vars($object)` hold.
+fn object_contents_taint(
+    value: &Expr,
+    ctx: &FlowState,
+    db: &dyn crate::db::MirDatabase,
+    file: &str,
+) -> Taint {
+    object_prop_taints(value, ctx, db, file)
+        .into_iter()
+        .fold(expr_taint(value, ctx, db, file), |acc, (_, taint)| {
+            acc | taint
+        })
 }
 
 /// What `$obj[$key]` reads through the `offsetGet()` of a class of the program's own.

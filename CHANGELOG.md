@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Data stored in an SPL container (`SplQueue::enqueue()`, `SplStack::push()`, `SplObjectStorage::attach()`, `SplHeap::insert()`) comes back out of it, markup loaded into a `DOMDocument` with `loadHTML()` or `loadXML()` comes back from `saveHTML()`, and `(array) $object` and `get_object_vars($object)` hold the object's properties.
 - An exception message stored through `parent::__construct($message)` in a subclass of `Exception` or `Error` reaches the `catch` that reads it, and so does the message of a call in a `try` body that passes no request data but throws data its function reads. Only functions that can throw such data, directly or through what they call, are summarized for it.
 - `foreach` over an object of the program's own `Iterator` yields what its `current()` returns, and over an `IteratorAggregate` what the iterator from its `getIterator()` holds.
 - Calling an object runs its `__invoke()`: `$handler($x)` and `(new Handler())($x)` report arguments reaching sinks inside it and return what it returns. A call to a method the class lacks reports arguments that `__call()` passes on to a sink from its `$arguments` array.
