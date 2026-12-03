@@ -13,6 +13,10 @@ the named kinds (`html`, `sql`, `shell`, `file`, `include`, `eval`,
 `unserialize`, ...) report their own issue, such as
 [`TaintedFile`](/reference/issues/security/tainted-file/).
 
+It is also reported, with sink `extract`, for request data passed to `extract()`: each key
+becomes a variable and overwrites the script's own, such as `$is_admin` (CWE-621). `EXTR_SKIP`
+and the prefix flags keep existing variables and aren't reported.
+
 ## Example
 
 ```php

@@ -908,11 +908,21 @@ impl CallAnalyzer {
             // possibly holding a tainted dynamically-defined variable rather
             // than trying (and failing) to taint a specific name.
             if let Some(value) = call.args.first().and_then(|a| a.value()) {
-                if !crate::taint::expr_taint(value, ctx, ea.db, &ea.file)
-                    .concrete()
-                    .is_empty()
-                {
+                let taint = crate::taint::expr_taint(value, ctx, ea.db, &ea.file).concrete();
+                if !taint.is_empty() {
                     ctx.has_dynamic_tainted_var_def = true;
+                    // Request keys overwrite the script's own variables, such as `$is_admin`.
+                    if !crate::taint::extract_keeps_existing_vars(&call.args) {
+                        ea.emit_taint(
+                            IssueKind::TaintedInput {
+                                sink: "extract".to_string(),
+                            },
+                            span,
+                            value,
+                            taint,
+                            ctx,
+                        );
+                    }
                 }
             }
         }

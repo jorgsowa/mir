@@ -13,6 +13,7 @@ diagnostic when one was later echoed.
 <?php
 function viaExtract(): void {
     extract($_GET);
+//  ^^^^^^^^^^^^^^ TaintedInput: Tainted input reaching sink 'extract'
     echo $name;
 //  ^^^^^^^^^^^ TaintedHtml: Tainted HTML output — possible XSS
 }

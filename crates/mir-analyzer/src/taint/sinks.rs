@@ -432,6 +432,8 @@ pub fn has_option_sinks(fn_lower: &str) -> bool {
             "curl_setopt"
                 | "curl_setopt_array"
                 | "preg_replace_callback_array"
+                | "fwrite"
+                | "fputs"
                 | "simplexml_load_string"
                 | "fputcsv"
                 | "file_put_contents"
@@ -527,6 +529,19 @@ pub fn option_sink_values<'e>(
             .collect();
     }
     match fn_name_lower {
+        "fwrite" | "fputs" => match (
+            crate::taint_guard::positional_arg(args, 0).map(|h| &unwrap_parens(h).kind),
+            crate::taint_guard::positional_arg(args, 1),
+        ) {
+            (Some(ExprKind::Variable(handle)), Some(data))
+                if values
+                    .ctx
+                    .has_value_origin(handle, ValueOrigin::OutputStream) =>
+            {
+                vec![(data, SinkKind::Html)]
+            }
+            _ => Vec::new(),
+        },
         "preg_replace_callback_array" => {
             match args.first().and_then(|a| a.value()).map(|v| &v.kind) {
                 Some(ExprKind::Array(elements)) => elements
@@ -1467,8 +1482,8 @@ pub fn reaches_sink(
     taint.concrete().intersects(sink)
 }
 
-/// The origin a value has, if it is `fopen()` on a literal path naming a file (not an output
-/// stream like `php://output`), a `realpath()`, `escapeshellarg()` or `preg_quote()` result, or a
+/// The origin a value has, if it is `fopen()` on a literal path naming a file or on
+/// `php://output`, a `realpath()`, `escapeshellarg()` or `preg_quote()` result, or a
 /// client socket.
 pub fn assigned_value_origin(value: &Expr) -> Option<ValueOrigin> {
     let mut value = unwrap_parens(value);
@@ -1499,6 +1514,12 @@ pub fn assigned_value_origin(value: &Expr) -> Option<ValueOrigin> {
         .first()
         .filter(|a| a.name.is_none() && !a.unpack())
         .and_then(|a| a.value());
+    if name.eq_ignore_ascii_case("fopen")
+        && matches!(path.map(|p| &p.kind), Some(ExprKind::String(path))
+            if path.as_str().eq_ignore_ascii_case("php://output"))
+    {
+        return Some(ValueOrigin::OutputStream);
+    }
     (name.eq_ignore_ascii_case("fopen")
         && matches!(path.map(|p| &p.kind), Some(ExprKind::String(path)) if {
             let path = path.as_str().to_ascii_lowercase();
@@ -1866,6 +1887,9 @@ pub fn check_escaped_command_arguments(
         db: ea.db,
         file: &file,
     };
+    if check_escapeshellcmd_arguments(ea, command, ctx, span) {
+        return;
+    }
     let mut alternatives = rustc_hash::FxHashMap::default();
     property_formats(command, &values, &mut alternatives);
     // Each format a property may hold is checked; one reported variant is enough.
@@ -1939,6 +1963,71 @@ fn check_escaped_command_variant(
         ) {
             ea.emit_taint(issue, span, escaped, Taint::SHELL, ctx);
             return true;
+        }
+    }
+    false
+}
+
+/// Report request data inside `escapeshellcmd()`: it escapes shell metacharacters but doesn't
+/// quote, so spaces in the value still add arguments (`-o /var/www/x.php`) to the command.
+fn check_escapeshellcmd_arguments(
+    ea: &mut crate::expr::ExpressionAnalyzer<'_>,
+    command: &Expr,
+    ctx: &FlowState,
+    span: php_ast::Span,
+) -> bool {
+    use crate::security::CommandPart;
+    let mut parts = Vec::new();
+    crate::security::command_parts(command, &mut parts);
+    for part in parts {
+        let CommandPart::Value(value) = part else {
+            continue;
+        };
+        let ExprKind::FunctionCall(fc) = &unwrap_parens(value).kind else {
+            continue;
+        };
+        let escapes_command = fc.name.kind.name_bare().is_some_and(|n| {
+            n.trim_start_matches('\\')
+                .eq_ignore_ascii_case("escapeshellcmd")
+        });
+        let Some(inner) = fc
+            .args
+            .first()
+            .filter(|a| escapes_command && !a.unpack())
+            .and_then(|a| a.value())
+        else {
+            continue;
+        };
+        let mut inner_parts = Vec::new();
+        crate::security::command_parts(inner, &mut inner_parts);
+        let mut before = String::new();
+        for inner_part in inner_parts {
+            let argument = match inner_part {
+                CommandPart::Text(text) => {
+                    before.push_str(text);
+                    continue;
+                }
+                CommandPart::Value(argument) => argument,
+            };
+            // Data that starts the command picks the program itself.
+            let issue = if before.trim().is_empty() {
+                mir_issues::IssueKind::TaintedShell
+            } else {
+                mir_issues::IssueKind::TaintedCommandArgument
+            };
+            before.push('x');
+            if reaches_sink(
+                argument,
+                Taint::SHELL,
+                &issue,
+                ctx,
+                ea.db,
+                &ea.file,
+                ea.taint_summary,
+            ) {
+                ea.emit_taint(issue, span, argument, Taint::SHELL, ctx);
+                return true;
+            }
         }
     }
     false
@@ -2508,6 +2597,42 @@ pub fn check_mongo_filter(
         {
             ea.emit_taint(issue, span, value, Taint::OTHER, ctx);
             return;
+        }
+    }
+}
+
+/// Whether `extract()` flags keep existing variables: `EXTR_SKIP`, or a prefix on every name.
+pub fn extract_keeps_existing_vars(args: &[php_ast::owned::Arg]) -> bool {
+    let flags = args
+        .iter()
+        .enumerate()
+        .find_map(|(i, a)| match &a.name {
+            Some(name) => (crate::parser::name_to_string_owned(name) == "flags").then_some(a),
+            None => (i == 1).then_some(a),
+        })
+        .and_then(|a| a.value());
+    let mut names = Vec::new();
+    if let Some(flags) = flags {
+        collect_flag_names(flags, &mut names);
+    }
+    names.iter().any(|name| {
+        matches!(
+            *name,
+            "EXTR_SKIP" | "EXTR_PREFIX_ALL" | "EXTR_PREFIX_SAME" | "EXTR_PREFIX_INVALID"
+        )
+    }) && !names.contains(&"EXTR_OVERWRITE")
+}
+
+fn collect_flag_names<'e>(expr: &'e Expr, out: &mut Vec<&'e str>) {
+    match &unwrap_parens(expr).kind {
+        ExprKind::Binary(b) if b.op == php_ast::ast::BinaryOp::BitwiseOr => {
+            collect_flag_names(&b.left, out);
+            collect_flag_names(&b.right, out);
+        }
+        kind => {
+            if let Some(name) = kind.name_bare() {
+                out.push(name.trim_start_matches('\\'));
+            }
         }
     }
 }

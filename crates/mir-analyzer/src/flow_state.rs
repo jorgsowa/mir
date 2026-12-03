@@ -130,6 +130,8 @@ pub enum ValueOrigin {
     ExternalEntities,
     /// A socket a remote client connected to: `stream_socket_accept()`, `socket_accept()`.
     ClientConnection,
+    /// A handle `fopen('php://output')` opened: what is written to it becomes the response.
+    OutputStream,
     /// A `preg_quote()` result, which matches only its own text inside a pattern.
     RegexQuoted,
     /// A path checked to hold no `..`, so it can't climb out of a directory it's appended to.
