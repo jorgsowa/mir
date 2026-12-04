@@ -1151,7 +1151,7 @@ fn run_edit_fixture(path: &str, content: &str, mut fixture: ParsedFixture) {
 
             let mut edited: HashSet<Arc<str>> = HashSet::new();
             for (name, text) in &fixture.edits {
-                let file = ws.dir.join(name);
+                let file = fixture_path(&ws.dir, name);
                 assert!(
                     ws.analyzed.contains(&file),
                     "fixture {path}: {EDIT_PREFIX}{name}=== must edit an analyzed project file"
@@ -1248,7 +1248,7 @@ fn suppress_dead_code_by_default(fixture: &mut ParsedFixture) {
 
 fn run_cursor_fixture(path: &str, content: &str, fixture: &ParsedFixture, cursor: &Cursor) {
     let actual = with_fixture_session(&file_refs(fixture), &fixture.config, |session, ws| {
-        let file = ws.dir.join(&fixture.files[cursor.file].0);
+        let file = fixture_path(&ws.dir, &fixture.files[cursor.file].0);
         // An editor analyzes the file it has open even when PSR-4 discovery
         // would otherwise leave it unloaded.
         let mut analyzed = ws.analyzed.clone();
@@ -1529,6 +1529,16 @@ struct FixtureWorkspace {
     analyzed: Vec<PathBuf>,
 }
 
+/// `name` under `dir` with the platform separator, as a directory walk would name it.
+fn fixture_path(dir: &Path, name: &str) -> PathBuf {
+    if Path::new(name).is_absolute() {
+        return PathBuf::from(name);
+    }
+    let mut path = dir.to_path_buf();
+    path.extend(name.split('/').filter(|s| !s.is_empty()));
+    path
+}
+
 impl FixtureWorkspace {
     /// `file` relative to the fixture root; paths outside it (stubs) as-is.
     fn display_path(&self, file: &str) -> String {
@@ -1579,7 +1589,7 @@ fn with_fixture_session<R>(
     let paths: Vec<PathBuf> = files
         .iter()
         .map(|(name, src)| {
-            let path = tmp_dir.join(name);
+            let path = fixture_path(&tmp_dir, name);
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent)
                     .unwrap_or_else(|e| panic!("failed to create dir for {name}: {e}"));
@@ -1600,8 +1610,16 @@ fn with_fixture_session<R>(
     // reuse a pooled base session.
     let version = config.php_version.unwrap_or(PhpVersion::LATEST);
 
-    let stub_files: Vec<PathBuf> = config.stub_files.iter().map(|f| tmp_dir.join(f)).collect();
-    let stub_dirs: Vec<PathBuf> = config.stub_dirs.iter().map(|d| tmp_dir.join(d)).collect();
+    let stub_files: Vec<PathBuf> = config
+        .stub_files
+        .iter()
+        .map(|f| fixture_path(&tmp_dir, f))
+        .collect();
+    let stub_dirs: Vec<PathBuf> = config
+        .stub_dirs
+        .iter()
+        .map(|d| fixture_path(&tmp_dir, d))
+        .collect();
     let stub_file_set: HashSet<PathBuf> = stub_files.iter().cloned().collect();
     let extensions = crate::PhpFileExtensions::new(&config.file_extensions);
     let project_files: Vec<PathBuf> = files_with_extensions(&paths, &extensions)
@@ -1634,7 +1652,7 @@ fn with_fixture_session<R>(
         let seeds = config
             .include_seeds
             .iter()
-            .map(|f| tmp_dir.join(f))
+            .map(|f| fixture_path(&tmp_dir, f))
             .collect();
         let vendor = if config.follow_vendor_targets {
             crate::VendorTargets::Follow
