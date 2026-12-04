@@ -184,6 +184,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `$x ??= throw ...` (or `exit` or a `never` call) runs its right-hand side only when `$x` is null, so the code after it isn't `UnreachableCode` and `$x` is non-null there. A variable assigned in that right-hand side is only possibly defined afterwards.
 - Taint: a call passing a non-null literal or non-nullable variable for `$x` doesn't get the source a callee fills `$x` with only while it's null: `$x ??= $_SERVER['REQUEST_URI']; return $x;`, `if (null === $x) { $x = ...; } return $x;` (also `is_null($x)`), or `if ($x === null) { return ...; }`, as long as nothing else writes `$x`.
 - An include naming no file of the analyzed code, like an install's own `wp-config.php` or DVWA's `config.inc.php`, may define any variable, so reads after it, also in files including that file, aren't `UndefinedVariable` or `PossiblyUndefinedVariable`.
 - phpMyAdmin's `Core::securePath()` collapses every run of dots to one, so the name it returns, appended to the upload or save directory, isn't `TaintedFile`.

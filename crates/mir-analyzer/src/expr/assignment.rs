@@ -86,6 +86,26 @@ fn null_default_param(name: &str, op: AssignOp, ctx: &FlowState) -> Option<usize
     (fills_null && !ctx.written_after_declaration(name)).then_some(param)
 }
 
+/// Whether `target ??= ...` provably evaluates its right-hand side: the target is an undefined or
+/// null-only variable, or a literal offset the array's shape proves absent.
+fn coalesce_rhs_always_runs(target: &Expr, ctx: &FlowState) -> bool {
+    if let Some(name) = extract_simple_var(target) {
+        return !ctx.var_is_defined(name) || crate::taint::is_null_only(&ctx.get_var(name));
+    }
+    let ExprKind::ArrayAccess(aa) = &target.kind else {
+        return false;
+    };
+    let (ExprKind::Variable(name), Some(idx)) = (&aa.array.kind, aa.index.as_ref()) else {
+        return false;
+    };
+    literal_array_key_of_kind(&idx.kind).is_some_and(|key| {
+        matches!(
+            definite_key_state(&ctx.get_var(name), &key),
+            Some(DefiniteKeyState::Absent)
+        )
+    })
+}
+
 /// Resolve a `self::$prop`/`static::$prop`/`parent::$prop`/`Foo::$prop`
 /// static-property target to its owning FQCN + bare property name — shared
 /// resolution logic reused by every write/taint call site below. Resolves a
@@ -971,13 +991,27 @@ impl<'a> ExpressionAnalyzer<'a> {
         let null_default_param = target_var_name
             .filter(|_| !a.by_ref && self.db.taint_analysis())
             .and_then(|name| null_default_param(name, a.op, ctx));
-        let rhs_ty = self.analyze(&a.value, ctx);
+        let rhs_is_conditional =
+            a.op == AssignOp::Coalesce && !coalesce_rhs_always_runs(&a.target, ctx);
+        let rhs_ty = if rhs_is_conditional {
+            let pre_rhs_ctx = ctx.clone();
+            let mut rhs_ctx = ctx.branch();
+            let ty = self.analyze(&a.value, &mut rhs_ctx);
+            *ctx = FlowState::merge_branches(&pre_rhs_ctx, pre_rhs_ctx.clone(), Some(rhs_ctx));
+            ty
+        } else {
+            self.analyze(&a.value, ctx)
+        };
         self.vivifying_reference = false;
         ctx.self_ref_closure_hint = prev_self_ref_hint;
         if let (AssignOp::Assign, Some(name)) = (a.op, target_var_name) {
             self.note_untyped_origin(name, &a.value, &rhs_ty, ctx);
         }
-        if rhs_ty.is_never() {
+        if rhs_ty.is_never() && !rhs_is_conditional {
+            if a.op == AssignOp::Coalesce {
+                // `??=` reads its target before it diverges.
+                self.with_existence_check(|ea| ea.analyze(&a.target, ctx));
+            }
             return rhs_ty;
         }
         crate::narrowing::forget_element_write(&a.target, ctx);
