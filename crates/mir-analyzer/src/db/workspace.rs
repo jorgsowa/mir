@@ -601,15 +601,23 @@ fn choose_winner(
 
 /// Whether `path` ends in the PSR-4 location of `name` (`App\Foo` → `App/Foo.php`).
 fn path_matches_name(path: &str, name: &str) -> bool {
-    let relative = name.trim_start_matches('\\').replace('\\', "/");
+    let relative = name.trim_start_matches('\\');
     let Some(stem) = path.strip_suffix(".php") else {
         return false;
     };
-    stem.len() >= relative.len()
-        && stem.is_char_boundary(stem.len() - relative.len())
-        && stem[stem.len() - relative.len()..].eq_ignore_ascii_case(&relative)
-        && (stem.len() == relative.len()
-            || stem.as_bytes()[stem.len() - relative.len() - 1] == b'/')
+    let Some(start) = stem.len().checked_sub(relative.len()) else {
+        return false;
+    };
+    let (head, tail) = stem.as_bytes().split_at(start);
+    tail.iter().zip(relative.bytes()).all(|(&p, n)| {
+        if n == b'\\' {
+            std::path::is_separator(char::from(p))
+        } else {
+            p.eq_ignore_ascii_case(&n)
+        }
+    }) && head
+        .last()
+        .is_none_or(|&b| std::path::is_separator(char::from(b)))
 }
 
 fn symbol_tier(
@@ -954,5 +962,29 @@ mod decl_projection_tests {
             class,
             decls("App\\THING", SymbolLoc::Class { file, idx: 0 })
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::path_matches_name;
+    use std::path::MAIN_SEPARATOR_STR as SEP;
+
+    #[test]
+    fn path_matches_name_uses_platform_separator() {
+        let path = ["", "proj", "src", "App", "Client.php"].join(SEP);
+        assert!(path_matches_name(&path, "App\\Client"));
+        assert!(path_matches_name(&path, "\\app\\client"));
+        assert!(path_matches_name("App/Client.php", "App\\Client"));
+        assert!(!path_matches_name(&path, "Client\\App"));
+        assert!(!path_matches_name(
+            &["src", "MyApp", "Client.php"].join(SEP),
+            "App\\Client"
+        ));
+        assert!(!path_matches_name(
+            &["src", "AppClient.php"].join(SEP),
+            "App\\Client"
+        ));
+        assert!(!path_matches_name("Client.php", "App\\Client"));
     }
 }

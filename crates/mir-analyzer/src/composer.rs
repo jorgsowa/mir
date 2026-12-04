@@ -1,5 +1,5 @@
 use rustc_hash::FxHashMap;
-use std::path::{Path, PathBuf};
+use std::path::{Path, PathBuf, MAIN_SEPARATOR_STR};
 use thiserror::Error;
 
 use crate::file_extensions::PhpFileExtensions;
@@ -382,11 +382,11 @@ fn psr0_logical_path(key: &str) -> PathBuf {
             let (namespace, class_name) = key.split_at(pos + 1);
             format!(
                 "{}{}",
-                namespace.replace('\\', "/"),
-                class_name.replace('_', "/")
+                namespace.replace('\\', MAIN_SEPARATOR_STR),
+                class_name.replace('_', MAIN_SEPARATOR_STR)
             )
         }
-        None => key.replace('_', "/"),
+        None => key.replace('_', MAIN_SEPARATOR_STR),
     };
     PathBuf::from(logical).with_extension("php")
 }
@@ -527,7 +527,9 @@ impl Psr4Map {
         {
             if key.starts_with(prefix.as_str()) {
                 let relative = &key[prefix.len()..];
-                let file_path = dir.join(relative.replace('\\', "/")).with_extension("php");
+                let file_path = dir
+                    .join(relative.replace('\\', MAIN_SEPARATOR_STR))
+                    .with_extension("php");
                 if file_path.exists() {
                     return Some(file_path);
                 }

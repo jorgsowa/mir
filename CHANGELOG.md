@@ -187,6 +187,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- On Windows, a class declared twice resolves to the declaration at its PSR-4 path again, and classes found through Composer's PSR-4 and PSR-0 maps get paths with `\` separators, so they match the files a directory walk finds.
 - `UnreachableCode` after a `throw` or a call returning `never` used inside a larger expression that always evaluates it: a function or constructor argument, `echo`, an arithmetic, string or `xor` operand, an array element, a cast, or the first operand of `??`, `?:`, `&&` or `isset()`.
 - An assignment in the arguments of a nullsafe call (`$o?->m($y = 1)`, also later in a `?->` chain) or in an `isset()` operand after the first leaves the variable possibly undefined, as PHP skips those when the receiver is null or an earlier operand is unset. One in the first `case` label of a `switch`, or on the right of `??` or `?:` whose left side is always null or falsy, defines it.
 - `$x ?? throw ...` and `$x ?: throw ...` (or `exit`, or a `never` call) leave `$x` non-null afterwards, and a ternary branch that throws or exits isn't `RedundantCondition`.
