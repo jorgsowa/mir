@@ -61,12 +61,21 @@ pub fn resolve(engine: Engine, caller: &str, name: &str) -> Option<PathBuf> {
         return None;
     }
     let root = project_root(engine, Path::new(caller))?;
-    let path = match engine {
-        Engine::Blade => root
-            .join("resources/views")
-            .join(format!("{}.blade.php", name.replace('.', "/"))),
-        Engine::Twig => root.join("templates").join(name),
+    // Joined one segment at a time so the path uses the platform separator, as analyzed files do.
+    let mut path = match engine {
+        Engine::Blade => root.join("resources").join("views"),
+        Engine::Twig => root.join("templates"),
     };
+    match engine {
+        Engine::Blade => {
+            let mut segments: Vec<&str> =
+                name.split(['.', '/']).filter(|s| !s.is_empty()).collect();
+            let file = segments.pop()?;
+            path.extend(segments);
+            path.push(format!("{file}.blade.php"));
+        }
+        Engine::Twig => path.extend(name.split('/').filter(|s| !s.is_empty())),
+    }
     path.is_file().then_some(path)
 }
 
