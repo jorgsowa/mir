@@ -565,7 +565,28 @@ impl CallAnalyzer {
             }
             None => ea.analyze(&call.object, ctx),
         };
+        // A null receiver in a nullsafe chain skips the arguments.
+        if !call.args.is_empty()
+            && (nullsafe || receiver_chain_is_nullsafe(&call.object))
+            && (obj_ty.is_nullable() || obj_ty.is_mixed())
+        {
+            let pre = ctx.clone();
+            let mut call_ctx = ctx.branch();
+            let ty = Self::analyze_method_call_on(ea, call, obj_ty, &mut call_ctx, span, nullsafe);
+            *ctx = FlowState::merge_branches(&pre, pre.clone(), Some(call_ctx));
+            return ty;
+        }
+        Self::analyze_method_call_on(ea, call, obj_ty, ctx, span, nullsafe)
+    }
 
+    fn analyze_method_call_on<'a>(
+        ea: &mut ExpressionAnalyzer<'a>,
+        call: &MethodCallExpr,
+        obj_ty: Type,
+        ctx: &mut FlowState,
+        span: Span,
+        nullsafe: bool,
+    ) -> Type {
         let literal_method;
         let method_name = match &call.method.kind {
             ExprKind::Identifier(name) => name.as_ref(),
@@ -2590,4 +2611,15 @@ fn is_identifier(name: &str) -> bool {
         .next()
         .is_some_and(|c| c == '_' || c.is_ascii_alphabetic() || !c.is_ascii())
         && chars.all(|c| c == '_' || c.is_ascii_alphanumeric() || !c.is_ascii())
+}
+
+/// Whether `object` short-circuits through a `?->` earlier in the same chain.
+fn receiver_chain_is_nullsafe(object: &Expr) -> bool {
+    match &object.kind {
+        ExprKind::NullsafeMethodCall(_) | ExprKind::NullsafePropertyAccess(_) => true,
+        ExprKind::MethodCall(mc) => receiver_chain_is_nullsafe(&mc.object),
+        ExprKind::PropertyAccess(pa) => receiver_chain_is_nullsafe(&pa.object),
+        ExprKind::ArrayAccess(aa) => receiver_chain_is_nullsafe(&aa.array),
+        _ => false,
+    }
 }

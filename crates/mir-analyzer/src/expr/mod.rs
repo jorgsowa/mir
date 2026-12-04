@@ -700,6 +700,18 @@ impl<'a> ExpressionAnalyzer<'a> {
 
     pub fn analyze(&mut self, expr: &php_ast::owned::Expr, ctx: &mut FlowState) -> Type {
         let ty = crate::recursion::ensure_stack(|| self.analyze_inner(expr, ctx));
+        // Evaluation stops at a `never` value, whatever expression contains it.
+        if ty.is_never()
+            && matches!(
+                expr.kind,
+                ExprKind::Throw(_)
+                    | ExprKind::FunctionCall(_)
+                    | ExprKind::MethodCall(_)
+                    | ExprKind::StaticMethodCall(_)
+            )
+        {
+            ctx.diverges = true;
+        }
         if let Some(plugins) = self.plugins.clone() {
             if plugins.hooks().after_expression_analysis {
                 let file = self.file.clone();
@@ -870,8 +882,18 @@ impl<'a> ExpressionAnalyzer<'a> {
             // --- isset / empty ----------------------------------------------
             ExprKind::Isset(exprs) => {
                 self.with_existence_check(|ea| {
-                    for e in exprs.iter() {
-                        ea.analyze(e, ctx);
+                    let Some((first, rest)) = exprs.split_first() else {
+                        return;
+                    };
+                    ea.analyze(first, ctx);
+                    // `isset` stops at the first unset operand.
+                    if !rest.is_empty() {
+                        let pre = ctx.clone();
+                        let mut rest_ctx = ctx.branch();
+                        for e in rest {
+                            ea.analyze(e, &mut rest_ctx);
+                        }
+                        *ctx = FlowState::merge_branches(&pre, pre.clone(), Some(rest_ctx));
                     }
                 });
                 Type::single(Atomic::TBool)

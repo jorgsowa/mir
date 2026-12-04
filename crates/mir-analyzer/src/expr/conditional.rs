@@ -26,7 +26,8 @@ impl<'a> ExpressionAnalyzer<'a> {
                     &self.file,
                 );
                 // A branch the condition rules out never runs, as for `&&`'s right side.
-                let then_ty = if then_ctx.diverges {
+                let then_impossible = then_ctx.diverges;
+                let then_ty = if then_impossible {
                     Type::empty()
                 } else {
                     self.analyze(then_expr, &mut then_ctx)
@@ -40,22 +41,23 @@ impl<'a> ExpressionAnalyzer<'a> {
                     self.db,
                     &self.file,
                 );
-                let else_ty = if else_ctx.diverges {
+                let else_impossible = else_ctx.diverges;
+                let else_ty = if else_impossible {
                     Type::empty()
                 } else {
                     self.analyze(&t.else_expr, &mut else_ctx)
                 };
 
                 if !pre_ctx.diverges
-                    && (then_ctx.diverges || else_ctx.diverges)
+                    && (then_impossible || else_impossible)
                     && !self
                         .issues
                         .has_impossible_comparison_within(&self.span_location(t.condition.span))
                 {
-                    let branch = if then_ctx.diverges { "then" } else { "else" };
+                    let branch = if then_impossible { "then" } else { "else" };
                     self.emit(
                         IssueKind::RedundantCondition {
-                            always_true: !then_ctx.diverges,
+                            always_true: !then_impossible,
                             unreachable: Some(format!("{branch} branch")),
                         },
                         Severity::Info,
@@ -77,11 +79,25 @@ impl<'a> ExpressionAnalyzer<'a> {
                 // falsy — analyze it against a branched context so an
                 // assignment there (`$cond ?: ($y = default())`) is treated
                 // as conditional, not as always executing.
+                let truthy_ty = cond_ty.narrow_to_truthy();
+                if truthy_ty.is_empty() && !cond_ty.is_empty() {
+                    return self.analyze(&t.else_expr, ctx);
+                }
                 let pre_ctx = ctx.clone();
                 let mut else_ctx = ctx.branch();
                 let else_ty = self.analyze(&t.else_expr, &mut else_ctx);
-                *ctx = FlowState::merge_branches(&pre_ctx, pre_ctx.clone(), Some(else_ctx));
-                let truthy_ty = cond_ty.narrow_to_truthy();
+                // `$x ?: throw ...`: code after it runs only where `$x` was truthy.
+                let mut kept_ctx = pre_ctx.clone();
+                if else_ctx.diverges {
+                    crate::narrowing::narrow_from_condition(
+                        &t.condition,
+                        &mut kept_ctx,
+                        true,
+                        self.db,
+                        &self.file,
+                    );
+                }
+                *ctx = FlowState::merge_branches(&pre_ctx, kept_ctx, Some(else_ctx));
                 if truthy_ty.is_empty() {
                     else_ty
                 } else {
@@ -103,10 +119,28 @@ impl<'a> ExpressionAnalyzer<'a> {
         // analyze it against a branched context so an assignment there
         // (`$x ?? ($y = default())`) is treated as conditional, not as
         // always executing.
+        if crate::taint::is_null_only(&left_ty) {
+            return self.analyze(&nc.right, ctx);
+        }
         let pre_ctx = ctx.clone();
         let mut right_ctx = ctx.branch();
         let right_ty = self.analyze(&nc.right, &mut right_ctx);
-        *ctx = FlowState::merge_branches(&pre_ctx, pre_ctx.clone(), Some(right_ctx));
+        // `$x ?? throw ...`: code after it runs only where `$x` was set.
+        let mut kept_ctx = pre_ctx.clone();
+        if right_ctx.diverges {
+            let isset = Expr {
+                kind: ExprKind::Isset(Box::new([nc.left.clone()])),
+                span: nc.left.span,
+            };
+            crate::narrowing::narrow_from_condition(
+                &isset,
+                &mut kept_ctx,
+                true,
+                self.db,
+                &self.file,
+            );
+        }
+        *ctx = FlowState::merge_branches(&pre_ctx, kept_ctx, Some(right_ctx));
         let mut non_null_left = left_ty.remove_null();
         // A `void` call evaluates to null.
         non_null_left.types.retain(|a| !matches!(a, Atomic::TVoid));

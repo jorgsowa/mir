@@ -1326,6 +1326,10 @@ impl<'a> StatementsAnalyzer<'a> {
             m.diverges = true;
             m
         });
+        // The first `case` label is always compared.
+        if let Some(first) = sw.body.cases.iter().find_map(|c| c.value.as_ref()) {
+            promote_assignment_effects(first, ctx, self.db, &self.file);
+        }
         // Apply reads gathered from diverging case arms.
         std::sync::Arc::make_mut(&mut ctx.read_vars).extend(diverging_reads);
         std::sync::Arc::make_mut(&mut ctx.consumed_write_locs)
