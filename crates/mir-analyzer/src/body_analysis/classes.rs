@@ -302,7 +302,6 @@ impl<'a> BodyAnalyzer<'a> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     /// Property-member checks shared by the class and trait paths: type-hint
     /// class resolution when a hint is present, `MissingPropertyType`
     /// otherwise (Full mode).
