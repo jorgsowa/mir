@@ -213,40 +213,53 @@ pub(super) fn is_fluent_param_receiver(
     db: &dyn crate::db::MirDatabase,
     file: &str,
 ) -> bool {
-    match &unwrap_parens(expr).kind {
-        ExprKind::Variable(var) => is_concrete_param_receiver(var, ctx, db),
-        ExprKind::MethodCall(mc) => {
-            let ExprKind::Identifier(name) = &mc.method.kind else {
-                return false;
-            };
-            let Some(ty) = chained_object_type(&mc.object, ctx, db, file) else {
-                return false;
-            };
-            let [mir_types::Atomic::TNamedObject { fqcn: class, .. }] = ty.types.as_slice() else {
-                return false;
-            };
-            let lower = crate::util::php_ident_lowercase(name);
-            let here = crate::db::Fqcn::from_str(db, class.as_ref());
-            let Some((_, m)) = crate::db::find_method_respecting_precedence(db, here, &lower)
-            else {
-                return false;
-            };
-            let same_class = m.return_type.as_deref().is_some_and(|ret| {
-                !ret.types.is_empty()
-                    && ret.types.iter().all(|atom| match atom {
-                        mir_types::Atomic::TStaticObject { .. }
-                        | mir_types::Atomic::TSelf { .. } => true,
-                        mir_types::Atomic::TNamedObject { fqcn, .. } => fqcn == class,
-                        _ => false,
-                    })
-            });
-            same_class
-                && !m.is_abstract
-                && CalleeBody::of(m.location.as_ref(), file) == CalleeBody::Summarized
-                && is_fluent_param_receiver(&mc.object, ctx, db, file)
+    // Find the root before resolving any hop, so a chain off a `new` costs one walk.
+    let mut hops = Vec::new();
+    let mut current = unwrap_parens(expr);
+    let root = loop {
+        match &current.kind {
+            ExprKind::Variable(var) => break var,
+            ExprKind::MethodCall(mc) => {
+                hops.push(mc);
+                current = &mc.object;
+            }
+            _ => return false,
         }
-        _ => false,
+    };
+    if !is_concrete_param_receiver(root, ctx, db) {
+        return false;
     }
+    let mut ty = ctx.get_var(root);
+    for mc in hops.into_iter().rev() {
+        let ExprKind::Identifier(name) = &mc.method.kind else {
+            return false;
+        };
+        let [mir_types::Atomic::TNamedObject { fqcn: class, .. }] = ty.types.as_slice() else {
+            return false;
+        };
+        let lower = crate::util::php_ident_lowercase(name);
+        let here = crate::db::Fqcn::from_str(db, class.as_ref());
+        let Some((_, m)) = crate::db::find_method_respecting_precedence(db, here, &lower) else {
+            return false;
+        };
+        let Some(ret) = m.return_type.as_deref() else {
+            return false;
+        };
+        let same_class = !ret.types.is_empty()
+            && ret.types.iter().all(|atom| match atom {
+                mir_types::Atomic::TStaticObject { .. } | mir_types::Atomic::TSelf { .. } => true,
+                mir_types::Atomic::TNamedObject { fqcn, .. } => fqcn == class,
+                _ => false,
+            });
+        if !same_class
+            || m.is_abstract
+            || CalleeBody::of(m.location.as_ref(), file) != CalleeBody::Summarized
+        {
+            return false;
+        }
+        ty = ret.clone();
+    }
+    true
 }
 
 /// Taint the object `receiver` evaluates to holds under `key` of property `prop`.
