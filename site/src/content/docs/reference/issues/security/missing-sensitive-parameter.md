@@ -1,7 +1,7 @@
 ---
 title: MissingSensitiveParameter
 code: MIR0822
-description: "A parameter named like a password, secret, token or API key lacks `#[\SensitiveParameter]`."
+description: 'A parameter named like a password, secret, token or API key lacks `#[\SensitiveParameter]`.'
 sidebar:
   hidden: true
   order: 822
